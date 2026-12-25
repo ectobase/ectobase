@@ -50,15 +50,10 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 	}
 	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(
 		cellconn.Conn(cell, opts.VolumeRuntime, func() bool { return eps.load().delegates() }))
-	if err := (&grantReconciler{
-		Client: mgr.GetClient(), reader: mgr.GetAPIReader(), inCell: true, pool: opts.Pool, reachableFrom: *opts.ReachableFrom,
-		resync: opts.ResyncInterval, callTimeout: opts.CallTimeout, eps: eps, volumes: backend,
-	}).SetupWithManager(mgr); err != nil {
+	if err := opts.grantReconciler(mgr, true, eps, backend).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}
-	if err := (&fenceReconciler{
-		Client: mgr.GetClient(), inCell: true, pool: opts.Pool, resync: opts.ResyncInterval, callTimeout: opts.CallTimeout, eps: eps, volumes: backend,
-	}).SetupWithManager(mgr); err != nil {
+	if err := opts.fenceReconciler(mgr, true, eps, backend).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
 	lease := &providerreport.Lease{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),

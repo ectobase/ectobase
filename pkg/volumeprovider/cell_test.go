@@ -6,12 +6,20 @@ package volumeprovider
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/ectobase/ectobase/eri/fake"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -31,5 +39,42 @@ func TestNewCellAsksWhoseAPIItIs(t *testing.T) {
 	}
 	if want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/cellidentities/local"}; !slices.Equal(asked, want) {
 		t.Errorf("requests %v, want %v", asked, want)
+	}
+}
+
+type clientOnly struct{ client.Client }
+
+func (c clientOnly) GetClient() client.Client    { return c.Client }
+func (c clientOnly) GetAPIReader() client.Reader { return c.Client }
+
+// TestBothSidesGetTheOptions: a cell's reconcilers get all that central's do. Without the
+// handover's deadline, a live migration inside a cell cut its source off at once, and the
+// guest could lose its memory.
+func TestBothSidesGetTheOptions(t *testing.T) {
+	opts := Options{Pool: testPool, Provisioner: "p", Capacity: resource.MustParse("1Gi"), Config: &rest.Config{}, VolumeRuntime: fake.Serve(t, fake.NewVolumeRuntime().Register),
+		ReachableFrom:  &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+		ResyncInterval: 3 * time.Second, CallTimeout: 5 * time.Second, HandoverDeadline: 7 * time.Second}
+	if err := opts.complete(); err != nil {
+		t.Fatal(err)
+	}
+	mgr, backend := clientOnly{crfake.NewClientBuilder().Build()}, volumeruntimev1alpha1.NewVolumeRuntimeClient(opts.VolumeRuntime)
+	for _, inCell := range []bool{false, true} {
+		grants, fences := opts.grantReconciler(mgr, inCell, &endpoints{}, backend), opts.fenceReconciler(mgr, inCell, &endpoints{}, backend)
+		if grants.handoverDeadline != 7*time.Second || grants.resync != 3*time.Second || grants.callTimeout != 5*time.Second ||
+			fences.resync != 3*time.Second || fences.callTimeout != 5*time.Second {
+			t.Errorf("in a cell %v: %+v and %+v", inCell, grants, fences)
+		}
+		for _, r := range []any{grants, fences} {
+			v := reflect.ValueOf(r).Elem()
+			for i := range v.NumField() {
+				// Which side it is, and what a reconciler remembers itself.
+				if name := v.Type().Field(i).Name; v.Field(i).IsZero() && name != "inCell" && name != "handovers" {
+					t.Errorf("in a cell %v: %T has no %s", inCell, r, name)
+				}
+			}
+			if v.FieldByName("inCell").Bool() != inCell {
+				t.Errorf("%T is on the wrong side", r)
+			}
+		}
 	}
 }

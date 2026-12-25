@@ -116,6 +116,42 @@ func (p *VolumeProvider) Start(ctx context.Context) error {
 	return cellconn.Run(ctx, p.connections)
 }
 
+// apis is what a reconciler takes of the manager it runs in.
+type apis interface {
+	GetClient() client.Client
+	GetAPIReader() client.Reader
+}
+
+// grantReconciler and fenceReconciler make the reconcilers of central's side or of a
+// cell's: both get the same Options. backend is a cellconn.Conn's in a cell.
+func (o *Options) grantReconciler(mgr apis, inCell bool, eps *endpoints, backend volumeruntimev1alpha1.VolumeRuntimeClient) *grantReconciler {
+	return &grantReconciler{
+		Client:        mgr.GetClient(),
+		inCell:        inCell,
+		reader:        mgr.GetAPIReader(),
+		pool:          o.Pool,
+		reachableFrom: *o.ReachableFrom,
+		resync:        o.ResyncInterval,
+		callTimeout:   o.CallTimeout,
+		eps:           eps,
+		volumes:       backend,
+
+		handoverDeadline: o.HandoverDeadline,
+	}
+}
+
+func (o *Options) fenceReconciler(mgr apis, inCell bool, eps *endpoints, backend volumeruntimev1alpha1.VolumeRuntimeClient) *fenceReconciler {
+	return &fenceReconciler{
+		Client:      mgr.GetClient(),
+		inCell:      inCell,
+		pool:        o.Pool,
+		resync:      o.ResyncInterval,
+		callTimeout: o.CallTimeout,
+		eps:         eps,
+		volumes:     backend,
+	}
+}
+
 // newCentral returns a manager that serves central.
 func newCentral(opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
@@ -161,28 +197,10 @@ func newCentral(opts Options) (manager.Manager, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the volume reconciler: %w", err)
 	}
-	if err := (&grantReconciler{
-		Client:        mgr.GetClient(),
-		reader:        mgr.GetAPIReader(),
-		pool:          opts.Pool,
-		reachableFrom: *opts.ReachableFrom,
-		resync:        opts.ResyncInterval,
-		callTimeout:   opts.CallTimeout,
-		eps:           eps,
-		volumes:       backend,
-
-		handoverDeadline: opts.HandoverDeadline,
-	}).SetupWithManager(mgr); err != nil {
+	if err := opts.grantReconciler(mgr, false, eps, backend).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}
-	if err := (&fenceReconciler{
-		Client:      mgr.GetClient(),
-		pool:        opts.Pool,
-		resync:      opts.ResyncInterval,
-		callTimeout: opts.CallTimeout,
-		eps:         eps,
-		volumes:     backend,
-	}).SetupWithManager(mgr); err != nil {
+	if err := opts.fenceReconciler(mgr, false, eps, backend).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
 	// The pool's readiness per host incarnation (design §4.26, plan B PR.3).
