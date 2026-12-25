@@ -73,8 +73,8 @@ service VolumePlugin {
   // and without clients. That holds whatever happened then, also for an attachment
   // that was flushed or never staged: the plugin cannot tell any more, so it never
   // says FLUSHED or NEVER_STAGED. A flush that failed in the earlier boot, and that
-  // the runtime did not hear of, counts as a crash. One that it heard of stays
-  // (VolumeRuntime.Unpublish).
+  // the runtime did not hear of, counts as a crash. One that it heard of stays,
+  // if it records the doubt (VolumeRuntime.Unpublish).
   //
   // Within its boot an UNSURE says CUT_OFF if the backend had cut the client off and no
   // flush had failed before. A flush that failed first gives no reason, also after a

@@ -14,7 +14,7 @@
 (* replay, a lost answer (the caller repeats) and a restart of provider,   *)
 (* plugin or cell controller between two steps, since each step reads only *)
 (* durable state. The live move is WriterHandoff.tla (Handover "signed"),  *)
-(* the way back of a lost host HostRejoin.tla.                             *)
+(* the entry that a Fence relies on ByBinding.tla.                         *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 

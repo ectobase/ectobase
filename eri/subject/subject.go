@@ -140,17 +140,11 @@ type state struct {
 	prepared *DelegationState
 	// writers are the last two of a writer record (SubjectState.Writers).
 	writers []WriterState
-	// cutOff are the holders Record.CutOff named. It is not stored.
-	cutOff map[string]struct{}
 }
 
-// left reports whether holder id, at h, may still write, or may have lost a
-// write nobody accepted yet: it is neither released nor fenced, and not cut off
-// without a doubt.
-func (s *state) left(id string, h holder) bool {
-	_, cutOff := s.cutOff[id]
-	return h.epoch > s.fencedUpTo && (!cutOff || h.doubt != "")
-}
+// left reports whether h may still write, or may have lost a write nobody accepted yet:
+// it is not fenced. A released one is no holder.
+func (s *state) left(h holder) bool { return h.epoch > s.fencedUpTo }
 
 // Tracker enforces the ERI epoch rules for many subjects of one tier. Create
 // it with NewTracker: the tier changes the rules, so there is no usable zero

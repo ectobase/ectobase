@@ -45,9 +45,6 @@ type NetworkRuntimeFixture struct {
 	// once it serves again; the suite dials again after it. Required of a
 	// backend that advertises delegation or subject-fencing.
 	Restart func(t *testing.T)
-	// Generations are the moments and endpoints that the generation rows need of a
-	// backend that declares generation-fencing.
-	Generations GenerationFixture
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -138,7 +135,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 
 	subjectFencingRow(t, f, tm, client, newNetwork, commit)
 	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
-	generationRows(t, f.Generations, f.Dial, tm, f.Restart, networkGenerations(f, tm, newNetwork))
 }
 
 // subjectFencingRow checks a backend that declares subject-fencing: a Fence that
@@ -163,11 +159,8 @@ func subjectFencingRow(t *testing.T, f NetworkRuntimeFixture, tm timing, client 
 		}
 		fence := func(when string) {
 			t.Helper()
-			resp, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: 2, Reason: "HostLost"})
+			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: 2, Reason: "HostLost"})
 			expectOK(t, err, "Fence "+when)
-			if why := resp.GetHostNotCutOff(); why != "" {
-				t.Fatalf("Fence %s, without a host: host_not_cut_off is %q, want none", when, why)
-			}
 		}
 		out := func(when string) {
 			t.Helper()

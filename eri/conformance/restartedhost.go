@@ -9,19 +9,16 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/ectobase/ectobase/eri/capability"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // restartedHostRows check what every backend that needs statements makes of
-// GENERATION_OVER, whether it ends generations or not: the attachment ends without a
+// GENERATION_OVER: the attachment ends without a
 // Fence, what its host had of it is cut off, and the same host gets the volume again.
 func restartedHostRows(t *testing.T, s releaseSuite) {
 	f := s.f.Release
-	generations := advertises(t, s.f.Dial, newTiming(s.f.CallTimeout, 0, 0, 0), capability.GenerationFencing)
-	// The clients that such a backend blocks are the generation rows' (GenerationFixture).
-	clients := f.Connect != nil && !generations
+	clients := f.Connect != nil
 	over := func(t *testing.T, b *volumeruntimev1alpha1.AuthorizeHostRequest, settled bool) []*corev1alpha1.SignedStatement {
 		t.Helper()
 		st := releaseOf(b, unsure) // it names no client, as the plugin knows of none

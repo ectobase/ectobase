@@ -99,10 +99,8 @@ func LoadRecord(name string, st *SubjectState) (*Record, error) {
 // Release takes the caller's word. The backend asks for the host's before it
 // (statement.Judge), unless Ended.
 //
-// A backend that ends host generations (core.HostIncarnation) says CutOff of the
-// holders whose generation has ended, after every load: they stand in nobody's
-// way any more. If one's host said UNSURE without a reason, it notes the Doubt:
-// that stays, cut off or not, until a Fence reaches the holder's epoch, and
+// If a holder's host said UNSURE without a reason, the backend may note the Doubt:
+// that stays until a Fence reaches the holder's epoch, whatever the host says later, and
 // answers RELEASE_UNSURE wherever RELEASE_REQUIRED would be the answer.
 //
 // The record notes who was ever allowed to write, and how that ended: Authorize
@@ -123,7 +121,7 @@ func LoadWriterRecord(name string, st *SubjectState) (*Record, error) {
 }
 
 // released refuses with RELEASE_REQUIRED while a holder below epoch is neither
-// released, fenced nor cut off, on a writer record, and with RELEASE_UNSURE while
+// released nor fenced, on a writer record, and with RELEASE_UNSURE while
 // there is a doubt about one.
 func (r *Record) released(epoch int64) error {
 	s := r.t.lookup(r.name)
@@ -133,7 +131,7 @@ func (r *Record) released(epoch int64) error {
 	var open error
 	for _, id := range slices.Sorted(maps.Keys(s.holders)) {
 		switch h := s.holders[id]; {
-		case h.epoch >= epoch || !s.left(id, h):
+		case h.epoch >= epoch || !s.left(h):
 		case h.doubt != "":
 			return eristatus.ReleaseUnsure("subject %s had holder %s at epoch %d on host %s, which let go without knowing whether every write arrived: only a Fence up to that epoch accepts it", r.name, id, h.epoch, h.doubt)
 		case open == nil:
@@ -141,19 +139,6 @@ func (r *Record) released(epoch int64) error {
 		}
 	}
 	return open
-}
-
-// CutOff says that holder id can no longer write, because the generation of its
-// host has ended. It is not part of State: the backend knows it from its record
-// of ended generations, and says it once the block is in effect. A holder of
-// another subject or none is no error.
-func (r *Record) CutOff(id string) {
-	if s := r.t.lookup(r.name); s != nil {
-		if s.cutOff == nil {
-			s.cutOff = map[string]struct{}{}
-		}
-		s.cutOff[id] = struct{}{}
-	}
 }
 
 // Doubt notes that host let go of holder id and cannot say whether every write
@@ -366,7 +351,7 @@ func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
 		return eristatus.StaleEpoch("subject %s was held at epoch %d; a delegation starts above it", r.name, s.active)
 	}
 	for id, h := range s.holders {
-		if s.left(id, h) {
+		if s.left(h) {
 			return eristatus.InUse("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, h.epoch)
 		}
 	}
@@ -486,7 +471,7 @@ func (r *Record) alone(attachment string, epoch int64, mode Mode) error {
 		return nil
 	}
 	for id, h := range s.holders {
-		if h.epoch < epoch && s.left(id, h) && (mode != MigrationTarget || id != s.activeID) {
+		if h.epoch < epoch && s.left(h) && (mode != MigrationTarget || id != s.activeID) {
 			return eristatus.InUse("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, h.epoch)
 		}
 	}
@@ -569,7 +554,7 @@ func (r *Record) Promote(req GrantRequest) error {
 		id = s.targetID
 		if r.takesOver(req.GetDelegation()) {
 			for other, h := range s.holders {
-				if h.epoch < s.target && s.left(other, h) {
+				if h.epoch < s.target && s.left(h) {
 					return eristatus.ReleaseRequired("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, other, h.epoch)
 				}
 			}

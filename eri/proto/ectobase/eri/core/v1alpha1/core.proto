@@ -358,35 +358,10 @@ message HostIncarnation {
   // of the host's present boot: what stands before the last dot equals the boot id
   // that it reads itself. A name of another form, or none, is of another boot.
   //
-  // A runtime that declares eri.ectobase.dev/generation-fencing ends a
-  // generation: it puts it on record as ended, for good. The record is the whole
-  // backend's: every endpoint that shares the backend shares it, and reads it
-  // before it grants. In this contract "the provider has ended a generation" means
-  // that it is on that record, whichever endpoint wrote it. Two backends share
-  // nothing. Nothing in the ERI takes it back.
-  //
-  // The promise is: nobody gets a volume before the clients of the generation on
-  // it are shown to be out, nor a network interface before the backend has
-  // withdrawn the generation's attachment to it, for good (NetworkRuntime.Fence
-  // says what that means at the hosts). The end alone cuts off
-  // nobody: until somebody relies on it for another volume, a client of the
-  // generation there may write on. No caller may count on more.
-  //
-  // So a call that relies on the end for a volume cuts off that attachment's
-  // clients before it is OK: the generation is on the record, durably, and refused
-  // from then on; then the block of the attachment; then the backend is asked
-  // whether that block is in effect; only then the call goes on. One that finds a
-  // step missing does it. Every call relies on it that lets somebody else use the
-  // volume, or that forgets the binding, without the clean release of its host: at
-  // every endpoint of the backend, also for a binding whose grant is gone. The record
-  // stays also if an operator removes a block.
-  //
-  // Such a runtime refuses a new use of an ended generation (AuthorizeHost,
-  // Commit, the volume's Promote) with FailedPrecondition and reason
-  // GENERATION_ENDED, and changes nothing then. It refuses only names on that
-  // record, never one it does not know: the refusal is proof that the generation
-  // is over. No plugin uses this reason. Any other generation it notes with the
-  // binding, durably, before it gives a credential or commits.
+  // A runtime ends no generation, and refuses nothing for one: a host that is lost is
+  // cut off attachment by attachment (Fence). It may keep the generation with the
+  // binding, and then takes only a statement of its host that names the same one
+  // (ReleaseStatement).
   string generation = 3;
 }
 
@@ -411,6 +386,9 @@ message ProviderIncident {
 // §4.26; added for provider readiness, additive). Core writes it on the
 // host's report as given and computes none of it.
 message HostReadiness {
+  // 8 was generation_ended: no provider ends the generation of a host.
+  reserved 8;
+  reserved "generation_ended";
   HostIncarnation host = 1;
   // ready: the provider can service the host now; ready_reason says why
   // not (OutstandingHostFence, ProviderUnavailable, ...).
@@ -427,11 +405,6 @@ message HostReadiness {
   // the host.
   bool fence_integrity_healthy = 6;
   repeated ProviderIncident incidents = 7;
-  // generation_ended: the provider has ended the generation it was asked about
-  // (HostTarget.host). False for a name it does not know, and from a provider
-  // without eri.ectobase.dev/generation-fencing. True does not say that all its
-  // clients are cut off (HostIncarnation).
-  bool generation_ended = 8;
 }
 
 // ReleaseOutcome is what a release statement says of the holder's writes.

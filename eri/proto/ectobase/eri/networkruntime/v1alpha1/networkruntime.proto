@@ -33,12 +33,6 @@ service NetworkRuntime {
   // attachment again with the same bytes only. A cell's call is IN_USE while
   // a holder at a lower epoch is neither released nor fenced
   // (core.Delegation).
-  //
-  // A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
-  // without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
-  // changes nothing, for one it has ended (core.HostIncarnation). It records the
-  // generation with the attachment. An attachment stays with the generation it
-  // was committed under: the same one under another is CONFLICT.
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
@@ -47,15 +41,6 @@ service NetworkRuntime {
   // provider that declares eri.ectobase.dev/subject-fencing promises with OK that
   // none of them has a way into the network any more, on whatever host it is, and
   // needs no host to be named for that (identity.proto).
-  //
-  // A provider that declares eri.ectobase.dev/generation-fencing also ends the
-  // generation that such an attachment was active under, if lost_hosts names exactly
-  // the host and the generation on record, or cell_lost is set and it was not cut
-  // off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-  // Fence that now names the host ends the generation, whatever the first one did. The
-  // end alone promises nothing for the host's other subjects: each is cut off by the
-  // call that relies on it there. A provider may cut off more at once, but no caller
-  // may count on it.
   rpc Fence(FenceRequest) returns (FenceResponse);
   // AssessHosts reports the provider's readiness and fence integrity for
   // each host incarnation (core.HostReadiness; added for provider
@@ -118,9 +103,10 @@ message PromoteRequest {
 message PromoteResponse {}
 
 message FenceRequest {
-  // 4 was host_addresses: no network cuts a host off by its addresses.
-  reserved 4;
-  reserved "host_addresses";
+  // 4 was host_addresses: no network cuts a host off by its addresses. 7 and 8 were
+  // lost_hosts and cell_lost: a Fence is about its subject alone.
+  reserved 4, 7, 8;
+  reserved "host_addresses", "lost_hosts", "cell_lost";
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
   int64 up_to_epoch = 2;
   string reason = 3;
@@ -129,19 +115,6 @@ message FenceRequest {
   // ends_delegation is set on central's Fence of a whole delegated range, and
   // only there. With delegation set too: InvalidArgument.
   ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
-  // lost_hosts are hosts that are lost as a whole, each with a generation that is
-  // over: the caller names one only once it knows that. Each has a name, a UID
-  // and a generation (InvalidArgument). It counts for an attachment on
-  // record with the same UID and the same generation. A name that is not on record
-  // is not ended. In a cell's call, a host of another cell is ignored.
-  // Empty for fences of a live host. Only for a provider that declares
-  // eri.ectobase.dev/generation-fencing. Any other ignores this field and
-  // cell_lost.
-  repeated ectobase.eri.core.v1alpha1.HostIncarnation lost_hosts = 7;
-  // cell_lost: the cell is lost, and with it every host of the fenced range,
-  // named or not. Central alone sets it: with delegation set too,
-  // InvalidArgument.
-  bool cell_lost = 8;
 }
 message FenceResponse {
   // host_not_cut_off says, for an operator to read, why the request's lost_hosts

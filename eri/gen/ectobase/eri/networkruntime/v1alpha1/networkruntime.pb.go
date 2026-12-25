@@ -490,21 +490,8 @@ type FenceRequest struct {
 	// ends_delegation is set on central's Fence of a whole delegated range, and
 	// only there. With delegation set too: InvalidArgument.
 	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
-	// lost_hosts are hosts that are lost as a whole, each with a generation that is
-	// over: the caller names one only once it knows that. Each has a name, a UID
-	// and a generation (InvalidArgument). It counts for an attachment on
-	// record with the same UID and the same generation. A name that is not on record
-	// is not ended. In a cell's call, a host of another cell is ignored.
-	// Empty for fences of a live host. Only for a provider that declares
-	// eri.ectobase.dev/generation-fencing. Any other ignores this field and
-	// cell_lost.
-	LostHosts []*v1alpha1.HostIncarnation `protobuf:"bytes,7,rep,name=lost_hosts,json=lostHosts,proto3" json:"lost_hosts,omitempty"`
-	// cell_lost: the cell is lost, and with it every host of the fenced range,
-	// named or not. Central alone sets it: with delegation set too,
-	// InvalidArgument.
-	CellLost      bool `protobuf:"varint,8,opt,name=cell_lost,json=cellLost,proto3" json:"cell_lost,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *FenceRequest) Reset() {
@@ -570,20 +557,6 @@ func (x *FenceRequest) GetEndsDelegation() *v1alpha1.EndedDelegation {
 		return x.EndsDelegation
 	}
 	return nil
-}
-
-func (x *FenceRequest) GetLostHosts() []*v1alpha1.HostIncarnation {
-	if x != nil {
-		return x.LostHosts
-	}
-	return nil
-}
-
-func (x *FenceRequest) GetCellLost() bool {
-	if x != nil {
-		return x.CellLost
-	}
-	return false
 }
 
 type FenceResponse struct {
@@ -788,7 +761,7 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\n" +
 	"delegation\x18\x04 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\"\x11\n" +
-	"\x0fPromoteResponse\"\xac\x03\n" +
+	"\x0fPromoteResponse\"\xe6\x02\n" +
 	"\fFenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
@@ -796,10 +769,8 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\n" +
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\x12T\n" +
-	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\x12J\n" +
-	"\n" +
-	"lost_hosts\x18\a \x03(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\tlostHosts\x12\x1b\n" +
-	"\tcell_lost\x18\b \x01(\bR\bcellLostJ\x04\b\x04\x10\x05R\x0ehost_addresses\"8\n" +
+	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegationJ\x04\b\x04\x10\x05J\x04\b\a\x10\bJ\x04\b\b\x10\tR\x0ehost_addressesR\n" +
+	"lost_hostsR\tcell_lost\"8\n" +
 	"\rFenceResponse\x12'\n" +
 	"\x10host_not_cut_off\x18\x01 \x01(\tR\rhostNotCutOff\"m\n" +
 	"\x12AssessHostsRequest\x12<\n" +
@@ -866,26 +837,25 @@ var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_depIdxs = []i
 	12, // 11: ectobase.eri.networkruntime.v1alpha1.FenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
 	16, // 12: ectobase.eri.networkruntime.v1alpha1.FenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
 	17, // 13: ectobase.eri.networkruntime.v1alpha1.FenceRequest.ends_delegation:type_name -> ectobase.eri.core.v1alpha1.EndedDelegation
-	15, // 14: ectobase.eri.networkruntime.v1alpha1.FenceRequest.lost_hosts:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	18, // 15: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
-	19, // 16: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
-	0,  // 17: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:input_type -> ectobase.eri.networkruntime.v1alpha1.DelegateRequest
-	2,  // 18: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
-	4,  // 19: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
-	6,  // 20: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
-	8,  // 21: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
-	10, // 22: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:input_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
-	1,  // 23: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:output_type -> ectobase.eri.networkruntime.v1alpha1.DelegateResponse
-	3,  // 24: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
-	5,  // 25: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
-	7,  // 26: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
-	9,  // 27: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
-	11, // 28: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:output_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
-	23, // [23:29] is the sub-list for method output_type
-	17, // [17:23] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	18, // 14: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
+	19, // 15: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
+	0,  // 16: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:input_type -> ectobase.eri.networkruntime.v1alpha1.DelegateRequest
+	2,  // 17: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
+	4,  // 18: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
+	6,  // 19: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
+	8,  // 20: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
+	10, // 21: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:input_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
+	1,  // 22: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:output_type -> ectobase.eri.networkruntime.v1alpha1.DelegateResponse
+	3,  // 23: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
+	5,  // 24: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
+	7,  // 25: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
+	9,  // 26: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
+	11, // 27: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:output_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_init() }

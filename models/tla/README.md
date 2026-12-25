@@ -22,9 +22,8 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `CellLive.tla` | the live move of a delegated Machine inside its cell: the cell's record and its range, the backend's record, calls that arrive late, the loss of either host and the end of the loan at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `Handover.tla` | who is responsible for a VM that moves live between two cells: the loan prepared beside the old one, the change of hands with the promotion of the first disk, and central as the tiebreaker | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
-| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 | `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
-| `ByBinding.tla` | one volume at a provider that keeps no record of ended generations: each binding has an address of its own, and is over once its host let go of it, or once its entry was made and read back. Proposed; the provider's contract still has the record of names | M5 plan 10.22, contracts 13.17 |
+| `ByBinding.tla` | one volume at its provider: each binding has an address of its own, and is over once its host let go of it, or once its entry was made and read back. | M5 plan 10.22, contracts 13.17 |
 
 ## Running
 
@@ -146,15 +145,6 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not run in full: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
-| `HostRejoinCopies` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; every command ever sent to the backend may take effect again at any later step | pass | 1,049,112 | 9 s |
-| `HostRejoinOthers` | quick | the same | fails `OthersOut` as expected: a client of an ended generation writes on until somebody relies on its own volume (R8) | 14,678 (to the violation) | 2 s |
-| `HostRejoinCell` | quick | two attachments at two providers; central may fence the whole cell while its host works, the cell may be restored once, and each provider may lose its record of ended names | pass | 11,729,432 | 81 s |
-| `HostRejoinLive` | quick | one attachment, and all of this together; liveness | pass | 88,192 | 11 s |
-| `HostRejoinForgets` | quick | the same after a restore of the cell, for a volume under a name that the cell forgot | fails `ClosedAlways` as expected (R10): it waits for its host, or for an operator | 88,192 | 3 s |
-| `HostRejoinLift` | quick | the design before: the host keeps its name, and the blocks are lifted at the rejoin | fails (R8) | 24,077 (to the violation) | 1 s |
-| `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 1,049,112 | 4 min 09 s (10 workers) |
-| `HostRejoinThree` | full | three attachments, commands repeated, a lost record of ended names; safety | pass | 84,644,480 | 16 min 57 s (10 workers) |
-| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time (R7) | pass | 42,666,144 | 12 min 12 s (10 workers) |
 | `TicketRuleOne` | quick | one attachment, one OSD, two processes of the provider: every fault at any step | pass | 37,514 | 1 s (4 workers) |
 | `TicketRuleShared` | quick | two attachments that state one address, one process | pass | 694,248 | 7 s (4 workers) |
 | `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 899,722 | 1 min 10 s (4 workers) |
@@ -310,17 +300,6 @@ name the property; the table names the one the configuration checks.
 | `endLeavesNoMark`: the end of a range leaves no mark, so that a delayed `Publish` in it is taken | contracts 13.12, 4 | `ReleaseRecordSmall` | `EndedStays` fails |
 | `releaseRaised`: a target whose promotion began and stopped is released without its host's word | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
 | `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
-| `keepGeneration`: the host gets work again under the generation that has ended | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails |
-| `grantBeforeRecord`: a credential goes out before its generation and its address are on record | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
-| `unnamedClient`: a client does not announce its address | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
-| `replaceBeforeListed`: the next holder gets the volume before the entry was read back | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
-| `endedIsEnough`: the next holder gets the volume because the generation is on record as ended, without the entry of its attachment | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
-| `recordWins`: the Fence ends the generation on record, whatever the caller names (the rule until 2026-12-24) | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails (the host is back under a name that the caller does not know) |
-| `deadNamesTheHost`: the statement after a restart names the host, not the dead generation | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails (a late one ends the generation of the running boot) |
-| `reuseAddress`: two attachments have one address | R8 | `HostRejoinCopies` | `OnlyItsOwn` fails (the end of one cuts off the other) |
-| `fenceBeforeEnd`: a Fence ends the generation of a lost host before the Host says that it is over | R10 | `HostRejoinCopies` | `ReadyCanWrite` fails (the host came back under it) |
-| `closeWithoutEntry`: after a restart a binding is forgotten on the statement alone | R8 | `HostRejoinCopies` | `NoOldWriter` fails (requests of the dead client still arrive) |
-| `ignoreRefusal`: a host goes on under a generation that a provider refuses | R10 | `HostRejoinLive` | `Renews` fails |
 | `nBeforeTheUsersEnd`: N is read while the user may still get tickets | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `ticketsLive`: the monitors' secrets are not waited for | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `oneSoonEnough`: the pass begins one secret too soon | T2 | `TicketRuleOneHarm` | `NoLateWrite` fails |
@@ -341,7 +320,9 @@ name the property; the table names the one the configuration checks.
 | `overWithoutEntry`: `GENERATION_OVER` ends a binding without an entry | R8 | `ByBinding` | `OneWriter` fails (requests of the dead client still arrive) |
 | `generationNotCompared`: the same revision for the next boot of the host is taken for the same binding | R7 | `ByBinding` | `OneBoot` fails: a restored cell gives the next boot a revision it used before, the plugin has lost its record, and the client of this boot has the address of the dead one, whose requests still arrive |
 | `stageAnyBoot`: a host stages what was bound to an earlier boot | R7 | `ByBinding` | `OneBoot` fails |
-| `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinCopies` | `NoOldWriter` holds (not in `make models-mutations`) |
+| `grantBeforeRecord`: a credential goes out before its binding is on record, and the call dies in between | R8 | `ByBinding` | `OneWriter` fails |
+| `unnamedClient`: a client does not state its address | R8 | `ByBinding` | `OneWriter` fails |
+| `reuseAddress`: the bindings of a volume have one address | R8 | `ByBinding` | `OnlyItsOwn` fails (the end of one cuts off the next) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
@@ -687,7 +668,7 @@ entry, and a verify that only reads the blocklist would then never pass.
 ### The signed handover, the release and the rejoin (M5 plan 10.20)
 
 `WriterHandoff.tla` with `Handover = "signed"`, `AttachmentRelease.tla` and
-`HostRejoin.tla`. A statement ever signed may be shown at any time and again,
+`ByBinding.tla`. A statement ever signed may be shown at any time and again,
 and a request ever sent may arrive at any time and again; nobody but the plugin
 signs. `ReleaseRecord` has not been
 completed since a target that never got the right to write is released without its
@@ -705,9 +686,7 @@ properties:
 | `OnlyHolderWrites`, `DoneIsFinal`, `GuestHasDisk`, `WaitsVisibly` | the only client that can write is the recorded holder; an answered `Unpublish` stays true; a running guest has its disk; a waiting move keeps its old epoch |
 | `OneWriter`, `WriterOnRecord`, `EndedStays` (`ReleaseRecord`) | whatever the callers do, one client at most can write, and it is the one of the epoch and revision on record; what ended stays ended |
 | `NoOldWriter`, `ReadyCanWrite`, `IssuedUnfenced` | no client from before a Fence writes beside its replacement; a ready host has no entry left or on its way |
-| `FreshIsUsable`, `Renews` (`HostRejoin`) | no provider refuses a new name; a host whose name is refused does not stay with it |
-| `OnlyItsOwn` (`HostRejoin`) | the end of a generation, or the Fence of another volume, cuts off no attachment by itself |
-| `Closed`, `ClosedAlways` (`HostRejoin`) | what a host had under a name that is over is closed without an operator; also after a restore of the cell, which fails for a name it forgot |
+| `OnlyItsOwn` (`ByBinding`) | the end of a binding cuts off no other one of its volume |
 
 **The order.** The source lets go as soon as its migration **success** is final;
 it does not wait for central's commit (`Order = "afterSuccess"`, `HandoffSigned`).
@@ -797,59 +776,44 @@ volumes cannot repair it, with a Fence or without. The ERI asks it of every
 runtime: `MIGRATION_PHASE_SUCCEEDED` says that no request is outstanding
 (contracts 13.15.8).
 
-**R7. Three checks of the rejoin are for order, not for safety.** `NoOldWriter`
-holds if a host gets work before its cleanup (`readyUnclean`), if the provider
-grants under a generation that has ended (`issueAnyGeneration`), and if the
-plugin stages under a generation that is not its own (`stageAnyGeneration`): the
-entry of the attachment covers them all. Without them a host is less useful, or gets
-stuck; no old client writes. Nor does safety need the end of the fenced users.
+**R7. The provider does not know which boot of a host is over, and need not.** In
+`ByBinding` every call may come late, and name an earlier boot, and `OneWriter` holds: the
+binding has an address of its own, and its entry covers whatever used it. Two rules keep the
+requests of a dead boot out of the next one (`OneBoot`). A host stages only what is bound to
+its present boot (`stageAnyBoot`), and a revision that was bound to another boot is
+refused (`generationNotCompared`). That a host takes new work only after it let go of what is
+over is for order, not for the volume's safety (`workFirst`, `HostLost`).
 
-**R8. A block that is never removed cannot be removed late.** `osd blocklist rm`
-names an address and nothing else, and Ceph may apply an answered one again (read,
-v19.2.3: a client that changes its monitor sends it again, and a monitor accepts a
-forwarded first copy whenever it arrives). Trace (`HostRejoinLift`, `NoOldWriter`):
-the host is lost, its name blocked, the block lifted at the rejoin; the host is lost
-again and blocked under the same name; the first removal takes effect once more, and
-the old client writes beside the new one. With generations there is no such command:
-the host goes on under a new name, and each attachment has an address of its own, which
-nobody has after it. In `HostRejoinCopies` every command may take effect again at any time.
-The machine only sends additions, and adding an address twice changes nothing. An
-operator may remove an entry (`OperatorRemoves`), on evidence that no client of the
-attachment is left and after its user is deleted. That removal may take effect again at
-any time too: nobody else ever has the address. The proof rests on: the record of the
-address before the credential, the client announcing it, and the entry read back
-before anybody relies on it.
+**R8. An entry stops the clients of one binding, now and later.** The proof rests on four
+rules: the binding with its address is on record before the credential goes out
+(`grantBeforeRecord`), the client states that address (`unnamedClient`), the entry is read back
+before anybody relies on it (`beforeReadBack`), and no other binding has the address
+(`reuseAddress`). A word that a boot is over does not stand in for the entry: requests of
+its clients may still arrive (`overWithoutEntry`).
 
-**The end of a generation cuts nobody off.** It is a name on the provider's record, which
-refuses whatever is new under it. The clients of the host on its other volumes go on
-writing (`HostRejoinOthers`), until a call relies on the end for their volume: it
-makes that attachment's entry and reads it back first. So every path that gives a volume
-to somebody else, or forgets a binding, needs the entry. `endedIsEnough` and
-`closeWithoutEntry` are such paths without it, and in both the old client writes beside
-the next one. For the same reason a provider may lose its record of ended names
-(`LoseRecord`): it then grants under an old name, and no old client writes for it.
+`osd blocklist rm` names an address and nothing else, and Ceph may apply an answered one again
+(read, v19.2.3: a client that changes its monitor sends it again, and a monitor accepts a
+forwarded first copy whenever it arrives). If an address came back after its entry
+was removed, a removal applied again would let the next one's old client write
+beside the new one. The provider draws addresses at random, and none that has an entry. That one with a former
+entry is drawn is left to chance: one in 2^64, and one in 2^28 with IPv4. The audit finds an entry
+that is missing. Adding an address twice changes nothing.
 
-**Caller and record have to agree.** Trace (`recordWins`, `ReadyCanWrite`):
-the host reboots and takes a new name; its next attachment goes on record under it; a Fence
-that knows only the old name arrives, and ends the new one. So the provider ends the name
-on its record only if the caller names that one. For any other attachment the Fence is one
-of a live host: it cuts off this attachment, by its own address, and the host goes on.
-A caller that names a wrong generation does no harm to safety, as the entry follows
-from the record and never from the caller. The earlier model missed this: its Fence left
-out what was under the name that the host works under, as if the caller knew it.
+**What came of the rules of `HostRejoin.tla`.** The model showed a lost host's return with a
+record of ended generations at every provider. The record is gone, and the model with it.
 
-**R10. The end of a generation is one conditional write on the Host.** A host that was declared
-lost may be back before anything was cut off, and then it should go on under its name.
-Trace (`fenceBeforeEnd`, `ReadyCanWrite`): the host is lost, a Fence is sent, the host is back and
-its loss is cleared, the Fence lands, and a host that works gets nothing new and lets go of all it has. So
-either the generation ends (`End`) or the loss is cleared (`ClearLoss`), both as a
-conditional write on the same object, and no Fence of a lost host is made before `End`,
-whoever makes it. A lost host may also have taken another name after a reboot. Nobody
-ends the old one then, and the other name is enough for the Fence. Two cases cannot keep to that: central fences a cell that it cannot
-ask (`LoseCell`), and a restored cell forgot the write (`Restore`). There the refusal
-of the provider is the proof (`Refused`): the host lets go of everything, at every
-provider, and takes a new name. It costs one name and does not repeat, because nobody
-has a new name on record (`FreshIsUsable`).
+| Rule | Mutation there | Mutation now |
+|---|---|---|
+| The binding is on record before its credential goes out | `grantBeforeRecord` | `grantBeforeRecord` (`ByBinding`) |
+| A client states its address | `unnamedClient` | `unnamedClient` (`ByBinding`) |
+| The next holder waits until the entry was read back | `replaceBeforeListed` | `beforeReadBack` (`ByBinding`) |
+| Knowing that a boot is over does not replace the entry | `endedIsEnough`, `closeWithoutEntry` | `overWithoutEntry` (`ByBinding`) |
+| No two bindings have one address | `reuseAddress` | `reuseAddress` (`ByBinding`) |
+| An address whose entry was removed does not come back | `liftAndReuse` | `removedAgain` (`TicketRule`) |
+| A host stages only what is bound to its present boot | `stageAnyGeneration` (held) | `stageAnyBoot` (`ByBinding`) |
+| A returned host lets go before it takes new work | `readyUnclean` (held) | `workFirst` (`HostLost`) |
+| A grant may name an earlier boot | `issueAnyGeneration` (held) | none: `ByBinding` always allows it |
+| An ended generation is refused, by its name, and only after the write on the Host | `keepGeneration`, `recordWins`, `deadNamesTheHost`, `fenceBeforeEnd`, `ignoreRefusal` | none: nobody ends a generation any more |
 
 ### The end of an entry without a word (`TicketRule.tla`)
 
@@ -1364,19 +1328,12 @@ corrected wording.
 - The model ends with its last secret. The real ones go on, so `Goes` counts from an N that
   the model can leave behind.
 
-**AttachmentRelease.tla, HostRejoin.tla**
+**AttachmentRelease.tla, ByBinding.tla**
 
 - One volume, one host per epoch; a block is one value, applied at every OSD at
   once (contracts 13.16.19 says what that stands for). Signatures are perfect; keys and certificates are not
   modelled. `prov`, `p` is one record written in one step.
 - A reboot ends an attachment: the Machine goes on with a new epoch.
-- `HostRejoin`: a Stage is one step. Requests of a client that is gone are one value (`late`) and
-  may arrive at any time. A provider that refuses a name it never had on record is not
-  modelled: the contract forbids it.
-- `HostRejoin`: that no two generations share a name, that no two attachments share an
-  address, and that a client announces the address of its credential, are assumptions.
-  That an operator removes an entry only on true evidence is one too. Each attachment has
-  a volume of its own: who may follow whom on one volume is `ReleaseRecord`.
 - `ByBinding`: a revision is only compared within an epoch, so `ByBindingEpochs` and
   `ByBindingAgain` together are all cases of three bindings with at most two revisions an
   epoch. Left out are a fourth binding, a third revision of one epoch, a third host and a
@@ -1388,28 +1345,15 @@ corrected wording.
   but not once it lost its record. An entry goes only on evidence that no client is left, so
   a binding that is cut is followed no further. A lost host, a failed flush and requests
   that arrive early only take steps away from the adversary: the safety runs leave them out.
-- **Who knows what is current: assumed, not shown.** `HostRejoin` and `HostLost` let these
-  parties know something that a real one only reads or is told:
-  - *The Host shows the name that the host works under.* `gen` is both. After a restore of the
-    cell they differ until the computelet reads its Host: it still works under Y, and the
-    hostwatch answers that Y is over, for the Host shows X. A Fence that names Y then
-    ends the name of a host that works. That costs its Machines, never a second writer. Only two can
-    name Y then: central, if it saw Y before the restore, and an operator who read it in the
-    provider's answer.
-  - *The hostwatch reads the present Host.* `Over` has no stale answer. The code needs a
-    read past its cache, and the answer has to name the generation it is about. Late is
-    harmless: what is over stays over, but for a restore.
-  - *The plugin knows in which boot a generation was used* (`Release`, `cur`). It has that
-    from its own record on disk. If it is wrong, it ends the generation of a host that works,
-    its own.
-  - *A refusal is about the present name.* `Refused` compares it with `gen`, in one step.
-    A provider's report about X that arrives when the host is under Y must not end Y, so the
-    report names its generation and the hostwatch compares.
-  - *Central knows that a cell is lost.* `LoseCell` may come while the hosts work; they then
-    lose the fenced disks and take new names. No property says that central was right.
-  - *A lost name is named at last.* `Closed` needs that somebody makes the Fence with the name
-    on record. Core has it in its grants. For a name that a restored cell forgot nobody has
-    it (`HostRejoinForgets`).
+- **Who knows what is current: assumed, not shown.** The models let these parties know
+  something that a real one only reads or is told:
+  - *The plugin knows in which boot a binding was used* (`Say`). It has that from its own
+    record on disk. If it is wrong, a binding of its own is cut off, and never a second
+    writer let in.
+  - *Central knows that a cell is lost.* A Fence may come while the hosts work; they then
+    lose the fenced disks. No property says that central was right.
+  - *Somebody asks for the end of a binding.* Core has it in its grants. For one that a
+    restored cell forgot nobody asks (`ByBindingRestore`).
 
 **Handover.tla**
 
@@ -1458,7 +1402,7 @@ corrected wording.
 **PlannedMove.tla**
 
 - How a grant is handed over, let go or fenced is one step here;
-  `Migration`, `WriterHandoff`, `AttachmentRelease` and `HostRejoin` have the
+  `Migration`, `WriterHandoff`, `AttachmentRelease` and `ByBinding` have the
   detail. So is a live transfer: an outcome that central does not know yet
   is `Migration`'s.
 - A place is one unit of a host's room. Cell and host are chosen in one step;
@@ -1669,22 +1613,25 @@ migration; `Refuse`, `Flush`, `Unmap`, `Sign` the node plugin's Unstage;
 `previous_writer` of the Promote's answer; `Decide` the gate in the target's
 computelet; `ColdStart` central's recovery.
 
-### AttachmentRelease.tla, HostRejoin.tla
+### AttachmentRelease.tla
 
 | Model action | Design (attachment retirement) |
 |---|---|
 | `Publish`, `Authorize`, `Unpublish`, `Fence`, `Lift` | the provider's calls on `subject.Record` (`Acquire`, `Use`, `Release` with a tombstone) |
 | `StageBegin`, `StageEnd`, `Refuse`, `Flush`, `Unmap`, `Sign` | the node plugin's Stage and Unstage, 1.3 |
 | `Want`, `Leave`, `Cancel`, `Next1` | central's lifecycle, 3.1 |
-| `Lost` (`AttachmentRelease`) | the lost host's Fence of an epoch, also one that is being released or deleted |
-| `Issue` | `AuthorizeHost`: the generation and the address go on record, then the credential out |
-| `Lose`, `End`, `ClearLoss` | the hostwatch: `Lost`, and the conditional write on the Host that ends the generation or clears the loss |
-| `Fence`, `LoseCell`, `Effect`, `Replace` | the Fence of one volume, of a lost or a live host, by the cell or by central; central's Fence of a lost cell; the entry at the backend; the next holder |
-| `Rely` | every other call that relies on the end of a generation: the next holder's `AuthorizeHost` or `Promote`, a `Delegate`, a release with `CUT_OFF` |
-| `LoseRecord` | the provider's record of ended names is lost |
-| `Return`, `Reboot`, `Clean`, `Refused`, `Rejoin` | the host comes back, or a provider refuses its name: it lets go and takes a new one |
-| `Settle`, `Release` | an Unstage whose statement is settled; the release after an unclean restart, whose statement names the generation that is over |
-| `Restore` | the cell's API restored from a backup |
+| `Lost` | the lost host's Fence of an epoch, also one that is being released or deleted |
+
+### ByBinding.tla
+
+| Model action | Volume provider |
+|---|---|
+| `Authorize`, `Promote` | `AuthorizeHost`: the binding and its address go on record, then the credential out; the target's promotion |
+| `Release` | `Unpublish`, or the first half of a rebind, on the host's word |
+| `Fence`, `Add`, `ReadBack` | the Fence of one volume, for a host that is lost or works; the entry at the backend, and the read before the answer |
+| `Collide`, `CollisionEnds` | the entry of another volume's attachment that drew the same address |
+| `Stage`, `Say`, `Reboot` | the node plugin's Stage and its statements; the host's restart, with its record on disk or without |
+| `Forget` | the cell's API restored from a backup |
 
 ### TicketRule.tla
 

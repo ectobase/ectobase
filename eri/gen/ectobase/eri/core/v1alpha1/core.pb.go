@@ -1389,35 +1389,10 @@ type HostIncarnation struct {
 	// of the host's present boot: what stands before the last dot equals the boot id
 	// that it reads itself. A name of another form, or none, is of another boot.
 	//
-	// A runtime that declares eri.ectobase.dev/generation-fencing ends a
-	// generation: it puts it on record as ended, for good. The record is the whole
-	// backend's: every endpoint that shares the backend shares it, and reads it
-	// before it grants. In this contract "the provider has ended a generation" means
-	// that it is on that record, whichever endpoint wrote it. Two backends share
-	// nothing. Nothing in the ERI takes it back.
-	//
-	// The promise is: nobody gets a volume before the clients of the generation on
-	// it are shown to be out, nor a network interface before the backend has
-	// withdrawn the generation's attachment to it, for good (NetworkRuntime.Fence
-	// says what that means at the hosts). The end alone cuts off
-	// nobody: until somebody relies on it for another volume, a client of the
-	// generation there may write on. No caller may count on more.
-	//
-	// So a call that relies on the end for a volume cuts off that attachment's
-	// clients before it is OK: the generation is on the record, durably, and refused
-	// from then on; then the block of the attachment; then the backend is asked
-	// whether that block is in effect; only then the call goes on. One that finds a
-	// step missing does it. Every call relies on it that lets somebody else use the
-	// volume, or that forgets the binding, without the clean release of its host: at
-	// every endpoint of the backend, also for a binding whose grant is gone. The record
-	// stays also if an operator removes a block.
-	//
-	// Such a runtime refuses a new use of an ended generation (AuthorizeHost,
-	// Commit, the volume's Promote) with FailedPrecondition and reason
-	// GENERATION_ENDED, and changes nothing then. It refuses only names on that
-	// record, never one it does not know: the refusal is proof that the generation
-	// is over. No plugin uses this reason. Any other generation it notes with the
-	// binding, durably, before it gives a credential or commits.
+	// A runtime ends no generation, and refuses nothing for one: a host that is lost is
+	// cut off attachment by attachment (Fence). It may keep the generation with the
+	// binding, and then takes only a statement of its host that names the same one
+	// (ReleaseStatement).
 	Generation    string `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1606,13 +1581,8 @@ type HostReadiness struct {
 	// the host.
 	FenceIntegrityHealthy bool                `protobuf:"varint,6,opt,name=fence_integrity_healthy,json=fenceIntegrityHealthy,proto3" json:"fence_integrity_healthy,omitempty"`
 	Incidents             []*ProviderIncident `protobuf:"bytes,7,rep,name=incidents,proto3" json:"incidents,omitempty"`
-	// generation_ended: the provider has ended the generation it was asked about
-	// (HostTarget.host). False for a name it does not know, and from a provider
-	// without eri.ectobase.dev/generation-fencing. True does not say that all its
-	// clients are cut off (HostIncarnation).
-	GenerationEnded bool `protobuf:"varint,8,opt,name=generation_ended,json=generationEnded,proto3" json:"generation_ended,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *HostReadiness) Reset() {
@@ -1692,13 +1662,6 @@ func (x *HostReadiness) GetIncidents() []*ProviderIncident {
 		return x.Incidents
 	}
 	return nil
-}
-
-func (x *HostReadiness) GetGenerationEnded() bool {
-	if x != nil {
-		return x.GenerationEnded
-	}
-	return false
 }
 
 // ReleaseStatement is a VolumePlugin's word that its host let go of an
@@ -2027,7 +1990,7 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\taddresses\x18\x02 \x03(\tR\taddresses\"8\n" +
 	"\x10ProviderIncident\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05scope\x18\x02 \x01(\tR\x05scope\"\x83\x03\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"\xf0\x02\n" +
 	"\rHostReadiness\x12?\n" +
 	"\x04host\x18\x01 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12!\n" +
@@ -2035,8 +1998,7 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
 	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
 	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
-	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\x12)\n" +
-	"\x10generation_ended\x18\b \x01(\bR\x0fgenerationEnded\"\xde\x03\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidentsJ\x04\b\b\x10\tR\x10generation_ended\"\xde\x03\n" +
 	"\x10ReleaseStatement\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
 	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +

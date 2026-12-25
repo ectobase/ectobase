@@ -89,7 +89,7 @@ func TestAuthorizedStage(t *testing.T) {
 		t.Errorf("after the refusals: %v", err)
 	}
 	want := bind("u2", 2)
-	want.Host.Generation = "" // which a backend without generation-fencing ignores
+	want.Host.Generation = "" // which the fake ignores
 	if got := f.Authorization("att"); !proto.Equal(got, want) {
 		t.Errorf("Authorization = %v", got)
 	}

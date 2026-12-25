@@ -59,11 +59,6 @@ const (
 	// other value, or none, is false: no Machine with a volume or network of
 	// it is delegated to a cell.
 	Delegation = "eri.ectobase.dev/delegation"
-	// GenerationFencing is "true" when a VolumeRuntime or NetworkRuntime ends the
-	// generation of a lost host as a whole (core.HostIncarnation). Any other
-	// value, or none, is false: it ignores generations, FenceRequest.lost_hosts
-	// and cell_lost.
-	GenerationFencing = "eri.ectobase.dev/generation-fencing"
 	// ExclusionGuarantee is "true" when the endpoint's provider gives an
 	// exclusion guarantee for the holders it serves (a MachineRuntime with
 	// execution fencing): its per-host report then declares Provided and

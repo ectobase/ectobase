@@ -14,7 +14,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -449,11 +448,6 @@ func statementRows(t *testing.T, s releaseSuite) {
 		} {
 			expectRequired(t, s.unpublishWith(t, h, signed), "Unpublish with "+what)
 			s.stays(t, h, "after an Unpublish with "+what)
-		}
-		if advertises(t, s.f.Dial, newTiming(s.f.CallTimeout, 0, 0, 0), capability.GenerationFencing) {
-			another := about(func(st *corev1alpha1.ReleaseStatement) { st.Host.Generation = unique("gen") })
-			expectRequired(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{another}), "Unpublish with another generation's")
-			s.stays(t, h, "after an Unpublish with another generation's")
 		}
 		stale := about(func(st *corev1alpha1.ReleaseStatement) { st.Epoch-- })
 		expectOK(t, s.unpublishWith(t, h, append([]*corev1alpha1.SignedStatement{stale, {}}, s.hosts.says(t, h.binding, flushed)...)), "Unpublish with the right statement among others")

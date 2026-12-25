@@ -39,7 +39,10 @@ ASSUME Mutation \in {"none",
     "perAttachment",          \* a rebind does not end the binding before
     "overWithoutEntry",       \* GENERATION_OVER ends a binding without an entry
     "generationNotCompared",  \* the same revision for another boot of the host is the same binding
-    "stageAnyBoot"}           \* the host stages a binding made for another boot
+    "stageAnyBoot",           \* the host stages a binding made for another boot
+    "grantBeforeRecord",      \* the credential goes out before the record, and the call dies between
+    "unnamedClient",          \* a client does not state the address, so no entry stops it
+    "reuseAddress"}           \* the bindings of the volume have one address
 Mut(x) == Mutation = x
 Sym == Permutations(Hosts)
 I == 1..MaxB
@@ -49,7 +52,7 @@ VARIABLES
     down,   \* the hosts that are lost (Live)
     bs,     \* the bindings: epoch e, revision r, host h, its boot g, mode m, w: it has the right to
             \* write, st: "open" | "cutting" (its entry is on record) | "cut" (and read back) |
-            \* "released" (by its host)
+            \* "released" (by its host) | "unrecorded" (grantBeforeRecord: the provider has none)
     wm,     \* fenced up to this epoch
     may,    \* clients that may still write
     used,   \* per binding, the boot that staged it last by the plugin's record; 0: none
@@ -65,7 +68,7 @@ Init == /\ boot = [h \in Hosts |-> 1] /\ down = {} /\ bs = <<>> /\ wm = 0 /\ may
         /\ known = {} /\ want = FALSE
 
 Done(i) == bs[i].st \in {"released", "cut"}
-Over(i) == Done(i) \/ (Mut("beforeReadBack") /\ bs[i].st = "cutting")
+Over(i) == Done(i) \/ (Mut("beforeReadBack") /\ bs[i].st = "cutting") \/ bs[i].st = "unrecorded"
 \* The provider's calls. It cannot tell whether boot g of a host is over.
 Authorize(e, r, h, g, m) ==
     /\ Len(bs) < MaxB /\ e > wm /\ g <= boot[h]
@@ -75,7 +78,8 @@ Authorize(e, r, h, g, m) ==
                                    /\ bs[i].m = m
                                    /\ Over(i) \/ Mut("perAttachment")
     /\ m = "active" => \A i \in B : bs[i].w /\ bs[i].e < e => Over(i)
-    /\ bs' = Append(bs, [e |-> e, r |-> r, h |-> h, g |-> g, m |-> m, w |-> m = "active", st |-> "open"])
+    /\ bs' = Append(bs, [e |-> e, r |-> r, h |-> h, g |-> g, m |-> m, w |-> m = "active",
+                       st |-> IF Mut("grantBeforeRecord") THEN "unrecorded" ELSE "open"])
     /\ known' = known \cup {Len(bs) + 1}
     /\ UNCHANGED <<boot, down, wm, may, used, lost, said, blk, want>>
 \* A cell restored from a backup gives the host's next boot a revision that it used
@@ -107,10 +111,11 @@ Fence(u) ==
     /\ bs' = [i \in B |-> IF bs[i].e <= u /\ bs[i].st = "open" /\ bs[i].w THEN [bs[i] EXCEPT !.st = "cutting"] ELSE bs[i]]
     /\ UNCHANGED <<boot, down, may, used, lost, said, blk, known, want>>
 \* The entry. A call that dies in between is repeated.
-Add(i) == /\ i \in B /\ bs[i].st = "cutting" /\ i \notin blk /\ blk' = blk \cup {i}
+Add(i) == /\ i \in B /\ bs[i].st = "cutting" /\ i \notin blk
+          /\ blk' = blk \cup {i} \cup (IF Mut("reuseAddress") THEN {j \in B : bs[j].st = "open"} ELSE {})
           /\ UNCHANGED <<boot, down, bs, wm, may, used, lost, said, known, want>>
 ReadBack(i) == /\ i \in B /\ bs[i].st = "cutting" /\ i \in blk /\ bs' = [bs EXCEPT ![i].st = "cut"]
-               /\ may' = {c \in may : c[1] # i} /\ used' = [used EXCEPT ![i] = 0] /\ lost' = lost \ {i}
+               /\ may' = (IF Mut("unnamedClient") THEN may ELSE {c \in may : c[1] # i}) /\ used' = (IF Mut("unnamedClient") THEN used ELSE [used EXCEPT ![i] = 0]) /\ lost' = lost \ {i}
                /\ said' = [said EXCEPT ![i] = "no"] /\ blk' = blk \ {i}
                /\ UNCHANGED <<boot, down, wm, known, want>>
 \* The entry of another volume's attachment that has the same address, and its end. It
@@ -165,7 +170,7 @@ Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ \A i \in I : /\ WF_vars(want /\ Say(i)) /\ WF_vars(CoreRelease(i)) /\ WF_vars(CoreFence(i))
                                  /\ WF_vars(Add(i)) /\ WF_vars(ReadBack(i))
 
-Writes(c) == c[1] \notin blk /\ bs[c[1]].w
+Writes(c) == (c[1] \notin blk \/ Mut("unnamedClient")) /\ bs[c[1]].w
 \* Once a later holder has the right to write, no client of one before it writes. Of two
 \* bindings of one epoch the higher revision is later; else the one that was made later.
 Before(i, j) == \/ bs[i].e < bs[j].e
@@ -173,6 +178,8 @@ Before(i, j) == \/ bs[i].e < bs[j].e
 OneWriter == \A c \in may : Writes(c) => \A j \in B : bs[j].w => ~Before(c[1], j)
 \* Once a later boot of the host uses a binding, no request of an earlier one arrives.
 OneBoot == \A c \in may : Writes(c) => c[2] = used[c[1]]
+\* The end of a binding cuts off no other one of the volume.
+OnlyItsOwn == [][\A i \in B : i \in blk' \ blk => bs[i].st = "cutting" \/ Collide(i)]_vars
 \* The next holder is never kept out for good.
 NextGetsIn == want ~> (\A i \in B : bs[i].w => Over(i))
 =============================================================================

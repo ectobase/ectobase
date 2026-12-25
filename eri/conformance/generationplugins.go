@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -14,6 +15,19 @@ import (
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
 )
+
+const (
+	noReason       = corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
+	generationOver = corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
+	cutOff         = corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
+)
+
+// restarted is host in its next generation: the same Host.
+func restarted(host *corev1alpha1.HostIncarnation) *corev1alpha1.HostIncarnation {
+	next := proto.CloneOf(host)
+	next.Generation = unique("gen")
+	return next
+}
 
 // under is a new Stage request of the plugin's host under generation.
 func (s stagedRows) under(t *testing.T, generation string) *volumepluginv1alpha1.StageRequest {

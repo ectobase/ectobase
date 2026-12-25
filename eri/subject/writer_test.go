@@ -379,13 +379,8 @@ func TestNetworkRecordPromotes(t *testing.T) {
 	must(t, rec.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: "target", Epoch: 2}))
 }
 
-// TestCutOff: a holder whose generation has ended stands in nobody's way, and a
-// doubt about it does, until a Fence reaches it.
-func TestCutOff(t *testing.T) {
-	// call is volume.call after a load that says a is cut off.
-	call := func(v *volume, verb func(*subject.Record) error) error {
-		return v.call(func(r *subject.Record) error { r.CutOff("a"); r.CutOff("nobody"); return verb(r) })
-	}
+// TestDoubt: a doubt about a holder stands in everybody's way until a Fence reaches it.
+func TestDoubt(t *testing.T) {
 	authorize := func(epoch int64) func(*subject.Record) error {
 		return func(r *subject.Record) error {
 			return r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "b", Epoch: epoch, Mode: activeMode, BindingRevision: 1})
@@ -401,19 +396,11 @@ func TestCutOff(t *testing.T) {
 		return v
 	}
 
-	t.Run("AuthorizeHost", func(t *testing.T) {
-		v := beside(t, activeMode)
-		checkExpect(t, v.authorize("b", 2), reason(eristatus.ReasonReleaseRequired), "authorizing beside a holder")
-		checkExpect(t, call(v, authorize(2)), ok, "authorizing beside one that is cut off")
-		// Somebody wrote since: a doubt changes nothing for them.
-		must(t, call(v, doubt))
-		checkExpect(t, call(v, authorize(2)), ok, "authorizing again after a doubt that came too late")
-	})
 	t.Run("a doubt stays until a Fence", func(t *testing.T) {
 		v := beside(t, activeMode)
-		must(t, call(v, doubt))
-		checkExpect(t, call(v, authorize(2)), reason(eristatus.ReasonReleaseUnsure), "authorizing beside a doubt")
-		checkExpect(t, v.authorize("b", 2), reason(eristatus.ReasonReleaseUnsure), "authorizing beside a doubt about one that may still write")
+		checkExpect(t, v.call(authorize(2)), reason(eristatus.ReasonReleaseRequired), "authorizing beside a holder")
+		must(t, v.call(doubt))
+		checkExpect(t, v.call(authorize(2)), reason(eristatus.ReasonReleaseUnsure), "authorizing beside a doubt")
 		must(t, v.call(func(r *subject.Record) error {
 			_, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 1})
 			return err
@@ -425,30 +412,19 @@ func TestCutOff(t *testing.T) {
 			return r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: "b", Epoch: 2})
 		}
 		v := beside(t, targetMode)
-		checkExpect(t, call(v, promote), ok, "promoting beside one that is cut off")
-		v = beside(t, targetMode)
-		must(t, call(v, doubt))
-		checkExpect(t, call(v, promote), reason(eristatus.ReasonReleaseUnsure), "promoting beside a doubt")
+		must(t, v.call(doubt))
+		checkExpect(t, v.call(promote), reason(eristatus.ReasonReleaseUnsure), "promoting beside a doubt")
 	})
-	t.Run("Delegate and a cell's calls", func(t *testing.T) {
+	t.Run("Delegate", func(t *testing.T) {
 		delegate := func(r *subject.Record) error {
 			return r.Delegate(&corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g"})
 		}
-		held := func(t *testing.T) *volume {
-			v := &volume{t: t}
-			must(t, v.publish("a", 1, activeMode))
-			must(t, v.authorize("a", 1))
-			return v
-		}
-		v := held(t)
+		v := &volume{t: t}
+		must(t, v.publish("a", 1, activeMode))
+		must(t, v.authorize("a", 1))
 		checkExpect(t, v.call(delegate), reason(eristatus.ReasonInUse), "delegating beside a holder")
-		checkExpect(t, call(v, delegate), ok, "delegating beside one that is cut off")
-		acquire := func(r *subject.Record) error { return r.Acquire(publish(11)) }
-		checkExpect(t, v.call(acquire), reason(eristatus.ReasonInUse), "a cell's acquire beside a holder")
-		checkExpect(t, call(v, acquire), ok, "a cell's acquire beside one that is cut off")
-		v = held(t)
-		must(t, call(v, doubt))
-		checkExpect(t, call(v, delegate), reason(eristatus.ReasonInUse), "delegating beside a doubt")
+		must(t, v.call(doubt))
+		checkExpect(t, v.call(delegate), reason(eristatus.ReasonInUse), "delegating beside a doubt")
 	})
 	t.Run("the end of a delegation", func(t *testing.T) {
 		end := func(r *subject.Record) error {
@@ -461,8 +437,8 @@ func TestCutOff(t *testing.T) {
 			return err
 		}))
 		checkExpect(t, v.call(end), reason(eristatus.ReasonReleaseRequired), "ending beside a holder")
-		must(t, call(v, doubt))
-		checkExpect(t, call(v, end), reason(eristatus.ReasonReleaseUnsure), "ending beside a doubt")
+		must(t, v.call(doubt))
+		checkExpect(t, v.call(end), reason(eristatus.ReasonReleaseUnsure), "ending beside a doubt")
 	})
 	t.Run("who needs no doubt", func(t *testing.T) {
 		v := beside(t, targetMode)

@@ -6,6 +6,7 @@ package fake_test
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -388,6 +389,57 @@ func TestReleaseFailedFlush(t *testing.T) {
 			w.must("Unpublish", func() error { return w.unpublish(source, signed) })
 			w.excluded("fenced", 0)
 		})
+	})
+}
+
+// TestReleaseDoubtOutlivesAReboot: a flush had failed, and the backend heard of it. What
+// the host says after a reboot says nothing about that, so only a Fence of the volume
+// lets the next writer in.
+func TestReleaseDoubtOutlivesAReboot(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("no host speaks for its attachments")
+		}
+		w.volume("vol")
+		old := w.attach("vol", "a", 1, modeActive)
+		w.plugins["a"].FailFlush(old.id, true)
+		w.plugins["a"].SetWriteCache(old.id, true) // or the device stays
+		unsure := func(when string) {
+			t.Helper()
+			if err := w.unpublish(old, w.letsGo(old)); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure {
+				t.Fatalf("Unpublish %s: %v, want %s", when, err, eristatus.ReasonReleaseUnsure)
+			}
+		}
+		unsure("after a failed flush")
+		w.plugins["a"].Reboot()
+		unsure("after a reboot too")
+		next := attachment{id: "next", volume: "vol", host: "b", epoch: 2, mode: modeActive, revision: 1, generation: w.generations["b"]}
+		w.must("Publish", func() error { return w.publish(next) })
+		if _, err := w.authorize(next); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure || !strings.Contains(err.Error(), old.id) {
+			t.Fatalf("AuthorizeHost of the next writer: %v, want %s about %s", err, eristatus.ReasonReleaseUnsure, old.id)
+		}
+		w.must("Fence", func() error { return w.fence("vol", 1) })
+		w.must("AuthorizeHost", func() error { _, err := w.authorize(next); return err })
+	})
+}
+
+// TestReleaseLostHostComesBack: a host is cut off from one volume while it is alive. Its
+// other volume it writes to as before, and it gets the first one again once it let go.
+func TestReleaseLostHostComesBack(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
+		w.volume("lost")
+		w.volume("kept")
+		lost, kept := w.attach("lost", "a", 1, modeActive), w.attach("kept", "a", 1, modeActive)
+		w.must("Fence", func() error { return w.fence("lost", 1) })
+		if w.writes(lost) || !w.writes(kept) {
+			t.Fatalf("the host's clients write: %v of the fenced volume, %v of the other; want the other alone", w.writes(lost), w.writes(kept))
+		}
+		w.must("Unpublish", func() error { return w.unpublish(lost, w.letsGo(lost)) })
+		w.attach("lost", "a", 2, modeActive)
+		if !w.writes(kept) {
+			t.Fatal("the host lost the volume that nobody fenced")
+		}
+		w.excluded("lost", 0)
 	})
 }
 

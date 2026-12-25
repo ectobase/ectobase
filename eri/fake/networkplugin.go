@@ -45,9 +45,6 @@ type NetworkPlugin struct {
 	// Authority, when set, enforces host scope on Attach and Promote
 	// (core.HostIncarnation); unset, any host is accepted.
 	Authority HostAuthority
-	// IssueIdentity, when set, is a network that gives each host generation an
-	// identity of its own (Generations.Identity). Attach puts it in the binding.
-	IssueIdentity func(generation string) (string, error)
 
 	mu          sync.Mutex
 	tracker     *subject.Tracker
@@ -132,13 +129,6 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	defer f.mu.Unlock()
 
 	binding := f.Binding(req.GetAttachmentId())
-	if f.IssueIdentity != nil {
-		identity, err := f.IssueIdentity(req.GetHost().GetGeneration())
-		if err != nil {
-			return nil, err
-		}
-		binding = append(binding, "@"+identity...)
-	}
 	stored, exists := f.attachments[req.GetAttachmentId()]
 	if exists && !proto.Equal(stored.req.GetSubject(), req.GetSubject()) {
 		return nil, eristatus.Conflict("attachment %s already exists for another subject", req.GetAttachmentId())

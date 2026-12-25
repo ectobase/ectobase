@@ -30,8 +30,7 @@ type Held struct {
 }
 
 // Held returns the attachments the fake publishes, and its blocks: the excluded
-// clients, the fenced host addresses that no Unfence ended, and the attachments
-// blocked by the generation of their host (Generations).
+// clients, and the fenced host addresses that no Unfence ended.
 func (f *VolumeRuntime) Held() Held {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -46,7 +45,7 @@ func (f *VolumeRuntime) Held() Held {
 			h.Blocks = append(h.Blocks, fmt.Sprintf("address %s at volume %s up to epoch %d", a.addr, volume, a.upTo))
 		}
 	}
-	f.generations.addTo(&h)
+	slices.Sort(h.Blocks)
 	writers := map[string]map[string]bool{}
 	for name, c := range f.clients {
 		if f.canWrite(name) {
@@ -69,26 +68,10 @@ func (f *VolumeRuntime) Held() Held {
 	return h
 }
 
-// Held returns the attachments the fake committed, and those that it blocks by
-// the generation of their host (Generations). A subject's watermark is a record
+// Held returns the attachments the fake committed. A subject's watermark is a record
 // that refuses old epochs, and no block.
 func (f *NetworkRuntime) Held() Held {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	h := Held{Attachments: slices.Sorted(maps.Keys(f.commits))}
-	f.generations.addTo(&h)
-	return h
-}
-
-// addTo adds the blocks of g to h, and sorts them.
-func (g *Generations) addTo(h *Held) {
-	if g != nil {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		for k := range g.blocked {
-			h.Blocks = append(h.Blocks, fmt.Sprintf("attachment %s of generation %s", k.attachment, k.generation))
-		}
-		h.Blocked += len(g.done)
-	}
-	slices.Sort(h.Blocks)
+	return Held{Attachments: slices.Sorted(maps.Keys(f.commits))}
 }

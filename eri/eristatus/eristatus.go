@@ -75,11 +75,6 @@ const (
 	ReasonStaleHostIncarnation = "STALE_HOST_INCARNATION"
 	ReasonProviderNotReady     = "PROVIDER_NOT_READY"
 	ReasonIntegrityIncident    = "INTEGRITY_INCIDENT"
-	// ReasonGenerationEnded: the provider has ended the host generation that an
-	// AuthorizeHost, a Commit or a volume's Promote is of (core.HostIncarnation).
-	// Its code is FailedPrecondition. It is proof that the generation is over: a
-	// provider refuses only names it has on record as ended.
-	ReasonGenerationEnded = "GENERATION_ENDED"
 	// ReasonHostAddressesRequired: VolumeRuntime.Fence of a lost host
 	// (host_exclusion_required) whose exclusion the backend cannot establish
 	// without an address of it. Its code is FailedPrecondition; the holders
@@ -213,11 +208,6 @@ func ReleaseRequired(format string, args ...any) error {
 // ReleaseUnsure refuses a release whose statement is UNSURE.
 func ReleaseUnsure(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonReleaseUnsure, format, args...)
-}
-
-// GenerationEnded refuses a call of a host generation the provider has ended.
-func GenerationEnded(format string, args ...any) error {
-	return New(codes.FailedPrecondition, ReasonGenerationEnded, format, args...)
 }
 
 // DelegationEnded refuses a call under a delegation that is over.

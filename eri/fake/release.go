@@ -34,9 +34,7 @@ import (
 type client struct {
 	volume, attachment string
 	credential         string
-	// generation is its host's; empty without FenceByGeneration.
-	generation string
-	excluded   bool
+	excluded           bool
 	// writable: it was given the right to write, by an active attachment or by a Promote,
 	// from the moment on that this began. Only its exclusion or its end takes that away.
 	writable bool
@@ -67,7 +65,7 @@ func (f *VolumeRuntime) Connect(id, name string, credential []byte) error {
 	}
 	h, held := f.records.state(auth.binding.GetVolumeId()).Holders[id]
 	target := auth.binding.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET && (!held || h.Mode == subject.MigrationTarget)
-	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential), generation: auth.binding.GetHost().GetGeneration(),
+	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential),
 		writable: !target || f.raising[id]}
 	return nil
 }
@@ -102,9 +100,6 @@ func (f *VolumeRuntime) canWrite(name string) bool {
 
 // serves reports whether the backend still answers c.
 func (f *VolumeRuntime) serves(c *client) bool {
-	if f.generations.Blocked(c.generation, c.attachment) {
-		return false
-	}
 	if f.roots != nil {
 		return !c.excluded
 	}
@@ -149,14 +144,14 @@ func (f *VolumeRuntime) binding(id string) *bound {
 	}
 	b := auth.binding
 	return &bound{cell: b.GetCellUid(), holder: statement.Holder{VolumeID: b.GetVolumeId(), AttachmentID: id, Epoch: b.GetEpoch(),
-		BindingRevision: b.GetBindingRevision(), HostName: b.GetHost().GetName(), HostUID: b.GetHost().GetUid(), Generation: b.GetHost().GetGeneration(),
+		BindingRevision: b.GetBindingRevision(), HostName: b.GetHost().GetName(), HostUID: b.GetHost().GetUid(),
 		Clients: slices.Sorted(maps.Keys(f.clientsOf(func(c *client) bool { return c.attachment == id && c.credential == string(auth.credential) })))}}
 }
 
 // letGo checks that the host attachment id is authorized on let go of it, and
 // then forgets its clients. over says that it ends without that, as they are cut
-// off. If it refuses, it changes nothing but this: with mayEnd it ends the
-// generation, and notes a doubt.
+// off. If it refuses, it changes nothing but this: with mayEnd it notes a
+// doubt.
 func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement, mayEnd bool) (outcome corev1alpha1.ReleaseOutcome, over bool, err error) {
 	b := f.binding(id)
 	if b == nil {
@@ -194,39 +189,26 @@ func (f *VolumeRuntime) saidGone(id string, signed []*corev1alpha1.SignedStateme
 }
 
 // unsure judges a statement about b that says UNSURE for a reason, where refusal
-// is the answer of a backend that takes none. The attachment is forgotten after it, so
-// it is blocked first. Its clients stay on record: the block is on them.
+// is the answer if that does not end it. The attachment is forgotten after it, so its
+// clients are excluded first. They stay on record: the exclusion is on them.
 func (f *VolumeRuntime) unsure(b *bound, why corev1alpha1.UnsureReason, refusal error) (corev1alpha1.ReleaseOutcome, bool, error) {
 	const none, unsure = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
-	if f.generations == nil {
-		if why != corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER {
-			return none, false, refusal
-		}
+	switch why {
+	case corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER:
 		if f.heldExclusions[b.holder.VolumeID] {
 			return none, false, status.Errorf(codes.Unavailable, "attachment %s is not cut off yet", b.holder.AttachmentID)
 		}
 		f.cutOff(b.holder.AttachmentID)
 		return unsure, true, nil
-	}
-	switch why {
-	case corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER:
-		if err := f.generations.end(b.holder.Generation); err != nil {
-			return none, false, err
-		}
 	case corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF:
-		if !f.generations.isEnded(b.holder.Generation) {
-			return none, false, refusal
-		}
+		// The fake has no other cut on record than a Fence, and a fenced one needs no word.
+		return none, false, refusal
 	default:
 		if err := f.doubt(b); err != nil {
 			return none, false, err
 		}
 		return none, false, refusal
 	}
-	if err := f.generations.block(b.holder.Generation, b.holder.AttachmentID); err != nil {
-		return none, false, err
-	}
-	return unsure, true, nil
 }
 
 // doubt notes that b's host cannot say whether every write arrived.

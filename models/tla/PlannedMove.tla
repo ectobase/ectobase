@@ -12,7 +12,7 @@
 (* places on its own, with others that want the same room (Arrive), and a  *)
 (* lost host is known only later (Learn). How a grant is handed over, let  *)
 (* go or fenced is one step here: AttachmentRelease, WriterHandoff,        *)
-(* Migration and HostRejoin have the detail.                               *)
+(* Migration and ByBinding have the detail.                                *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 

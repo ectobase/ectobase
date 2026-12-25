@@ -255,6 +255,15 @@ func (b *Bindings) restart() {
 	clear(b.assessed)
 }
 
+// withoutGeneration is host as the fake keeps it with a binding: a runtime may ignore
+// the generation (core.HostIncarnation).
+func withoutGeneration(host *corev1alpha1.HostIncarnation) *corev1alpha1.HostIncarnation {
+	if host == nil {
+		return nil
+	}
+	return &corev1alpha1.HostIncarnation{Name: host.GetName(), Uid: host.GetUid()}
+}
+
 // ValidHost checks a request's host: a name and a UID.
 func ValidHost(host *corev1alpha1.HostIncarnation) error {
 	if host.GetName() == "" || host.GetUid() == "" {

@@ -96,9 +96,6 @@ type VolumeRuntimeFixture struct {
 	// holder by what it knows itself. Any other backend answers such a Fence
 	// without an address with HOST_ADDRESSES_REQUIRED.
 	ExcludesWithoutAddresses bool
-	// Generations are the moments and endpoints that the generation rows need of a
-	// backend that declares generation-fencing.
-	Generations GenerationFixture
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration
@@ -635,10 +632,6 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		f: f, tm: tm, client: client,
 		createReq: func(id string) *volumeruntimev1alpha1.CreateVolumeRequest { return createReq(id, size) },
 	}.rows(t)
-
-	gen := &volumeGenerations{f: f, tm: tm, createReq: func(id string) *volumeruntimev1alpha1.CreateVolumeRequest { return createReq(id, size) }}
-	generationRows(t, f.Generations, f.Dial, tm, f.Restart, gen.on)
-	gen.rows(t)
 }
 
 func publishReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.PublishRequest {

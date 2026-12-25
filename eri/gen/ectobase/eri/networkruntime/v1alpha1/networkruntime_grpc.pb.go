@@ -60,12 +60,6 @@ type NetworkRuntimeClient interface {
 	// attachment again with the same bytes only. A cell's call is IN_USE while
 	// a holder at a lower epoch is neither released nor fenced
 	// (core.Delegation).
-	//
-	// A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
-	// without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
-	// changes nothing, for one it has ended (core.HostIncarnation). It records the
-	// generation with the attachment. An attachment stays with the generation it
-	// was committed under: the same one under another is CONFLICT.
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -74,15 +68,6 @@ type NetworkRuntimeClient interface {
 	// provider that declares eri.ectobase.dev/subject-fencing promises with OK that
 	// none of them has a way into the network any more, on whatever host it is, and
 	// needs no host to be named for that (identity.proto).
-	//
-	// A provider that declares eri.ectobase.dev/generation-fencing also ends the
-	// generation that such an attachment was active under, if lost_hosts names exactly
-	// the host and the generation on record, or cell_lost is set and it was not cut
-	// off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-	// Fence that now names the host ends the generation, whatever the first one did. The
-	// end alone promises nothing for the host's other subjects: each is cut off by the
-	// call that relies on it there. A provider may cut off more at once, but no caller
-	// may count on it.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider
@@ -189,12 +174,6 @@ type NetworkRuntimeServer interface {
 	// attachment again with the same bytes only. A cell's call is IN_USE while
 	// a holder at a lower epoch is neither released nor fenced
 	// (core.Delegation).
-	//
-	// A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
-	// without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
-	// changes nothing, for one it has ended (core.HostIncarnation). It records the
-	// generation with the attachment. An attachment stays with the generation it
-	// was committed under: the same one under another is CONFLICT.
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
@@ -203,15 +182,6 @@ type NetworkRuntimeServer interface {
 	// provider that declares eri.ectobase.dev/subject-fencing promises with OK that
 	// none of them has a way into the network any more, on whatever host it is, and
 	// needs no host to be named for that (identity.proto).
-	//
-	// A provider that declares eri.ectobase.dev/generation-fencing also ends the
-	// generation that such an attachment was active under, if lost_hosts names exactly
-	// the host and the generation on record, or cell_lost is set and it was not cut
-	// off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-	// Fence that now names the host ends the generation, whatever the first one did. The
-	// end alone promises nothing for the host's other subjects: each is cut off by the
-	// call that relies on it there. A provider may cut off more at once, but no caller
-	// may count on it.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider
