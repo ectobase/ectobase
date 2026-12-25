@@ -21,6 +21,7 @@ func TestAuthorize(t *testing.T) {
 	// them): denied, never taken for an admin.
 	brokerAdmin := &user.DefaultInfo{Name: "alice", Groups: []string{GroupCellBroker, GroupCellAdmins, user.AllAuthenticated}}
 	retiredAdmin := &user.DefaultInfo{Name: "alice", Groups: []string{GroupRetiredCellControllers, GroupCellAdmins, user.AllAuthenticated}}
+	viewer := &user.DefaultInfo{Name: "prometheus", Groups: []string{GroupCellViewers, user.AllAuthenticated}}
 	nobody := &user.DefaultInfo{Name: "nobody", Groups: []string{user.AllAuthenticated}}
 	anon := &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}
 	// A certificate with CN system:anonymous is no anonymous request, but the
@@ -56,6 +57,17 @@ func TestAuthorize(t *testing.T) {
 		"broker other group":                {res(broker, "get", "", "secrets"), authorizer.DecisionDeny},
 		"hypervisor runtime get":            {res(host, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
 		"hypervisor+admin is no admin":      {res(mixed, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionDeny},
+		"viewer metrics":                    {path(viewer, "get", "/metrics"), authorizer.DecisionAllow},
+		"viewer readyz":                     {path(viewer, "get", "/readyz"), authorizer.DecisionAllow},
+		"viewer other path":                 {path(viewer, "get", "/debug/pprof/"), authorizer.DecisionNoOpinion},
+		"viewer gets":                       {res(viewer, "get", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionAllow},
+		"viewer lists":                      {res(viewer, "list", "coordination.k8s.io", "leases"), authorizer.DecisionAllow},
+		"viewer watches":                    {res(viewer, "watch", "runtime.ectobase.dev", "hosts"), authorizer.DecisionAllow},
+		"viewer no volume attachment":       {res(viewer, "get", "runtime.ectobase.dev", "volumeattachments"), authorizer.DecisionDeny},
+		"viewer lists no volume attachment": {res(viewer, "list", "runtime.ectobase.dev", "volumeattachments"), authorizer.DecisionDeny},
+		"viewer writes nothing":             {res(viewer, "patch", "runtime.ectobase.dev", "machineinstances"), authorizer.DecisionNoOpinion},
+		"viewer deletes nothing":            {res(viewer, "delete", "runtime.ectobase.dev", "hosts"), authorizer.DecisionNoOpinion},
+		"nobody metrics":                    {path(nobody, "get", "/metrics"), authorizer.DecisionNoOpinion},
 		"authenticated discovery":           {path(nobody, "get", "/apis"), authorizer.DecisionAllow},
 		"authenticated group disc.":         {path(nobody, "get", "/apis/runtime.ectobase.dev/v1alpha1"), authorizer.DecisionAllow},
 		"authenticated openapi":             {path(nobody, "get", "/openapi/v3"), authorizer.DecisionAllow},

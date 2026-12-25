@@ -32,7 +32,8 @@ type Options struct {
 // authenticated identity, the Host authorizer for hypervisors (static
 // rules, hypervisor.go), the permission matrix for the three controller
 // identities (cell-controllers spec §5.3, controllers.go), the static rules of
-// the providers (provider.go), then the cell admins; anything else is denied.
+// the providers (provider.go), then the cell admins and the cell viewers;
+// anything else is denied.
 // A certificate that is both a hypervisor, controller or provider and
 // anything else, or carries a controller group (or the retired one) or the
 // providers' without being that identity, is no cell admin, controller or provider
@@ -88,6 +89,24 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 		}
 		return provider(p, a)
 	case slices.Contains(groups, GroupCellAdmins):
+		return authorizer.DecisionAllow, "", nil
+	case slices.Contains(groups, GroupCellViewers):
+		return viewer(a)
+	}
+	return authorizer.DecisionNoOpinion, "", nil
+}
+
+// viewer is the policy for GroupCellViewers.
+func viewer(a authorizer.Attributes) (authorizer.Decision, string, error) {
+	switch {
+	case !a.IsResourceRequest():
+		if a.GetVerb() == "get" && (a.GetPath() == "/metrics" || slices.Contains(healthPaths, a.GetPath())) {
+			return authorizer.DecisionAllow, "", nil
+		}
+	case !slices.Contains([]string{"get", "list", "watch"}, a.GetVerb()):
+	case a.GetResource() == "volumeattachments" || a.GetResource() == "*":
+		return authorizer.DecisionDeny, "a VolumeAttachment holds credentials of its volume", nil
+	default:
 		return authorizer.DecisionAllow, "", nil
 	}
 	return authorizer.DecisionNoOpinion, "", nil

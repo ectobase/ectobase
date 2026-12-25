@@ -19,6 +19,9 @@ import (
 const (
 	GroupHypervisors = "ectobase:hypervisors"
 	GroupCellAdmins  = "ectobase:cell-admins"
+	// GroupCellViewers may read a cell: its metrics and its objects, without the
+	// VolumeAttachments, which hold the volumes' credentials.
+	GroupCellViewers = "ectobase:cell-viewers"
 	// The cell's controller identities: each certificate's CN is its one
 	// group.
 	GroupCellBroker            = "ectobase:cell-broker"
