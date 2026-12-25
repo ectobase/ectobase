@@ -559,24 +559,13 @@ func (x *FenceRequest) GetEndsDelegation() *v1alpha1.EndedDelegation {
 	return nil
 }
 
+// A Fence that is not durable, or that the backend has not put into effect at its own
+// authority, fails the call. OK does not say that every host has applied it: a host that
+// follows the backend drops the fenced attachments' traffic as soon as it has, and one
+// that is cut off from the backend keeps its last state until it is back. A provider
+// documents this.
 type FenceResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// host_not_cut_off says, for an operator to read, why the request's lost_hosts
-	// did not cut off the host the subject was held on: it is on record under another
-	// generation, say, which it then names. An attachment that an earlier Fence cut
-	// off, on a host that lost_hosts does not name at all, is no miss: that host was
-	// alive then. Empty when they did, and for a request without them. The subject is
-	// fenced either way, and the answer is OK: whether the recovery goes on without
-	// the cut is core's decision, not the provider's. A NetworkRuntime that declares
-	// eri.ectobase.dev/generation-fencing never answers OK with it empty when it knows
-	// that the request missed the host, and answers a repeated Fence the same. Any
-	// other leaves it empty.
-	// It is no error: a fence that is not durable, or that the backend has not put
-	// into effect at its own authority, fails the call. OK does not say that every
-	// host has applied it: a host that follows the backend drops the fenced
-	// attachments' traffic as soon as it has, and one that is cut off from the
-	// backend keeps its last state until it is back. A provider documents this.
-	HostNotCutOff string `protobuf:"bytes,1,opt,name=host_not_cut_off,json=hostNotCutOff,proto3" json:"host_not_cut_off,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -609,13 +598,6 @@ func (x *FenceResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use FenceResponse.ProtoReflect.Descriptor instead.
 func (*FenceResponse) Descriptor() ([]byte, []int) {
 	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *FenceResponse) GetHostNotCutOff() string {
-	if x != nil {
-		return x.HostNotCutOff
-	}
-	return ""
 }
 
 type AssessHostsRequest struct {
@@ -770,9 +752,8 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\x12T\n" +
 	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegationJ\x04\b\x04\x10\x05J\x04\b\a\x10\bJ\x04\b\b\x10\tR\x0ehost_addressesR\n" +
-	"lost_hostsR\tcell_lost\"8\n" +
-	"\rFenceResponse\x12'\n" +
-	"\x10host_not_cut_off\x18\x01 \x01(\tR\rhostNotCutOff\"m\n" +
+	"lost_hostsR\tcell_lost\"'\n" +
+	"\rFenceResponseJ\x04\b\x01\x10\x02R\x10host_not_cut_off\"m\n" +
 	"\x12AssessHostsRequest\x12<\n" +
 	"\x05hosts\x18\x01 \x03(\v2&.ectobase.eri.core.v1alpha1.HostTargetR\x05hosts\x12\x19\n" +
 	"\bcell_uid\x18\x02 \x01(\tR\acellUid\"V\n" +
