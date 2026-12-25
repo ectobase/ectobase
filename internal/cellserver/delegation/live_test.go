@@ -197,6 +197,43 @@ func TestTheGuestIsLost(t *testing.T) {
 	}
 }
 
+// TestTheGuestStayedUntold: a cell takes a Machine back without a word of the source's host
+// only if the machine ended there and that host was never told of the attempt.
+func TestTheGuestStayedUntold(t *testing.T) {
+	record := func(state runtimeapi.HandoverState) *runtimeapi.MachineInstance {
+		e := at(1)
+		e.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a1", State: state, Endpoint: "tcp:b"}
+		return assignment(e)
+	}
+	ended := func(x *runtimeapi.MachineInstance) {
+		x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated}}
+	}
+	told := func(attempt string, withdrawn bool) func(*runtimeapi.MachineInstance) {
+		return func(x *runtimeapi.MachineInstance) {
+			x.Spec.Migration = &runtimeapi.InstanceMigration{TargetEndpoint: "tcp:b", AttemptID: attempt, Withdrawn: withdrawn}
+		}
+	}
+	for name, tt := range map[string]struct {
+		host    []func(*runtimeapi.MachineInstance)
+		refusal string
+	}{
+		"it ended":                               {[]func(*runtimeapi.MachineInstance){ended}, ""},
+		"it ended, told of another attempt":      {[]func(*runtimeapi.MachineInstance){ended, told("a0", true)}, ""},
+		"it ended, and was told":                 {[]func(*runtimeapi.MachineInstance){ended, told("a1", false)}, "has not said"},
+		"it ended, and the order was taken back": {[]func(*runtimeapi.MachineInstance){ended, told("a1", true)}, "has not said"},
+		"it runs":                                {nil, "has not said"},
+	} {
+		w := runningWorld(at(1))
+		for _, change := range tt.host {
+			change(w.instances["web.e6"])
+		}
+		expect(t, name, judge(w, record(runtimeapi.HandoverSending), record(runtimeapi.HandoverStayed)), tt.refusal)
+	}
+	gone := runningWorld(at(1))
+	delete(gone.instances, "web.e6")
+	expect(t, "it is gone", judge(gone, record(runtimeapi.HandoverSending), record(runtimeapi.HandoverStayed)), "is gone")
+}
+
 // TestLiveEnd: only the word of the source's host ends a migration whose endpoint may
 // have been handed to it.
 func TestLiveEnd(t *testing.T) {

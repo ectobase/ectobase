@@ -302,6 +302,35 @@ func TestAGuestPoweredOffOnItsWayIsNotLost(t *testing.T) {
 	}
 }
 
+// A source that ended before its host was told of the attempt sent nothing, and nobody has to
+// say so: the Machine stays the cell's.
+func TestASourceThatWasNeverToldStartsAnewInItsCell(t *testing.T) {
+	for name, order := range map[string]*runtimev1alpha1.InstanceMigration{
+		"of anything":        nil,
+		"of another attempt": {TargetEndpoint: "tcp:c", AttemptID: "a0", Withdrawn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := guest("")
+			x.Spec.Migration = order
+			asksAnew(x)
+			r := reconciler(sending(runtimev1alpha1.HandoverSending), x, base(), executionGrant(7, "base"), host(false))
+			for range 6 {
+				pass(t, r)
+			}
+			if e := recordOfWeb(t, r); e.Epoch != 7 || e.Handover.State != runtimev1alpha1.HandoverStayed || e.Release == nil || e.Release.Reason != runtimev1alpha1.ExecutionTerminated {
+				t.Fatalf("record %+v, handover %+v: want the epoch released in the cell that keeps the Machine", e, e.Handover)
+			}
+			letGoOf(t, r, 7)
+			for range 6 {
+				pass(t, r)
+			}
+			if e := recordOfWeb(t, r); e.Epoch != 8 || e.Handover.State != runtimev1alpha1.HandoverStayed {
+				t.Fatalf("record %+v, handover %+v: want epoch 8", e, e.Handover)
+			}
+		})
+	}
+}
+
 // If the host says for good that the guest never left, the Machine stays the cell's, and
 // starts anew here without central.
 func TestASourceWhoseGuestNeverLeftStartsAnewInItsCell(t *testing.T) {

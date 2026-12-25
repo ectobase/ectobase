@@ -111,8 +111,10 @@ func durable(e *runtimeapi.InstanceExecution) bool {
 // back on the word of the source's host that the guest stayed, and gives it away for good
 // on its word that the guest left. The guest is Lost only without a word to wait for: the
 // epoch is cut off, the execution is gone or the assignment ends, or the source's host asks
-// for the recovery as the machine ended there, and has said nothing of the guest. The other
-// cell has the Machine once its backend promoted the grant that decides.
+// for the recovery as the machine ended there, and has said nothing of the guest. If that
+// host was never told of the attempt, the guest stayed without a word of it: should the
+// order still reach it after this, it has no machine left to send. The other cell has the
+// Machine once its backend promoted the grant that decides.
 func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
 	now := cur.Status.Execution
 	if was == nil || was.Handover == nil || now.Handover == nil || was.Handover.State == now.Handover.State {
@@ -144,6 +146,8 @@ func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecuti
 	silent := said == nil || said.AttemptID != h.AttemptID || said.TargetEndpoint != h.Endpoint
 	switch {
 	case lost && terminated(inst) && (silent || said.Phase != runtimeapi.InstanceMigrationSucceeded && !stayed(said)):
+		return nil
+	case now.Handover.State == runtimeapi.HandoverStayed && silent && terminated(inst) && !told(inst, h.AttemptID):
 		return nil
 	case lost:
 		return fmt.Errorf("the host of %s is there to say what became of the guest", name)
@@ -177,6 +181,11 @@ func (p *Plugin) promoted(ctx context.Context, asg *runtimeapi.MachineInstance, 
 func terminated(inst *runtimeapi.MachineInstance) bool {
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
 	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonTerminated
+}
+
+// told: inst's host may know of the live migration attempt.
+func told(inst *runtimeapi.MachineInstance, attempt string) bool {
+	return inst.Spec.Migration != nil && inst.Spec.Migration.AttemptID == attempt
 }
 
 // stayed: the guest was not sent, and never will be (lifecycle.NeverHandedOver).

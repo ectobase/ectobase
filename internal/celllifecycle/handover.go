@@ -135,8 +135,9 @@ func (r *Reconciler) ordered(ctx context.Context, s *state, x *runtimev1alpha1.M
 // without a word, but if the host is lost: its generation ends as in any recovery, so
 // the guest is not there any more, and the epoch is cut off. Or if the host asks for the
 // recovery as the machine ended, and says nothing of the guest: nobody will, and the epoch
-// is released. The Machine is no longer this cell's in both cases, and central decides. l
-// is why the epoch has to be left.
+// is released. The Machine is no longer this cell's in both cases, and central decides. But
+// a host that was never told of the attempt sent nothing, and needs no word. l is why the
+// epoch has to be left.
 func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, l leaves) (outcome, error) {
 	h := s.record().Handover
 	switch lifecycle.HandOffOutcome(h.Endpoint, h.AttemptID, x) {
@@ -156,6 +157,10 @@ func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		}
 		return next, err
 	}
+	if x != nil && terminated(x) && !told(x, h.AttemptID) {
+		// The machine had ended before its host heard of the order, so the guest never left.
+		return r.write(ctx, s, handing(s.kept(), runtimev1alpha1.HandoverStayed, "the guest had ended before its host was told to send it"), s.said())
+	}
 	if x == nil || terminated(x) {
 		// Whoever took it away, its host ends the machine, and nobody can say any more
 		// where the guest is.
@@ -170,6 +175,11 @@ func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		return next, err
 	}
 	return r.write(ctx, s, s.kept(), s.said())
+}
+
+// told: x's host may know of the live migration attempt.
+func told(x *runtimev1alpha1.MachineInstance, attempt string) bool {
+	return x.Spec.Migration != nil && x.Spec.Migration.AttemptID == attempt
 }
 
 // gone says what a Machine that left the cell waits for, once nothing of it runs here:
