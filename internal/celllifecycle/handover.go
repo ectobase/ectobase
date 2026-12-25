@@ -148,7 +148,11 @@ func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		if err != nil || wait == nil {
 			return next, err
 		}
-		return r.write(ctx, s, s.kept(), wait)
+		poll := next.after
+		if next, err = r.write(ctx, s, s.kept(), wait); next == waits {
+			next.after = poll
+		}
+		return next, err
 	}
 	if x == nil {
 		// Whoever took it away, its host ends the machine, and nobody can say any more

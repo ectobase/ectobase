@@ -113,6 +113,20 @@ func TestTheSourceGoesByItsHostsWord(t *testing.T) {
 	}
 }
 
+// Hosts that renew their Leases again are no event, so the brake is asked again.
+func TestAGuestOnItsWayWaitsForTheBrake(t *testing.T) {
+	r := reconciler(sending(runtimev1alpha1.HandoverSending), guest(runtimev1alpha1.InstanceMigrationRunning), base(), executionGrant(7, "base"), host(true))
+	r.Brake = func(context.Context) (string, error) { return "3 of 4 hosts are lost", nil }
+	a, res := pass(t, r)
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if e := a.Status.Execution; c == nil || c.Reason != runtimev1alpha1.ReasonHostsLost || e.EndHostGeneration || e.Handover.State != runtimev1alpha1.HandoverSending {
+		t.Fatalf("record %+v, LocalRecovery %+v, want nothing decided while the brake holds", e, c)
+	}
+	if res.RequeueAfter != brakePoll {
+		t.Fatalf("the next look after %v, want %v", res.RequeueAfter, brakePoll)
+	}
+}
+
 // A Machine that left takes no next epoch here, whatever is released of it.
 func TestWhatLeftNeverStartsAgain(t *testing.T) {
 	for _, state := range []runtimev1alpha1.HandoverState{runtimev1alpha1.HandoverLeft, runtimev1alpha1.HandoverLost} {
