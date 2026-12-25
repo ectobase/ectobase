@@ -179,9 +179,10 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement,
 // saidGone reports whether the host of attachment id says that it let go of it, with
 // every write in the volume. Then a Fence that waits for the address of that host has
 // nobody left to cut off: it may be of another lost host, that of a migration's target.
+// Once a doubt is on record, no later word counts.
 func (f *VolumeRuntime) saidGone(id string, signed []*corev1alpha1.SignedStatement) bool {
 	b := f.binding(id)
-	if b == nil || f.roots == nil {
+	if b == nil || f.roots == nil || f.records.state(b.holder.VolumeID).Holders[id].Doubt != "" {
 		return false
 	}
 	_, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder)

@@ -17,6 +17,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
@@ -32,6 +33,7 @@ type releaseWorld struct {
 	backend *fake.VolumeRuntime
 	runtime volumeruntimev1alpha1.VolumeRuntimeClient
 	plugins map[string]*fake.VolumePlugin
+	signers map[string]*statement.Signer
 	nodes   map[string]volumepluginv1alpha1.VolumePluginClient
 	// clients are all that ever connected, by volume.
 	clients map[string][]string
@@ -61,7 +63,7 @@ func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needs
 		t.Run(name, func(t *testing.T) {
 			cas := fake.NewCellCAs()
 			w := &releaseWorld{t: t, backend: fake.NewVolumeRuntime(), plugins: map[string]*fake.VolumePlugin{},
-				nodes: map[string]volumepluginv1alpha1.VolumePluginClient{}, clients: map[string][]string{}, generations: map[string]string{}}
+				nodes: map[string]volumepluginv1alpha1.VolumePluginClient{}, signers: map[string]*statement.Signer{}, clients: map[string][]string{}, generations: map[string]string{}}
 			if needs {
 				w.backend.NeedStatements(cas.Roots)
 			}
@@ -70,7 +72,8 @@ func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needs
 				p := fake.NewVolumePlugin()
 				p.Backend = w.backend
 				if needs {
-					p.Signer = cas.Signer("cell", host)
+					w.signers[host] = cas.Signer("cell", host)
+					p.Signer = w.signers[host]
 				}
 				w.plugins[host] = p
 				w.nodes[host] = volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, p.Register))
@@ -604,6 +607,41 @@ func TestReleaseLateStatement(t *testing.T) {
 		w.must("Unpublish", func() error { return w.unpublish(source, signed) })
 		w.excluded("vol", 0)
 		w.moved(source, target)
+	})
+}
+
+// TestDoubtBesideALostTarget: once the source's host said UNSURE, a later FLUSHED does not
+// end the source, and the Fence still waits for the address of that host.
+func TestDoubtBesideALostTarget(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("the backend has no word of the source's host")
+		}
+		source, target := w.migrating("vol")
+		says := func(outcome corev1alpha1.ReleaseOutcome) error {
+			signed, err := w.signers[source.host].Sign(&corev1alpha1.ReleaseStatement{AttachmentId: source.id, VolumeId: source.volume, Epoch: source.epoch,
+				BindingRevision: source.revision, Host: source.incarnation(), Outcome: outcome, Clients: []string{w.plugins[source.host].Client(source.id)}, Settled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return w.unpublish(source, signed)
+		}
+		if err := says(corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure {
+			t.Fatalf("Unpublish with UNSURE = %v, want %s", err, eristatus.ReasonReleaseUnsure)
+		}
+		for range 2 {
+			_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: target.epoch, Reason: "HostLost",
+				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true})
+			if eristatus.Reason(err) != eristatus.ReasonHostAddressesRequired {
+				t.Fatalf("Fence = %v, want %s", err, eristatus.ReasonHostAddressesRequired)
+			}
+			if err := says(corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED); err == nil {
+				t.Fatal("a later FLUSHED ended a source with a doubt on record")
+			}
+			if !w.writes(source) {
+				t.Fatal("the source was cut off, though nobody named its host's address")
+			}
+		}
 	})
 }
 

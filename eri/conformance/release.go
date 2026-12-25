@@ -228,6 +228,7 @@ func releaseRows(t *testing.T, s releaseSuite) {
 	t.Run("release", func(t *testing.T) {
 		handoverRows(t, s)
 		besideALostTargetRows(t, s)
+		backAgainRow(t, s)
 		if s.f.Release == nil {
 			t.Run("Unpublish needs no statement", func(t *testing.T) {
 				h := s.hold(t, s.newVolume(t), 1, active)
@@ -296,6 +297,33 @@ func besideALostTargetRows(t *testing.T, s releaseSuite) {
 			expectReason(t, fence(), eristatus.ReasonHostAddressesRequired, "the Fence, repeated")
 		})
 	}
+}
+
+// backAgainRow checks a lost host that comes back while its own Fence is unfinished, as
+// that names no address of it: its word ends its attachment, and somebody else goes on.
+func backAgainRow(t *testing.T, s releaseSuite) {
+	t.Run("while its own Fence is unfinished, a host that is back ends its attachment by its word", func(t *testing.T) {
+		if s.f.Release == nil {
+			t.Skip("VolumeRuntimeFixture.Release is not set: the backend needs no statement")
+		}
+		vol, h := s.newVolume(t), testHost()
+		lost := s.hold(t, vol, 1, active)
+		fence := func() error {
+			_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 1, Reason: "conformance",
+				HostAddresses: h.GetAddresses(), HostExclusionRequired: true})
+			return err
+		}
+		if err := fence(); err != nil { // a backend that cuts off each attachment by itself is done
+			expectReason(t, err, eristatus.ReasonHostAddressesRequired, "Fence without the address of the host")
+		}
+		s.restart(t)
+		s.ends(t, lost, s.hosts.says(t, lost.binding, flushed), true, flushed, "of the lost host's attachment with its own word")
+		expectOK(t, fence(), "the Fence, repeated once the attachment is released")
+		next := s.hold(t, vol, 2, active)
+		if s.f.CredentialWorks != nil && len(next.credential) > 0 && !s.f.CredentialWorks(t, next.binding.GetAttachmentId(), next.credential) {
+			t.Fatal("the credential of the next holder does not work")
+		}
+	})
 }
 
 func handoverRows(t *testing.T, s releaseSuite) {

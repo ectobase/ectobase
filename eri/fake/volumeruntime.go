@@ -408,7 +408,7 @@ func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.
 	return serve(&f.backendFaults, "Unpublish", req.GetVolumeId(), func() (*volumeruntimev1alpha1.UnpublishResponse, error) { return f.unpublish(req) })
 }
 
-func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
+func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (_ *volumeruntimev1alpha1.UnpublishResponse, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID, delegated := req.GetVolumeId(), req.GetDelegation() != nil || req.GetEndsDelegation() != nil
@@ -429,7 +429,13 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 		return nil, err
 	}
 	if f.wanting[req.GetAttachmentId()] && f.saidGone(req.GetAttachmentId(), req.GetStatements()) {
-		delete(f.wanting, req.GetAttachmentId()) // no client is left that an address would have to cut off
+		// No client is left that an address would have to cut off, if it does end now.
+		delete(f.wanting, req.GetAttachmentId())
+		defer func() {
+			if err != nil {
+				f.wanting[req.GetAttachmentId()] = true
+			}
+		}()
 	}
 	if err := f.excludeFenced(volumeID, gone...); err != nil {
 		return nil, err
