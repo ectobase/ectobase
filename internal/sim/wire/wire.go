@@ -94,6 +94,8 @@ type Status struct {
 	Cells    []Cell `json:",omitempty"`
 	// Runs answers HostRuns.
 	Runs []Run `json:",omitempty"`
+	// Devices answers HostDevices.
+	Devices []string `json:",omitempty"`
 	// Holdings answers Holdings.
 	Holdings []Holding `json:",omitempty"`
 	// Silences answers Silences.
@@ -210,6 +212,7 @@ const (
 	HostCrashAt     = "host crash-at"
 	HostIgnoreStops = "host ignore-stops"
 	HostRuns        = "host runs"
+	HostDevices     = "host devices"
 	HostEndMachine  = "host end-machine"
 	CellCut         = "cell cut"
 	CellJoin        = "cell join"

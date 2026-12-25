@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-logr/logr"
 
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -114,6 +115,8 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 	switch r.Do {
 	case wire.HostRuns:
 		answer = e.runs(r.Name)
+	case wire.HostDevices:
+		answer = e.devices(r.Name)
 	case wire.Holdings:
 		answer.Holdings = e.holdings()
 	case wire.Silences:
@@ -138,6 +141,30 @@ func (e *environment) runs(name string) wire.Status {
 		return wire.Status{Error: fmt.Sprintf("no host %q", name)}
 	}
 	return wire.Status{Runs: h.runs.list()}
+}
+
+// devices answers wire.HostDevices.
+func (e *environment) devices(name string) wire.Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h, ok := e.hosts[name]
+	if !ok {
+		return wire.Status{Error: fmt.Sprintf("no host %q", name)}
+	}
+	all, err := h.machines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+	if err != nil {
+		return wire.Status{Error: err.Error()}
+	}
+	answer := wire.Status{}
+	for _, m := range all.GetMachines() {
+		for _, v := range m.GetVolumes() {
+			answer.Devices = append(answer.Devices, v.GetAttachmentId())
+		}
+		for _, i := range m.GetInterfaces() {
+			answer.Devices = append(answer.Devices, i.GetAttachmentId())
+		}
+	}
+	return answer
 }
 
 // act does what r asks. An error that it finds before it changes anything is

@@ -119,7 +119,7 @@ func TestSelected(t *testing.T) {
 		}
 		return strings.Join(s, " ")
 	}
-	const every = "placement lifecycle drain between-cells no-room last-place cell-drain cell-live cell-full deletion isolation provider-independence vm-ends host-loss target-lost place-lost host-return host-reboot central-disconnection cell-loss cleanup"
+	const every = "placement lifecycle change drain between-cells no-room last-place cell-drain cell-live cell-full deletion isolation provider-independence vm-ends host-loss target-lost place-lost host-return host-reboot central-disconnection cell-loss cleanup"
 	for _, c := range []struct {
 		o    Options
 		want string
