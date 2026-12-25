@@ -26,7 +26,9 @@ type FenceSpecApplyConfiguration struct {
 	// migration attempt of the Machine took (its status.migration.
 	// lastAttemptEpoch when the Fence was made), never handed out again. The
 	// Fence covers the grants of those burned epochs too, a migration target
-	// a recovery cut short above all, and fences no network above it.
+	// a recovery cut short above all, and fences no network above it. With
+	// DelegatedUpToEpoch it is the end of the range that a live migration prepared for
+	// another cell, which an operator's recovery ends too.
 	BurnedUpToEpoch *int64 `json:"burnedUpToEpoch,omitempty"`
 	// DelegatedUpToEpoch, when set, is the end of the range delegated after
 	// Epoch: central's Fence of an assignment covers the whole range, for the

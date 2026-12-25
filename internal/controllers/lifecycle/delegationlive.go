@@ -222,8 +222,8 @@ func (r *Reconciler) giveUpLive(ctx context.Context, m *computev1alpha1.Machine,
 // range alone at every backend.
 //
 // A recovery does not wait for that here, but the Machine's next range does: a backend
-// delegates none while the prepared one is active. The other cell lets go of that by
-// itself. If it is Lost, central lets go in its place, but only as long as the Machine's
+// delegates none while the prepared one is active. If an operator ordered the recovery, its
+// Fence ends that one too (preparedFor). Else the other cell lets go of it by itself. If it is Lost, central lets go in its place, but only as long as the Machine's
 // epoch is below the prepared one (preparedStateOf). A release that is slower than the
 // recovery waits for an operator to confirm that cell's exclusion as well, and the Machine
 // says so (Recovery=AwaitingExclusion).
@@ -351,8 +351,9 @@ const (
 	// preparedOpen: the attempt still decides who has the Machine.
 	preparedOpen
 	// preparedInVain: a's cell never got the guest and never will, so its range was
-	// never valid. Only its release ends it, and never a Fence, which would end every
-	// range below it as well: the cell that has the Machine writes under one of those.
+	// never valid. Only its release ends it, and never a Fence of its own, which would end
+	// every range below it as well: the cell that has the Machine writes under one of those.
+	// The one that ends that range on an operator's order ends this one too (preparedFor).
 	preparedInVain
 )
 

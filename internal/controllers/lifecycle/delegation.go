@@ -390,7 +390,11 @@ func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alph
 	if err != nil {
 		return nil, err
 	}
-	fence := DelegationFenceFor(m, a, cut)
+	prepared, err := r.preparedFor(ctx, m, a)
+	if err != nil {
+		return nil, err
+	}
+	fence := DelegationFenceFor(m, a, cut, prepared...)
 	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return r.fencePastCache(ctx, m, a.Spec.Epoch)
@@ -469,17 +473,81 @@ func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjec
 	return cut, nil
 }
 
+// preparedFor are the ranges that a live migration prepared to take over from a's, and that
+// the Fence of a's ends as well. That is so if an operator orders the recovery: no backend
+// gives out the next range while one of these stands, and only their release would end
+// them, for which their cell has to answer.
+//
+// It holds only of the Machine's own epoch, with no attempt under way. Nobody but a's cell
+// has the Machine then: a guest that may have left was decided about before (decide). Once
+// the Machine is at the prepared range, the end of a's must not reach it.
+func (r *Reconciler) preparedFor(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) ([]*runtimev1alpha1.MachineInstance, error) {
+	if a.Status.Delegation.RevokeReason != runtimev1alpha1.FenceReasonManual {
+		return nil, nil
+	}
+	live, err := r.machinePastCache(ctx, m)
+	if err != nil || live == nil || live.Status.Epoch != a.Spec.Epoch || computev1alpha1.MigrationActive(live.Status.Migration) {
+		return nil, err
+	}
+	all := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, all, client.InNamespace(a.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return nil, fmt.Errorf("listing the ranges prepared beside epoch %d: %w", a.Spec.Epoch, err)
+	}
+	var prepared []*runtimev1alpha1.MachineInstance
+	for i := range all.Items {
+		p := &all.Items[i]
+		if d := p.Spec.Delegation; d != nil && d.From != nil && d.From.AssignmentUID == a.UID && len(instance.RecordOf(p)) > 0 {
+			prepared = append(prepared, p)
+		}
+	}
+	return prepared, nil
+}
+
+// withPrepared is a's record with those of prepared: every volume up to the end of its
+// highest range, which counts epochs of its own, and every interface. upTo is the end of the
+// highest range of the Machine.
+func withPrepared(a *runtimev1alpha1.MachineInstance, prepared []*runtimev1alpha1.MachineInstance) (record *runtimev1alpha1.DelegatedSubjects, upTo int64) {
+	record, upTo = &runtimev1alpha1.DelegatedSubjects{}, a.Spec.Delegation.UpToEpoch
+	if s := a.Status.Delegation.Subjects; s != nil {
+		record = s.DeepCopy()
+	}
+	for _, p := range prepared {
+		upTo = max(upTo, p.Spec.Delegation.UpToEpoch)
+		for _, v := range p.Status.Delegation.Subjects.Volumes {
+			if i := slices.IndexFunc(record.Volumes, func(had runtimev1alpha1.FenceVolume) bool { return had.VolumeUID == v.VolumeUID && had.Pool == v.Pool }); i >= 0 {
+				record.Volumes[i].UpToEpoch = max(record.Volumes[i].UpToEpoch, v.UpToEpoch)
+			} else {
+				record.Volumes = append(record.Volumes, v)
+			}
+		}
+		for _, n := range p.Status.Delegation.Subjects.Plugins {
+			i := slices.IndexFunc(record.Plugins, func(had runtimev1alpha1.FenceNetworkPlugin) bool { return had.Plugin == n.Plugin })
+			if i < 0 {
+				record.Plugins = append(record.Plugins, *n.DeepCopy())
+				continue
+			}
+			for _, iface := range n.Interfaces {
+				if !slices.Contains(record.Plugins[i].Interfaces, iface) {
+					record.Plugins[i].Interfaces = append(record.Plugins[i].Interfaces, iface)
+				}
+			}
+		}
+	}
+	return record, upTo
+}
+
 // DelegationFenceFor returns the Fence that ends the delegation of m's
 // assignment a: a copy of its frozen record, for its whole range, with the
 // reason of its Revoking. cut is what it says of the lost host or hosts. A record without
-// an entry makes a Fence without an enforcer.
-func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, cut HostCut) *runtimev1alpha1.Fence {
+// an entry makes a Fence without an enforcer. It ends the ranges of prepared as well
+// (preparedFor), each volume and interface up to the end of its own.
+func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, cut HostCut, prepared ...*runtimev1alpha1.MachineInstance) *runtimev1alpha1.Fence {
 	enforcers := sets.New[string]()
-	record := a.Status.Delegation.Subjects
-	if record == nil {
-		record = &runtimev1alpha1.DelegatedSubjects{}
+	record, upTo := withPrepared(a, prepared)
+	burned := upTo
+	if burned == a.Spec.Delegation.UpToEpoch {
+		burned = 0
 	}
-	upTo := a.Spec.Delegation.UpToEpoch
 	var network *runtimev1alpha1.FenceNetwork
 	if len(record.Plugins) > 0 {
 		interfaces := sets.New[string]()
@@ -516,10 +584,11 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 			MachineRef:         runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
 			Epoch:              a.Spec.Epoch,
 			Reason:             a.Status.Delegation.RevokeReason,
-			DelegatedUpToEpoch: upTo,
+			BurnedUpToEpoch:    burned,
+			DelegatedUpToEpoch: a.Spec.Delegation.UpToEpoch,
 			AssignmentRef:      &runtimev1alpha1.AssignmentReference{Name: a.Name, UID: a.UID},
 			Network:            network,
-			Volumes:            slices.Clone(record.Volumes),
+			Volumes:            record.Volumes,
 			CellLost:           cut.CellLost,
 			HostAddresses:      cut.Addresses,
 

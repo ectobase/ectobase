@@ -280,6 +280,7 @@ func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alph
 			HostExclusionRequired: cellconn.ExclusionOpen(f),
 		}
 		if f.Spec.DelegatedUpToEpoch != 0 {
+			// The end of the volume's range, or of one prepared above it, which ends too.
 			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: v.UpToEpoch}
 			if ref := f.Spec.AssignmentRef; ref != nil {
 				req.EndsDelegation.AssignmentUid = string(ref.UID)

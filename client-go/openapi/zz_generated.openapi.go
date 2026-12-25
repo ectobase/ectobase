@@ -4013,7 +4013,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 					},
 					"burnedUpToEpoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BurnedUpToEpoch, when set, is above Epoch: the highest epoch a migration attempt of the Machine took (its status.migration. lastAttemptEpoch when the Fence was made), never handed out again. The Fence covers the grants of those burned epochs too, a migration target a recovery cut short above all, and fences no network above it.",
+							Description: "BurnedUpToEpoch, when set, is above Epoch: the highest epoch a migration attempt of the Machine took (its status.migration. lastAttemptEpoch when the Fence was made), never handed out again. The Fence covers the grants of those burned epochs too, a migration target a recovery cut short above all, and fences no network above it. With DelegatedUpToEpoch it is the end of the range that a live migration prepared for another cell, which an operator's recovery ends too.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},

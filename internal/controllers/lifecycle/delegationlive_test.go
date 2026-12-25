@@ -25,6 +25,8 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
@@ -173,22 +175,26 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		placeOn(p.Name, to)
 		Expect(p.Spec.Delegation.From).To(Equal(&runtimev1alpha1.DelegationSource{AssignmentUID: get(Default, 1).UID}))
 	}
-	// ordered goes on until the cell that has the Machine is told to send its guest.
-	ordered := func() {
-		GinkgoHelper()
-		prepared()
-		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverReceiving, endpoint, ""))
-		Expect(expectMigration(m, computev1alpha1.ReasonMigrating, "").HandedOff).To(Equal(endpoint))
-		Eventually(func(g Gomega) {
-			g.Expect(get(g, 1).Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attempt, TargetCell: to.Name}))
-		}).Should(Succeed())
-	}
 	holdTheDecision := func() {
 		spec := ns.Name
 		delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
 			return s == testenv.StepFence(poolEnforcer) && obj.GetNamespace() == spec
 		})
 		DeferCleanup(delegates.Hold, (func(testenv.DelegateStep, client.Object) bool)(nil))
+	}
+	// orderedAway: the cell that has the Machine is told to send its guest.
+	orderedAway := func() {
+		GinkgoHelper()
+		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverReceiving, endpoint, ""))
+		Expect(expectMigration(m, computev1alpha1.ReasonMigrating, "").HandedOff).To(Equal(endpoint))
+		Eventually(func(g Gomega) {
+			g.Expect(get(g, 1).Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attempt, TargetCell: to.Name}))
+		}).Should(Succeed())
+	}
+	ordered := func() {
+		GinkgoHelper()
+		prepared()
+		orderedAway()
 	}
 	// runsInTheOtherCell: the Machine goes on there, live, and nothing of the source is left.
 	runsInTheOtherCell := func() {
@@ -284,6 +290,25 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		ordered()
 		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
 		runsInTheOtherCell()
+	})
+
+	It("does not reach the range that has the Machine with the Fence of the one that it left", func() {
+		holdTheDecision() // of either Fence
+		ordered()
+		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		Eventually(epochIs(next)).Should(Succeed())
+		// As if an order for the epoch had come before.
+		Eventually(func(g Gomega) {
+			a := get(g, 1)
+			a.Status.Delegation.Phase, a.Status.Delegation.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonManual
+			g.Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
+		}).Should(Succeed())
+		theTarget(runtimev1alpha1.InstanceStateRunning, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.BurnedUpToEpoch).To(BeZero())
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(1 + w)))
+		}).Should(Succeed())
 	})
 
 	It("ends the attempt, and only what it prepared, if the guest stayed", func() {
@@ -798,28 +823,45 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			startsAnew(anew)
 		})
 
-		It("does so as well if an operator asks for it", func() {
+		// The other cell says nothing in these two.
+		It("does so without the word of the other cell if an operator asks for it", func() {
 			delivered()
 			annotate(m, "1")
-			anew := recovered()
-			waits(anew)
-			lettingGo()
-			startsAnew(anew)
+			startsAnew(recovered())
 		})
 
-		It("does so without the word of the other cell if the operator asks once more", func() {
+		It("does so as well if the guest had been ordered away, and may have arrived, but nobody had taken over", func() {
 			delivered()
+			orderedAway()
 			annotate(m, "1")
-			anew := recovered()
-			waits(anew)
-			annotate(m, fmt.Sprint(anew))
+			startsAnew(recovered())
+		})
+
+		It("goes on in the other cell instead if that had taken over before the operator asked, and is cut off nowhere", func() {
+			delivered()
+			orderedAway()
+			mu.Lock()
+			took := disk.State().Prepared
+			err := disk.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: fmt.Sprintf("%s.%d", took.BaseAttachmentID, took.BaseEpoch+1), Epoch: took.BaseEpoch + 1,
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: &corev1alpha1.DelegationRef{AssignmentUid: took.AssignmentUID, CellUid: took.CellUID}})
+			mu.Unlock()
+			Expect(err).NotTo(HaveOccurred())
+			annotate(m, "1")
 			Eventually(func(g Gomega) {
-				g.Expect(epochOf(g, m)).To(BeNumerically(">", anew), above(m, fmt.Sprintf("web.e%d", anew)))
+				f := fenceOf(g, fenceOfNext)
+				testenv.SetEnforcement(f, poolEnforcer, runtimev1alpha1.FenceEnforcerFailed, runtimev1alpha1.ReasonDelegatedRangeNotCovered+": the prepared range is the valid one")
+				g.Expect(delegates.Provider().Status().Update(ctx, f)).To(Succeed())
 			}).Should(Succeed())
-			again := epochOf(Default, m)
-			active(again)
-			onRecord(again, true)(Default)
-			nothingOf(next)
+			Eventually(epochIs(next)).Should(Succeed())
+			Consistently(func(g Gomega) {
+				epochIs(next)(g)
+				noFence(g, "web.e1")
+				mu.Lock()
+				defer mu.Unlock()
+				g.Expect(disk.State().Delegation.AssignmentUID).To(Equal(took.AssignmentUID))
+				g.Expect(disk.State().Delegation.Ended).To(BeFalse())
+				g.Expect(nic.State().Prepared.Ended).To(BeFalse())
+			}).WithTimeout(time.Second).Should(Succeed())
 		})
 
 		It("does so without the other cell's word if that is lost, too, and the backends release in time", func() {
