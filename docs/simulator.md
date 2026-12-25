@@ -40,7 +40,7 @@ spec:
       emptyDisk: {size: 1Gi}
 ```
 
-A persistent Volume uses the VolumeClass `standard`. The network class `flat` is of a second provider, which cannot cut off a lost host.
+A persistent Volume uses the VolumeClass `standard`. A Volume of the class `local-ephemeral` is a disk on the VM's own host: it keeps its content while the VM is powered off and on, and each new run of the VM, on whatever host, begins with a new one. The network class `flat` is of a second provider, which cannot cut off a lost host.
 
 A Machine without an `emptyDisk` can migrate live. A MachineClass with `spec.recovery.delegated: true` lets the cell recover its Machines without central; such a Machine needs a persistent Volume, and moves live, inside its cell and between cells. Deployments have delegation switched off, the simulator does not.
 
@@ -105,7 +105,7 @@ $ ectobase-sim ctl --dir /tmp/ectobase-sim-1 cell cut cell-2
 $ ectobase-sim ctl --help
 ```
 
-A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Some exist only there. `Env.AddCell` starts one more cell while the others run. Three are about the CAs of [live migration](deployment.md#live-migration-and-paused-receive): `Host.KeepsCAs` has a host keep those it has, whatever its cell gets, and `Cell.AddCA` and `Cell.UseNewCA` change the CA of a cell. Two are about a host's plugins: with `Host.FailsCheck` one fails its check for a while, and with `Host.LacksDriver` the host has none for the simulated storage. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
+A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Some exist only there. `Env.AddCell` starts one more cell while the others run. Three are about the CAs of [live migration](deployment.md#live-migration-and-paused-receive): `Host.KeepsCAs` has a host keep those it has, whatever its cell gets, and `Cell.AddCA` and `Cell.UseNewCA` change the CA of a cell. Two are about a host's plugins: with `Host.FailsCheck` one fails its check for a while, and with `Host.LacksDriver` the host has none for the simulated storage. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Host.FullOfDisks` leaves a host no room for another local ephemeral disk, and `Host.EphemeralDisks` lists those it has. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
 
 A fault in a part that is not simulated, such as a provider of yours, returns `sim.ErrExternal`.
 
@@ -184,6 +184,8 @@ After each scenario everything it made is deleted, and it fails if anything is l
 A scenario that loses no host and no cell also fails if there was a Fence or a block, even for a moment. After the others, the blocks that a provider still keeps are listed as "still blocked". That is no failure: nothing in core ends such a block today.
 
 What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdings`. If yours takes the place of one, answer the same for it in `Fixture.Holdings`, for the backend and for your plugin on each host; the name of a plugin's part contains "plugin of ". Without that, the result says for each half that it was not checked. A simulated plugin on the hosts still answers for its half.
+
+The scenarios `ephemeral-disk…` check the local ephemeral disks of the simulated storage, whatever VolumeClass a `Fixture` names.
 
 `hosts-lost` and `hosts-lost-order` need four hosts in a cell, and are SKIPPED with fewer: `ectobase-sim run --cells 1 --hosts 4 hosts-lost hosts-lost-order`.
 

@@ -252,7 +252,7 @@ func (o *Options) complete(ctx context.Context) error {
 		if names[n.Plugin] {
 			return fmt.Errorf("there are two network providers %q", n.Plugin)
 		}
-		if slices.Contains([]string{wire.NetworkPlugin, FlatNetworkPlugin, wire.VolumePool}, n.ServiceAccount) {
+		if slices.Contains([]string{wire.NetworkPlugin, FlatNetworkPlugin, wire.VolumePool, wire.LocalEphemeralVolumePool}, n.ServiceAccount) {
 			return fmt.Errorf("the network provider %q: the ServiceAccount %q is a simulated provider's", n.Plugin, n.ServiceAccount)
 		}
 		names[n.Plugin] = true
@@ -432,7 +432,7 @@ func (e *Env) socketDirs(o Options) (hosts, control string, err error) {
 	fits := func(dir string) bool {
 		return max(len(wire.RuntimeSocket(dir, host)),
 			len(filepath.Join(wire.PluginDir(dir, host), wire.MoreNetworkSocket(len(o.Networks)))),
-			len(filepath.Join(wire.PluginDir(dir, host), wire.VolumeSocket))) <= maxSocketPath
+			len(filepath.Join(wire.PluginDir(dir, host), wire.EphemeralSocket))) <= maxSocketPath
 	}
 	if dir := filepath.Join(e.dir, wire.Hosts); fits(dir) {
 		return dir, e.dir, nil

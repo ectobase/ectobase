@@ -68,6 +68,10 @@ const (
 	// VolumePool is the simulated storage's. Each simulated provider's ServiceAccount has
 	// the name of its plugin or pool.
 	VolumePool = "simulated"
+
+	// The class and the pool of the local ephemeral disks (pkg/sim).
+	LocalEphemeralVolumeClass = "local-ephemeral"
+	LocalEphemeralVolumePool  = "local-ephemeral"
 )
 
 // CellLabel is on every ComputeCell, with the name of the cell.
@@ -116,6 +120,8 @@ type Status struct {
 	Runs []Run `json:",omitempty"`
 	// Devices answers HostDevices.
 	Devices []string `json:",omitempty"`
+	// EphemeralDisks answers HostEphemeralDisks.
+	EphemeralDisks []EphemeralDisk `json:",omitempty"`
 	// Holdings answers Holdings.
 	Holdings []Holding `json:",omitempty"`
 	// Silences answers Silences.
@@ -137,6 +143,9 @@ type Holding struct {
 	HalfPromoted        []string `json:",omitempty"`
 	Contested           []string `json:",omitempty"`
 }
+
+// EphemeralDisk is a local ephemeral disk on a host (pkg/sim, EphemeralDisk).
+type EphemeralDisk struct{ Attachment, Path string }
 
 // Run is a machine that a host's runtime was asked to run.
 type Run struct {
@@ -187,6 +196,8 @@ func PluginDir(socketDir, host string) string { return filepath.Join(socketDir, 
 const (
 	NetworkSocket = "network.sock"
 	VolumeSocket  = "volume.sock"
+	// EphemeralSocket is of the plugin of the local ephemeral disks.
+	EphemeralSocket = "ephemeral.sock"
 )
 
 // MoreNetworkSocket is the socket of the i-th simulated network plugin beside NetworkSocket.
@@ -214,7 +225,7 @@ type Request struct {
 	Method string `json:",omitempty"` // HostLoseAnswers, HostFailsCheck
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
-	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, ProviderHalfPromotes
+	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -257,6 +268,10 @@ const (
 	HostRuns       = "host runs"
 	HostDevices    = "host devices"
 	HostEndMachine = "host end-machine"
+	// HostEphemeralDisks and HostFullOfDisks are Host.EphemeralDisks and Host.FullOfDisks
+	// of pkg/sim.
+	HostEphemeralDisks = "host ephemeral-disks"
+	HostFullOfDisks    = "host full-of-disks"
 	// CellAdd is answered with the new cell.
 	CellAdd = "cell add"
 	// CellAddCA and CellUseCA are Cell.AddCA and Cell.UseNewCA of pkg/sim.

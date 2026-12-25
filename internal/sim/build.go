@@ -65,6 +65,8 @@ type builder struct {
 	config        *rest.Config
 	network, flat *testnetwork.Network
 	storage       *teststorage.Storage
+	// ephemeral has the local ephemeral disks.
+	ephemeral *teststorage.Storage
 	// migrations carries the live migrations between the hosts.
 	migrations *fake.MigrationLink
 	// prepared has what the targets among them know the other hosts by.
@@ -153,6 +155,7 @@ func (b *builder) findCells(ctx context.Context) {
 	b.network.FindCells(find(wire.NetworkPlugin, wire.NetworkPlugin))
 	b.flat.FindCells(find(wire.FlatNetworkPlugin, wire.FlatNetworkPlugin))
 	b.storage.FindCells(find(wire.VolumePool, runtimev1alpha1.VolumePoolEnforcer(wire.VolumePool)))
+	b.ephemeral.FindCells(find(wire.LocalEphemeralVolumePool, runtimev1alpha1.VolumePoolEnforcer(wire.LocalEphemeralVolumePool)))
 }
 
 func (b *builder) startControllers(ctx context.Context) {
@@ -178,6 +181,8 @@ func (b *builder) startControllers(ctx context.Context) {
 	}
 	b.storage = teststorage.StartProvider(ctx, b.central, b.config, wire.VolumePool, func(f *fake.VolumeRuntime) { f.NeedStatements(b.signing.Roots) })
 	b.env.providers[wire.VolumePool], b.env.backends[wire.VolumePool] = b.storage, b.storage.Backend
+	b.ephemeral = teststorage.StartLocalEphemeral(ctx, b.central, b.config, wire.LocalEphemeralVolumeClass, wire.LocalEphemeralVolumePool)
+	b.env.providers[wire.LocalEphemeralVolumePool], b.env.backends[wire.LocalEphemeralVolumePool] = b.ephemeral, b.ephemeral.Backend
 	b.findCells(ctx)
 	b.chartRights(ctx)
 	b.withdrawRights(ctx)

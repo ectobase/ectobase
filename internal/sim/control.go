@@ -129,6 +129,8 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		answer = e.runs(r.Name)
 	case wire.HostDevices:
 		answer = e.devices(r.Name)
+	case wire.HostEphemeralDisks:
+		answer = e.ephemeralDisks(r.Name)
 	case wire.Holdings:
 		answer.Holdings = e.holdings()
 	case wire.Silences:
@@ -157,6 +159,21 @@ func (e *environment) runs(name string) wire.Status {
 		return wire.Status{Error: fmt.Sprintf("no host %q", name)}
 	}
 	return wire.Status{Runs: h.runs.list()}
+}
+
+// ephemeralDisks answers wire.HostEphemeralDisks.
+func (e *environment) ephemeralDisks(name string) wire.Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h, ok := e.hosts[name]
+	if !ok {
+		return wire.Status{Error: fmt.Sprintf("no host %q", name)}
+	}
+	answer := wire.Status{}
+	for _, d := range h.ephemeral.Disks() {
+		answer.EphemeralDisks = append(answer.EphemeralDisks, wire.EphemeralDisk(d))
+	}
+	return answer
 }
 
 // devices answers wire.HostDevices.
@@ -352,6 +369,14 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 			}
 			h.volumes.SetCapability(capability.VolumeDrivers, drivers)
 			h.volumes.Restart() // what a process says of itself stands
+		}, nil
+	case wire.HostFullOfDisks:
+		return func() {
+			room := -1
+			if r.On {
+				room = len(h.ephemeral.Disks())
+			}
+			h.ephemeral.SetRoom(room)
 		}, nil
 	case wire.HostKeepsCAs:
 		return func() { h.trust.hold(r.On) }, nil

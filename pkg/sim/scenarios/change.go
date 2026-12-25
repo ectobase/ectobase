@@ -325,7 +325,7 @@ func (p place) leaveOut(ctx context.Context, a attachment) {
 // whoAnswers says which halves of provider can be asked for an attachment on h. Those of
 // the simulated ones always can, so what they do not have is missing.
 func (w *world) whoAnswers(all []sim.Holdings, h *sim.Host, provider string) halves {
-	if slices.Contains([]string{wire.NetworkPlugin, wire.FlatNetworkPlugin, wire.VolumePool}, provider) || w.fixture.Holdings != nil {
+	if slices.Contains([]string{wire.NetworkPlugin, wire.FlatNetworkPlugin, wire.VolumePool, wire.LocalEphemeralVolumePool}, provider) || w.fixture.Holdings != nil {
 		return halves{backend: true, host: true}
 	}
 	// A caller's provider can have a simulated plugin on the hosts.

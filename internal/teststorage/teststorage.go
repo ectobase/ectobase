@@ -93,14 +93,6 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 // served until it released them on the backend, so a suite that deletes
 // either needs it running.
 func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config, pool string, mutate ...func(*fake.VolumeRuntime)) *Storage {
-	class := &storagev1alpha1.VolumeClass{
-		ObjectMeta: metav1.ObjectMeta{Name: Class},
-		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true, LiveMigration: true},
-	}
-	if err := central.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	}
-
 	// The fake implements the writer handoff for the suites' live
 	// migrations (design §4.24); a spec withdraws it with
 	// Backend.SetCapability.
@@ -109,12 +101,21 @@ func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config,
 	for _, m := range mutate {
 		m(backend)
 	}
+	return start(ctx, central, cfg, pool, Class, storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true, LiveMigration: true}, backend)
+}
+
+// start is StartProvider for backend and a VolumeClass of any name.
+func start(ctx context.Context, central client.Client, cfg *rest.Config, pool, class string, spec storagev1alpha1.VolumeClassSpec, backend *fake.VolumeRuntime) *Storage {
+	err := central.Create(ctx, &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: class}, Spec: spec})
+	if !apierrors.IsAlreadyExists(err) {
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	}
 	// The pool is registered with its own provider identity, which the
 	// volumeprovider runs as (design §4.26).
 	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)
 	conn := fake.Serve(ginkgo.GinkgoT(), backend.Register)
 	s := &Storage{Pool: pool, Backend: backend}
-	s.run = func() { s.stop = run(providerCfg, pool, Provisioner, conn, s.cells) }
+	s.run = func() { s.stop = run(providerCfg, pool, spec.Provisioner, conn, s.cells) }
 	s.Restart()
 	ginkgo.DeferCleanup(s.Stop)
 	return s

@@ -176,8 +176,8 @@ func describe(w io.Writer, env *sim.Env) {
 	}
 	_, _ = fmt.Fprintf(w, "log      %s\n", filepath.Join(env.Dir(), wire.LogFile))
 	_, _ = fmt.Fprintf(w, "faults   ectobase-sim ctl --dir %s\n", env.Dir())
-	_, _ = fmt.Fprintf(w, "classes  machine %s, network %s, volume %s\nCtrl-C stops the environment.\n",
-		sim.MachineClass, sim.NetworkClass, sim.VolumeClass)
+	_, _ = fmt.Fprintf(w, "classes  machine %s, network %s, volume %s or %s\nCtrl-C stops the environment.\n",
+		sim.MachineClass, sim.NetworkClass, sim.VolumeClass, sim.LocalEphemeralVolumeClass)
 }
 
 func fail(code int, err error) int {

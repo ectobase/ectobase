@@ -47,7 +47,9 @@ type host struct {
 	// more are the plugins of other networks.
 	more    []*fake.NetworkPlugin
 	volumes *fake.VolumePlugin
-	runs    *runs
+	// ephemeral makes the local ephemeral disks.
+	ephemeral *fake.VolumePlugin
+	runs      *runs
 	// late is how long the volume plugin takes to begin to let go of a volume.
 	late        atomic.Int64
 	stopServers []func()
@@ -72,7 +74,7 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	config.Dial = link.Dial
 	h := &host{name: name, link: link, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
 		trust:   &hostTrust{cell: c.env.TrustBundle, ca: c.env.CA.PEM, all: b.prepared},
-		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
+		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(), ephemeral: fake.NewLocalEphemeralPlugin(),
 		options: computelet.Options{
 			HostName:         name,
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: *resource.NewQuantity(machinesPerHost, resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("8Gi")},
@@ -96,6 +98,7 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	backend := b.storage.Backend
 	h.volumes.Authority, h.volumes.CheckCredential = backend.Hosts, backend.CheckCredential
 	h.volumes.Backend, h.volumes.Signer = backend, b.signing.Signer(string(c.uid), name)
+	h.ephemeral.Authority, h.ephemeral.CheckCredential = b.ephemeral.Backend.Hosts, b.ephemeral.Backend.CheckCredential
 	h.boot()
 	harness.DeferCleanup(h.shutDown)
 	h.start()
@@ -109,11 +112,13 @@ func (h *host) boot() {
 	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
 	h.machines.Link(h.migrations)
 	h.volumes.SetBoot(h.options.BootID)
+	h.ephemeral.SetBoot(h.options.BootID)
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.ChainUnaryInterceptor(h.runs.see, h.trust.handshake)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
 		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.UnaryInterceptor(h.letsGoLate)),
+		serve(filepath.Join(plugins, wire.EphemeralSocket), h.ephemeral.Register),
 	}
 	for i, n := range h.more {
 		h.stopServers = append(h.stopServers, serve(filepath.Join(plugins, wire.MoreNetworkSocket(i)), n.Register))
