@@ -907,6 +907,11 @@ allocation](#activation-needs-an-allocation)): `CreateMachine`, `Attach`,
 guests, their observation, adoption after a restart and every cleanup
 (stop, `Detach`, `Unstage`, `DeleteMachine`, releases) never need it.
 
+**Delegated Machines are the exception.** Their cell starts and recovers them without
+this authority, also once central has declared the cell lost: that is what delegation
+is for. What stops them is central's Fence of their range of epochs at the providers
+([Turning on delegation](#turning-on-delegation)).
+
 **The authority.** The broker records it on the cell's `CellIdentity`,
 `status.authority`: `validUntil`, or `revokedLoss`, and a `message`. Every
 write is an update conditional on the identity's resourceVersion. The
@@ -1602,6 +1607,12 @@ So each provider that a delegated Machine uses has to list every cell the Machin
 can be placed in. Until all are listed, keep the Machine out of the others with its
 `spec.cellSelector`.
 
+**What does not stop a cell any more.** For its delegated Machines a cell needs no
+[execution authority](#execution-authority-and-a-cells-loss). Neither the loss of the
+cell nor `spec.revoked` on its ComputeCell stops it from starting and recovering them:
+`revoked` only closes central's API to it. They end when central has fenced their epochs
+at the providers, or when they are deleted.
+
 **In this order:**
 
 1. **Check the providers.** Every interface and every persistent volume of the
@@ -1625,6 +1636,11 @@ can be placed in. Until all are listed, keep the Machine out of the others with 
    run and does not keep its key, so it cannot add a certificate to a cell that
    exists. Put each certificate into a Secret in central, as in step 5 of
    [Adding a cell](#adding-a-cell-that-providers-serve-directly).
+
+   Keep the CA's key away from both clusters, as it can issue every identity of the
+   cell. And let only operators read the Secrets of the providers' namespace: whoever
+   reads one has the provider's identity in that cell, and it cannot be retired before
+   it expires.
 
 4. **Let the provider reach the cell's API**, if `cell.networkPolicy` or the
    provider's `egressPolicy` is set
@@ -1723,6 +1739,11 @@ goes up and `status.epoch` stays.
 `DelegationReady=False/DelegationPreparing` is normal for a moment. If it stays, the
 message names the grant that its provider has not accepted, and why.
 
+**Restoring a backup.** While Machines are delegated, never bring back an old copy of
+evpn's own state: it is what keeps a fenced epoch out. After every restore of a cell's
+etcd, [the procedure for it](operations.md#restoring-a-cells-etcd) comes before anything
+else of that cell runs.
+
 **Turning it off again.** The order matters. A provider whose switch is off refuses
 every call of a cell, and also the end of a delegation. Delegated Machines then run
 on, but nobody recovers them and none can be deleted. They still show
@@ -1767,8 +1788,13 @@ both:
 | `confirm-exclusion` | `fences` in `runtime.ectobase.dev` | `runtime.ectobase.dev/host-exclusion-confirmed` ([Cells](#cells)) |
 | `recover` | `machines` in `compute.ectobase.dev` | `compute.ectobase.dev/recover`, set or changed: it cuts a Machine's epoch off and starts the next one, whatever holds the recovery back |
 
+The same word for a whole cell, `compute.ectobase.dev/exclusion-confirmed` on its
+ComputeCell, has no verb of its own: whoever may edit ComputeCells may give it, and
+`readmit` as well. Give that right to operators only.
+
 A tenant's role must list its verbs: `verbs: ["*"]` contains `recover` too. A
-tenant may leave the annotation as it is, or remove it.
+tenant may leave the annotation as it is, or remove it. Give a tenant nothing in
+`runtime.ectobase.dev`: a VolumeAttachment shows the credential of its volume.
 
 In a cell the chart grants nothing: the cell-apiserver authorizes its
 clients by their certificates (the broker as a cell controller, each
