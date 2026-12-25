@@ -537,6 +537,18 @@ A cell cannot cut off the last epoch of its range, the 1000th since central gave
 Machine. If the host of that one is not sure, order the recovery of the Machine's epoch in
 central (`compute.ectobase.dev/recover=<epoch>`).
 
+### A delegated Machine that has no place
+
+A delegated Machine that does not run, in a cell without room, does not wait there: the
+cell gives it back at once, and central places it in another one
+([deployment.md](deployment.md)). If it stays `Pending`, no cell has room.
+`HostScheduled=False/Unschedulable` says what ruled each cell out. Make room in any of
+them, or let the Machine's selector allow more cells. It then starts by itself.
+
+If its epoch rises again and again while it is `Pending`, central counts room in cells
+that cannot take it, for example because no host there has a plugin for its volume. The
+`HostScheduled` of its execution in such a cell says what is missing.
+
 ### A delegated Machine that waits in its cell
 
 A delegated Machine ends its epochs in its cell by the same rules: a host that is

@@ -675,8 +675,23 @@ stays until the next epoch.
 What to do about `Stopping`, `Releasing`, `InUse` and `DelegationEnded` is in
 [A delegated Machine that waits in its cell](operations.md#a-delegated-machine-that-waits-in-its-cell).
 
-A cell without room is not among them: the next execution exists and waits
-for a host like any other. An assignment has 1000 epochs. From 900 on it
+**A cell without room gives the Machine back.** That is for a Machine that does not run:
+at its first start, or once its lost host is cut off. The cell looks at all its hosts
+once. If none takes the execution, the cell deletes that, says so in
+`status.execution.release` (reason `NoRoom`), and never starts the Machine by itself
+again, whatever becomes free. Only central looks for a place from then on: it ends the
+range, without a Fence, and places the Machine like a new one. A cell that gave it back
+is chosen again only if no other one fits, and among those the first to have done so. If
+no cell has room, the Machine waits in central. While central is away, it waits for
+central.
+
+Only a real lack of room counts. If a host would take the Machine once its plugin, a
+provider or its Lease is well again, the execution waits in the cell
+(`HostScheduled=False/ProviderIneligible`). So it does while most of the cell's hosts are
+lost. A drained host, and one without a plugin for the volume's driver, count as no room.
+A VM that runs is never given back: see the drain below.
+
+An assignment has 1000 epochs. From 900 on it
 says `LocalEpochsLow`, and at the last one the cell no longer moves the
 Machine: a move by central gives it a new range.
 
@@ -1371,7 +1386,8 @@ Known limitations:
   show yet.
 - Central has no per-plugin capacity signal. A cell whose profiles fit can
   still have no host with room for the plugin, and the instance then
-  waits there with `HostScheduled=False/NoFit`.
+  waits there with `HostScheduled=False/NoFit`. A delegated Machine is given back,
+  and central tries the next cell.
 - Keep plugin attributes shared across a cell's hosts. An attribute that
   is unique per host (a host name, a serial) makes every host a profile of
   its own: the profiles no longer deduplicate and
@@ -1667,8 +1683,8 @@ serves no new grant.
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
 | `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining. For a delegated Machine it names a provider that does not serve the cell |
 | `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider does not serve its cell any more; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
-| `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
-| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |
+| `HostScheduled=False`, `ProviderIneligible` | a host of the cell would take the Machine, but something there fails at the moment; the message names the host and what it is: a provider, a plugin that fails its check, a Lease that is not renewed, or a record that is not ready |
+| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers, also once all that fails at the moment is well. A delegated Machine is then given back to central |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |
 
 `ProviderUnavailable` shows only on a grant that is not Ready yet. The grants
