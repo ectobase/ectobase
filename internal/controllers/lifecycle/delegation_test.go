@@ -588,9 +588,12 @@ var _ = Describe("a delegated Machine", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
-			g.Expect(lifecycle.Fencing(f, host(1)).Message).To(Equal(recoveryOf(g, m).Message))
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 			g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+			// The text names who has not enforced the Fence yet. Once that is dnet alone, it stays.
+			missing, _ := lifecycle.Unenforced(f)
+			g.Expect(missing).To(ConsistOf("dnet"))
+			g.Expect(lifecycle.Fencing(f, host(1)).Message).To(Equal(recoveryOf(g, m).Message))
 		}
 		Eventually(waits).Should(Succeed())
 		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
