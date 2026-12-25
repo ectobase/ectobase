@@ -20,13 +20,14 @@ import (
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
-// The two safeguards against a VM that runs twice stand one behind the other, and each was
-// taken out to see this scenario fail:
+// Two safeguards against a VM that runs twice stand one behind the other. The source has
+// let go long before the target is promoted, so without either the scenario still passes.
+// It was seen to fail with a source that runs on for a while after its guest left, and
 //   - eri/subject, Promote does not ask whether the earlier holders let go: the other
 //     host still refuses to resume the guest, as nobody vouches for the last writes. The
 //     VM does not run in the other cell, which the scenario misses.
-//   - pkg/computelet, memoryMatches accepts any guest as well, and a source that runs on
-//     for a while after its guest left: the VM runs more than once (handOver).
+//   - pkg/computelet, memoryMatches accepts any guest as well: the VM runs more than once
+//     (handOver).
 //
 // With both in place, that source alone does no harm, and the scenario passes.
 var cellsLive = scenario("cells-live",

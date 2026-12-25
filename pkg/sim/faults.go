@@ -222,6 +222,14 @@ func (p *Provider) Start(ctx context.Context) error {
 	return p.env.ask(ctx, wire.Request{Do: wire.ProviderStart, Name: p.name})
 }
 
+// HalfPromotes says whether a promotion at the storage provider stops half way from now
+// on, as when the provider dies in between: the target may write already, and neither the
+// record nor anybody else says so (Holdings.HalfPromoted). Asked again after that ends, the
+// provider finishes it.
+func (p *Provider) HalfPromotes(ctx context.Context, stops bool) error {
+	return p.env.ask(ctx, wire.Request{Do: wire.ProviderHalfPromotes, Name: p.name, On: stops})
+}
+
 // Attach is the running environment in dir, which another process started.
 // Its Stop only lets go of it, and its Wait returns when the environment
 // ends or Stop was called.

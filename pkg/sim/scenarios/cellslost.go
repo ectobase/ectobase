@@ -142,61 +142,120 @@ func (w *world) startsAnew(ctx context.Context, m *computev1alpha1.Machine, c *c
 }
 
 var tookOverHostLost = withLoss("new-host-lost",
-	"A VM goes live to another cell, and the host that it came to is lost as soon as the cell took the VM over. That cell starts the VM anew on another host of its own. The old cell never starts it again.",
+	"A VM goes live to another cell, and the host that it came to is lost before that cell took the VM over. Central decides that nobody has the VM, and it starts anew on another host, though the lost one says nothing. Nothing of the move stays behind once that is back. Then the VM goes back live, and this time the host is lost right after the takeover: that cell starts the VM anew on another host of its own. The old cell never starts it again.",
 	func(ctx context.Context, w *world) error {
 		m, err := w.mayGoLive(ctx)
 		if err != nil {
 			return err
 		}
-		from, to := w.cells[0], w.cells[1]
-		check, err := w.watchHandOver(ctx, m, from, to)
+		one, two := w.cells[0], w.cells[1]
+		if err := w.lostBeforeTakeover(ctx, m, one, two); err != nil {
+			return fmt.Errorf("the new host is lost before the takeover:\n%w", err)
+		}
+		for _, h := range one.Hosts() {
+			if err := w.setDrain(ctx, one, h, false); err != nil {
+				return err
+			}
+		}
+		if err := w.lostAfterTakeover(ctx, m, two, one); err != nil {
+			return fmt.Errorf("the new host is lost after the takeover:\n%w", err)
+		}
+		return nil
+	}, TwoCells, TwoHosts)
+
+// lostBeforeTakeover drains the cell from. The host of the cell to that receives the VM of m,
+// target, is lost once from gave the VM up, and before it said that it has the guest.
+func (w *world) lostBeforeTakeover(ctx context.Context, m *computev1alpha1.Machine, from, to *cell) error {
+	check, err := w.watchHandOver(ctx, m, from, to)
+	if err != nil {
+		return err
+	}
+	if err := w.drainAll(ctx, from); err != nil {
+		return err
+	}
+	assignment, prepared := copyName(m.Name, m.Status.Epoch), m.Status.DelegatedUpToEpoch+2
+	target, err := w.onItsWay(ctx, m, from, to, runtimev1alpha1.HandoverLeft)
+	if err != nil {
+		return err
+	}
+	w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, to, target) })
+	check.lose(target)
+	if err := target.Kill(ctx); err != nil {
+		return err
+	}
+	if err := w.startsAnew(ctx, m, to, prepared, w.lookBetween(from, to)); err != nil {
+		return err
+	}
+	if err := w.nothingOf(ctx, assignment, from); err != nil {
+		return err
+	}
+	if err := w.nothingOf(ctx, copyName(m.Name, prepared)); err != nil {
+		return err
+	}
+	// What the cell to has of it is held by the lost host.
+	if err := w.returnHost(ctx, to, target); err != nil {
+		return err
+	}
+	if err := w.nothingOf(ctx, copyName(m.Name, prepared), to); err != nil {
+		return err
+	}
+	return check.end(ctx, from.Name(), "->"+to.Name(), "central", to.Name())
+}
+
+// lostAfterTakeover drains the cell from, and the host of the cell to that receives the VM
+// of m is lost as soon as that cell has the VM.
+func (w *world) lostAfterTakeover(ctx context.Context, m *computev1alpha1.Machine, from, to *cell) error {
+	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
+		return err
+	}
+	check, err := w.watchHandOver(ctx, m, from, to)
+	if err != nil {
+		return err
+	}
+	if err := w.drainAll(ctx, from); err != nil {
+		return err
+	}
+	look := w.lookBetween(from, to)
+	assignment, next := copyName(m.Name, m.Status.Epoch), m.Status.DelegatedUpToEpoch+2
+	var target *sim.Host
+	if err := w.await(ctx, to.Name()+" took the VM of "+m.Name+" over", func() error {
+		e, err := w.handover(ctx, to, copyName(m.Name, next), runtimev1alpha1.HandoverTookOver)
 		if err != nil {
 			return err
 		}
-		if err := w.drainAll(ctx, from); err != nil {
+		if e.HostRef == nil {
+			return errors.New("on no host")
+		}
+		target = w.hostNamed(to, e.HostRef.Name)
+		return nil
+	}, look...); err != nil {
+		return err
+	}
+	w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, to, target) })
+	check.lose(target)
+	if err := target.Kill(ctx); err != nil {
+		return err
+	}
+	if err := w.await(ctx, "the VM of "+m.Name+" runs on another host of "+to.Name()+" than the lost "+target.Name(), func() error {
+		if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 			return err
 		}
-		look := w.lookBetween(from, to)
-		next := m.Status.DelegatedUpToEpoch + 2
-		var target *sim.Host
-		if err := w.await(ctx, to.Name()+" took the VM of "+m.Name+" over", func() error {
-			e, err := w.handover(ctx, to, copyName(m.Name, next), runtimev1alpha1.HandoverTookOver)
-			if err != nil {
-				return err
-			}
-			if e.HostRef == nil {
-				return errors.New("on no host")
-			}
-			target = w.hostNamed(to, e.HostRef.Name)
-			return nil
-		}, look...); err != nil {
+		if m.Status.Epoch != next {
+			return errors.New(machineLine(m))
+		}
+		x, err := w.execution(ctx, to, m)
+		if err != nil {
 			return err
 		}
-		w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, to, target) })
-		check.lose(target)
-		if err := target.Kill(ctx); err != nil {
-			return err
+		if !running(x) || x.Spec.Epoch < next+2 || x.Spec.HostRef == nil || x.Spec.HostRef.Name == target.Name() {
+			return errors.New(line(x))
 		}
-		if err := w.await(ctx, "the VM of "+m.Name+" runs on another host of "+to.Name()+" than the lost "+target.Name(), func() error {
-			if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
-				return err
-			}
-			if m.Status.Epoch != next {
-				return errors.New(machineLine(m))
-			}
-			x, err := w.execution(ctx, to, m)
-			if err != nil {
-				return err
-			}
-			if !running(x) || x.Spec.Epoch < next+2 || x.Spec.HostRef == nil || x.Spec.HostRef.Name == target.Name() {
-				return errors.New(line(x))
-			}
-			return isGone(ctx, w.central, w.key(copyName(m.Name, next-1)), &runtimev1alpha1.MachineInstance{})
-		}, look...); err != nil {
-			return err
-		}
-		if err := w.nothingOf(ctx, copyName(m.Name, 1), from); err != nil {
-			return err
-		}
-		return check.end(ctx, from.Name(), "->"+to.Name(), to.Name())
-	}, TwoCells, TwoHosts)
+		return isGone(ctx, w.central, w.key(copyName(m.Name, next-1)), &runtimev1alpha1.MachineInstance{})
+	}, look...); err != nil {
+		return err
+	}
+	if err := w.nothingOf(ctx, assignment, from); err != nil {
+		return err
+	}
+	return check.end(ctx, from.Name(), "->"+to.Name(), to.Name())
+}

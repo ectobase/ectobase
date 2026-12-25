@@ -22,7 +22,7 @@ import (
 )
 
 // handOver is the check of one live migration between cells, all the while: at most one
-// host runs the VM, and who says that it has the Machine (status.responsible) fits that.
+// host runs the VM, at most one may write to its disk, and who says that it has the Machine (status.responsible) fits that.
 // It asks the hosts' machine runtimes themselves. Once anything showed that the cell to has
 // the Machine, the cell from neither runs it nor says that it is its own.
 type handOver struct {
@@ -195,6 +195,9 @@ func (h *handOver) look(ctx context.Context) {
 	}
 	if len(runs) > 1 {
 		h.broken("the VM runs more than once: %+v", runs)
+	}
+	if err := h.w.oneWriter(ctx); err != nil {
+		h.broken("at most one host may write to a volume: %w", err)
 	}
 	from, errFrom := h.claims(ctx, h.from)
 	to, errTo := h.claims(ctx, h.to)

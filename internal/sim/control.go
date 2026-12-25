@@ -251,6 +251,13 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 			return nil, errors.New("a provider cannot start while central is stopped")
 		}
 		return p.Restart, nil
+
+	case wire.ProviderHalfPromotes:
+		b, ok := e.backends[r.Name].(interface{ HoldPromotion(id string, hold bool) })
+		if !ok {
+			return nil, fmt.Errorf("no provider %q whose promotions could stop half way", r.Name)
+		}
+		return func() { b.HoldPromotion("", r.On) }, nil
 	}
 
 	h, ok := e.hosts[r.Name]

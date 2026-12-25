@@ -24,6 +24,12 @@ type Holdings struct {
 	// Blocked is how many blocks the part ever made, also those that ended. It
 	// shows one that came and went.
 	Blocked int
+	// HalfPromoted are the attachments that the part began to give the right to write
+	// and did not finish with (Provider.HalfPromotes).
+	HalfPromoted []string
+	// Contested say, one line for each, which volumes clients of more than one
+	// attachment can write to now. There must never be one.
+	Contested []string
 }
 
 // Holdings asks the simulated parts what they keep. A provider that takes the place

@@ -121,6 +121,8 @@ type Holding struct {
 	Part                string
 	Attachments, Blocks []string `json:",omitempty"`
 	Blocked             int      `json:",omitempty"`
+	HalfPromoted        []string `json:",omitempty"`
+	Contested           []string `json:",omitempty"`
 }
 
 // Run is a machine that a host's runtime was asked to run.
@@ -195,7 +197,7 @@ type Request struct {
 	Method string `json:",omitempty"` // HostLoseAnswers
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
-	On     bool   `json:",omitempty"` // HostIgnoreStops
+	On     bool   `json:",omitempty"` // HostIgnoreStops, ProviderHalfPromotes
 	// Machine is the UID of a Machine.
 	Machine string `json:",omitempty"` // HostEndMachine
 }
@@ -230,6 +232,8 @@ const (
 	CentralStart    = "central start"
 	ProviderStop    = "provider stop"
 	ProviderStart   = "provider start"
+	// ProviderHalfPromotes is Provider.HalfPromotes of pkg/sim.
+	ProviderHalfPromotes = "provider half-promotes"
 )
 
 // The points of HostCrashAt.

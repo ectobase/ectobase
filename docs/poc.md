@@ -136,6 +136,12 @@ down for 4.1 s.
   `eri.ectobase.dev/generation-fencing`, or its class must say
   `hostFencing: NotRequired`. Each provider's repository says which core
   it needs.
+- **A volume can stay in use after its Machine was deleted during a live move
+  to another cell.** Three things have to meet: the new host is lost before the
+  takeover, the Machine is deleted, and a promotion that was already on its way
+  reaches the storage only after the new cell cut that host off. There are never
+  two hosts that can write. The volume is free once that host is back. If it never
+  comes back, core has no order yet that frees the volume.
 - **A refusal does not always name the provider.** When a provider answers
   but is ready for no host of a cell, central refuses the cell without
   saying which one it is.
