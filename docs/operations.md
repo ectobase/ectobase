@@ -124,9 +124,9 @@ kubectl -n ectobase-cells get lease cell-C -o jsonpath='{.metadata.annotations.c
 kubectl get cellidentity local -o jsonpath='{.status.authority}'
 ```
 
-Never remove the Lease's `compute.ectobase.dev/lost` marker by hand: the
-readmission below does it, after its checks, and records the readmission
-the broker needs to see.
+Never remove the Lease's `compute.ectobase.dev/lost` marker by hand, and do not delete
+a Lease that has it: both take the loss back without a readmission. The readmission
+below removes the marker, after its checks, and records what the broker needs to see.
 
 ### The cell is healthy again: readmit it
 
@@ -200,15 +200,27 @@ exclusion. Take its identity away first:
    kubectl patch computecell C --type=merge -p '{"spec":{"revoked":true}}'
    ```
 
-2. End its tokens, which otherwise renew the heartbeat until they expire. The controller
-   manager makes both ServiceAccounts again, but as new ones, for which nobody has a token.
-   Issue no new bootstrap token.
+2. End its tokens, which otherwise renew the heartbeat until they expire: first the
+   bootstrap token, and a minute later those that were issued with it. kube-apiserver goes
+   on accepting a token for about 10 seconds after its ServiceAccount is gone. Without the
+   wait, the bootstrap token can still get one for the cell's new account.
 
    ```sh
    kubectl -n ectobase-cell-agents delete serviceaccount C
+   sleep 60
    kubectl -n ectobase-cells delete serviceaccount C
    ```
 
+   The controller manager makes both again, but as new ones, for which nobody has a token.
+   Issue no new bootstrap token. Then check that the heartbeat has ended. This takes about
+   a minute with the defaults, and up to two and a half with a longer
+   `--heartbeat-duration`:
+
+   ```sh
+   kubectl wait computecell C --for=condition=Connected=False --timeout=3m
+   ```
+
+   If `Connected` does not turn `False`, repeat this step.
 3. Wait for `Lost`. It comes `--cell-grace` after the last renewal ran out, so after about 7
    minutes at the latest with the defaults. Do not reset the cell's registration before
    that: a cell that is not registered does not become Lost.
