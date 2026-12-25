@@ -13,6 +13,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -143,11 +144,12 @@ func (w *world) deleteAfter(ctx context.Context, k phase, i int, step time.Durat
 	return w.deleteWithVolume(ctx, m)
 }
 
-// deleteWithVolume deletes m and the Volume of its name at once.
+// deleteWithVolume deletes m and the Volume of its name at once. Central refuses to
+// delete an object that gets a finalizer in the same moment, and the caller repeats it.
 func (w *world) deleteWithVolume(ctx context.Context, m *computev1alpha1.Machine) error {
 	meta := metav1.ObjectMeta{Namespace: m.Namespace, Name: m.Name}
 	for _, o := range []client.Object{&computev1alpha1.Machine{ObjectMeta: meta}, &storagev1alpha1.Volume{ObjectMeta: meta}} {
-		if err := w.central.Delete(ctx, o); err != nil {
+		if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error { return w.central.Delete(ctx, o) }); err != nil {
 			return err
 		}
 	}
