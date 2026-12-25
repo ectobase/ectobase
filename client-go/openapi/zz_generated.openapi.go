@@ -2303,7 +2303,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 					},
 					"hostFencing": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostFencing is Required or NotRequired; empty means Required: no grant of the class is created while its plugin does not declare subject-fencing or generation-fencing.",
+							Description: "HostFencing is Required or NotRequired; empty means Required.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

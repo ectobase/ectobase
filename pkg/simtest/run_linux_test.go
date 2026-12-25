@@ -103,7 +103,7 @@ func fixtures(t *testing.T, env *sim.Env) {
 			return "", errors.New("no pool")
 		}}, scenarios.Fail, "the fixture's volume class: no pool"},
 	} {
-		report, err := scenarios.Run(t.Context(), env, scenarios.Options{Scenarios: []string{"lifecycle"}, Fixture: f.fixture}, nil)
+		report, err := scenarios.Run(t.Context(), env, scenarios.Options{Scenarios: []string{"host-loss"}, Fixture: f.fixture}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

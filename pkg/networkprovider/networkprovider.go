@@ -155,6 +155,13 @@ func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) f
 			}
 		}
 		resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
+		if !by.subjects && !by.generations {
+			// Whatever it says of its exclusion: it cannot cut off a lost host, and that is
+			// what whoever recovers a Machine asks for (hosteligibility.Declares).
+			for _, h := range resp.GetHosts() {
+				h.ExclusionGuarantee = false
+			}
+		}
 		return resp.GetHosts(), err
 	}
 }

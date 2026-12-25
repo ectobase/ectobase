@@ -170,8 +170,11 @@ func (w *world) prepare(ctx context.Context, f Fixture) error {
 }
 
 // fencing checks the need HostFencing: without it no Machine that uses the
-// network gets one.
+// network is recovered from a lost host.
 func (w *world) fencing(ctx context.Context) error {
+	if !w.loss {
+		return nil
+	}
 	class := &networkingv1alpha1.NetworkAttachmentClass{}
 	if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
 		return fmt.Errorf("the network's class: %w", err)

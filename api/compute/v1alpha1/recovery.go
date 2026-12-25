@@ -18,6 +18,11 @@ const (
 	// ReasonAwaitingOperator: nothing moves the Machine on by itself, only the
 	// compute.ectobase.dev/recover annotation, or what the message names.
 	ReasonAwaitingOperator = "AwaitingOperator"
+	// ReasonHostFencingUnavailable: the Machine's host is lost, and a network of it
+	// cannot cut off a lost host (NetworkPlugin status.capabilities), which the class
+	// requires (hostFencing). The VM may still run there, so the epoch goes on once the
+	// host is back, or on an operator's order; the message names both.
+	ReasonHostFencingUnavailable = "HostFencingUnavailable"
 	// ReasonHostsLost: the Machine's host is lost, and with it more than half of the
 	// cell's hosts, so the cell recovers nothing: that looks more like a fault of its
 	// network. It goes on by itself when hosts come back, and the message names the

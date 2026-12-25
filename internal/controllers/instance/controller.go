@@ -668,9 +668,8 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 //
 // A MachineClass maps to every Machine of it, and a NetworkAttachmentClass to
 // every Machine with an interface of it (a class created late clears
-// NetworkReady=False/ClassNotFound). A NetworkPlugin registered, or whose
-// capabilities changed, maps to every Machine with an interface of a class it
-// serves (NetworkReady=False/NoProvider or HostFencingUnavailable). A
+// NetworkReady=False/ClassNotFound). A NetworkPlugin registered maps to every
+// Machine with an interface of a class it serves (NetworkReady=False/NoProvider). A
 // VolumePool registered maps to every Machine with a grant that waits for it
 // (HostScheduled=False).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -785,16 +784,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		UpdateFunc: func(event.UpdateEvent) bool { return false },
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	})
-	// A NetworkPlugin's capabilities matter too: a class may wait for
-	// one.
-	registeredOrCapable := builder.WithPredicates(predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			old, ok := e.ObjectOld.(*networkingv1alpha1.NetworkPlugin)
-			cur, ok2 := e.ObjectNew.(*networkingv1alpha1.NetworkPlugin)
-			return ok && ok2 && !slices.Equal(old.Status.Capabilities, cur.Status.Capabilities)
-		},
-		DeleteFunc: func(event.DeleteEvent) bool { return false },
-	})
 
 	// A Machine that cannot be delegated, or a subject added to one, waits for
 	// its provider: any pool or plugin whose capabilities or readiness changed,
@@ -822,7 +811,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&storagev1alpha1.Volume{}, volumeToMachines).
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
-		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registeredOrCapable).
+		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registered).
 		Watches(&storagev1alpha1.VolumePool{}, volumePoolToMachines, registered).
 		Watches(&coordinationv1.Lease{}, refusedToo, builder.WithPredicates(leaseResumed(r.leaseNamespace()))).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, refusedToo, builder.WithPredicates(providerChanged())).

@@ -96,12 +96,11 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 // network grants are read past the cache (the one at epoch may have been
 // created a moment ago), its classes (see networkClass) only for the
 // interfaces no grant resolves, and with a class its NetworkPlugin, past the
-// cache, for its UID and its capabilities. An interface that has no grant to
-// copy, and whose class does not exist, names a plugin that is not
-// registered, or requires host fencing its plugin does not declare, is a
+// cache, for its UID. An interface that has no grant to copy, and whose class
+// does not exist or names a plugin that is not registered, is a
 // *ClassNotFoundError naming every such interface. An interface with a grant
-// to copy keeps what that pinned, whatever its plugin declares now: a
-// recovery is held at the Fence instead (see pkg/networkprovider).
+// to copy keeps what that pinned. Whether the plugin can cut off a lost host,
+// if the class requires that, matters once a host is lost (see lifecycle).
 //
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
@@ -172,11 +171,8 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 			if found, err = lookupIn(ctx, r.APIReader, plugin, client.ObjectKey{Name: class.Spec.Plugin}); err != nil {
 				return nil, fmt.Errorf("getting network plugin %q: %w", class.Spec.Plugin, err)
 			}
-			res := ResolutionOfClass(class, plugin.UID)
-			mc.Unfenced = found && res.HostFencing != runtimev1alpha1.HostFencingNotRequired &&
-				!networkingv1alpha1.CutsOffHosts(plugin.Status.Capabilities)
-			if found && !mc.Unfenced {
-				classes[name] = res
+			if found {
+				classes[name] = ResolutionOfClass(class, plugin.UID)
 				continue
 			}
 			mc.Plugin = class.Spec.Plugin
@@ -204,13 +200,11 @@ func (r *Reconciler) registered(ctx context.Context, obj client.Object, name str
 
 // MissingClass is an interface that has no grant to copy and whose
 // NetworkAttachmentClass does not exist, or, with Plugin set, names that
-// plugin, which no NetworkPlugin registers, or which is registered and does
-// not declare a way to cut off a lost host, which the class requires (Unfenced).
+// plugin, which no NetworkPlugin registers.
 type MissingClass struct {
 	Interface string
 	Class     string
 	Plugin    string
-	Unfenced  bool
 }
 
 // ClassNotFoundError is networks' error while an interface has no grant to

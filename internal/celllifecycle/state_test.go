@@ -92,7 +92,7 @@ func reconciler(objs ...client.Object) *Reconciler {
 		panic(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.Fence{}, &runtimev1alpha1.Host{}).
+		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.Fence{}, &runtimev1alpha1.Host{}).
 		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, o ...client.CreateOption) error {
 			obj.SetCreationTimestamp(metav1.Now()) // as an API server does
 			return c.Create(ctx, obj, o...)
@@ -785,5 +785,95 @@ func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
 		if got := s.unused(volumeGrant(executionGrant(6, "base"))); got != tc.want {
 			t.Errorf("%s: may go %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A network that cannot cut off a lost host, although the class asks for it, has the
+// epoch wait for the host, whatever holds back or allows the recovery of others: nothing
+// is ordered and nothing frozen, also once another Machine had the host's generation
+// ended. The epoch ends once the host is back and says that the VM is gone.
+func TestANetworkThatCannotCutOffAHostWaitsForIt(t *testing.T) {
+	report := func(g runtimev1alpha1.ExclusionGuarantee, ready metav1.ConditionStatus) *runtimev1alpha1.HostProviderStatus {
+		return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: "r", Generation: 1},
+			Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "other", UID: "uid-other"},
+				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: "net", UID: "n1"}},
+			Status: runtimev1alpha1.HostProviderStatusStatus{ObservedGeneration: 1, ExclusionGuarantee: g,
+				Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: ready}}}}
+	}
+	const no, yes = runtimev1alpha1.ExclusionNotProvided, runtimev1alpha1.ExclusionProvided
+	for name, tc := range map[string]struct {
+		fencing            runtimev1alpha1.HostFencing
+		report             *runtimev1alpha1.HostProviderStatus
+		over, held, orders bool
+		released           bool
+		says               string
+	}{
+		"it cannot":                              {report: report(no, metav1.ConditionTrue), says: "network plugin net of interface eth0 cannot"},
+		"it never said":                          {says: "never said"},
+		"the generation is over":                 {report: report(no, metav1.ConditionTrue), over: true, says: "cannot"},
+		"too many hosts are lost":                {report: report(no, metav1.ConditionTrue), held: true, says: "cannot"},
+		"the epoch was released before the loss": {report: report(no, metav1.ConditionTrue), released: true, says: "cannot"},
+		"the class does not ask":                 {fencing: runtimev1alpha1.HostFencingNotRequired, report: report(no, metav1.ConditionTrue), orders: true},
+		"it can":                                 {report: report(yes, metav1.ConditionTrue), orders: true},
+		"it can, and is away, and so is central": {report: report(yes, metav1.ConditionUnknown), orders: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, x, h := assignment(6), execution(6), host(true)
+			a.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []string{"eth0"}}}}
+			a.Spec.Volumes, x.Spec.Volumes = nil, nil
+			a.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}}
+			x.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}}
+			x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+			nic := func(name string, epoch int64) *runtimev1alpha1.NetworkAttachment {
+				return &runtimev1alpha1.NetworkAttachment{ObjectMeta: labelled(name, epoch),
+					Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e5", InstanceUID: "central", Interface: "eth0", Epoch: epoch, HostFencing: tc.fencing,
+						PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: "n1"}}}
+			}
+			b := nic("web.e5.eth0", 5)
+			b.Spec.Delegation = &runtimev1alpha1.EpochDelegation{UpToEpoch: last}
+			b.Labels[runtimev1alpha1.LabelCentralUID] = "net-base"
+			g := nic("web.e6.eth0", 6)
+			g.Finalizers = []string{runtimev1alpha1.FinalizerNetworkProvider}
+			g.Spec.InstanceName, g.Spec.InstanceUID = "web.e6", "uid-web.e6"
+			g.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "central", GrantUID: "net-base"}
+			if tc.over {
+				h.Status.EndedHostGeneration = "x"
+				a.Status.EndedHostGeneration = "x"
+			}
+			if tc.released {
+				a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
+				a.Status.Execution.HostRef = x.Spec.HostRef.DeepCopy()
+			}
+			objs := []client.Object{a, b, x, g, h}
+			if tc.report != nil {
+				objs = append(objs, tc.report)
+			}
+			r := reconciler(objs...)
+			if tc.held {
+				r.Brake = func(context.Context) (string, error) { return "3 of 4 hosts are lost", nil }
+			}
+			var got *runtimev1alpha1.MachineInstance
+			for range 5 { // the epoch is kept going first, as for the brake
+				got, _ = pass(t, r)
+			}
+			e, c := got.Status.Execution, meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+			if tc.orders {
+				if !e.EndHostGeneration && e.FenceReason == "" {
+					t.Fatalf("record %+v, LocalRecovery %+v, want the recovery to begin", e, c)
+				}
+				return
+			}
+			if e.EndHostGeneration || e.FenceReason != "" || e.Epoch != 6 {
+				t.Fatalf("record %+v, want nothing ordered and nothing frozen", e)
+			}
+			if c == nil || c.Reason != runtimev1alpha1.ReasonHostFencingUnavailable {
+				t.Fatalf("LocalRecovery %+v, want HostFencingUnavailable", c)
+			}
+			for _, want := range []string{tc.says, "epoch 5", "recover=5", "the Fence web.e5 with runtime.ectobase.dev/host-exclusion-confirmed"} {
+				if !strings.Contains(c.Message, want) {
+					t.Errorf("message %q does not name %q", c.Message, want)
+				}
+			}
+		})
 	}
 }

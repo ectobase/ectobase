@@ -366,9 +366,10 @@ const (
 // ConditionLocalRecovery says, on an assignment, why its cell has not moved
 // the Machine yet although something asks for it. It is absent while there is
 // nothing to say, and goes once the next execution exists. While the assignment ends,
-// it is said only of a lost host that nobody cuts off: the policy or the brake holds.
-// The cell's controller manager writes it and the broker reflects it to
-// central's assignment. It is for people: nothing decides by it.
+// it is said only of a lost host that nobody cuts off: the brake holds, or the Machine's
+// network cannot do it. The cell's controller manager writes it and the broker reflects
+// it to central's assignment. Central tells by the reason what an operator's reschedule
+// means, and whether the cell moves the Machine itself.
 const (
 	ConditionLocalRecovery = "LocalRecovery"
 	// ReasonHostsLost (False): the Machine's host is lost, and with it more than
@@ -376,6 +377,10 @@ const (
 	// like a fault of the cell's network than like the loss of so many hosts. Also a
 	// reason of RecoveryRequested=False.
 	ReasonHostsLost = "HostsLost"
+	// ReasonHostFencingUnavailable (False): the Machine's host is lost, and a network of
+	// it cannot cut off a lost host, which the class requires (hostFencing). So the
+	// epoch goes on once the host is back, or on an operator's order in central.
+	ReasonHostFencingUnavailable = "HostFencingUnavailable"
 	// ReasonAwaitingOperator (False): the Machine is to leave a host that is drained,
 	// and cannot go there by itself: it may only move live, which is refused, or its
 	// guest stands still. The message says which.

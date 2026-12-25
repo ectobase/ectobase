@@ -105,3 +105,37 @@ func TestProvidersEligible(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclares(t *testing.T) {
+	const plugin = runtimev1alpha1.ProviderNetworkPlugin
+	of := func(host types.UID, uid types.UID, g runtimev1alpha1.ExclusionGuarantee, ready metav1.ConditionStatus, observed int64) runtimev1alpha1.HostProviderStatus {
+		r := providerReport(host, plugin, "net", uid, g, metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: ready})
+		r.Generation, r.Status.ObservedGeneration = 2, observed
+		return *r
+	}
+	const yes, no = runtimev1alpha1.ExclusionProvided, runtimev1alpha1.ExclusionNotProvided
+	const here, away = metav1.ConditionTrue, metav1.ConditionUnknown
+	for name, tc := range map[string]struct {
+		uid             types.UID
+		reports         []runtimev1alpha1.HostProviderStatus
+		provided, known bool
+	}{
+		"nobody ever said anything":                     {"n1", nil, false, false},
+		"a report that declares nothing yet":            {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", "", here, 2)}, false, false},
+		"another registration's":                        {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n0", yes, here, 2)}, false, false},
+		"any registration, as the grant is gone":        {"", []runtimev1alpha1.HostProviderStatus{of("h1", "n0", yes, here, 2)}, true, true},
+		"it can":                                        {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, here, 2)}, true, true},
+		"it can, as it said before it was away":         {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, away, 2)}, true, true},
+		"it can, as it said of the host as it was":      {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, here, 1)}, true, true},
+		"it can, and is not ready":                      {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, metav1.ConditionFalse, 2)}, true, true},
+		"it cannot":                                     {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", no, here, 2)}, false, true},
+		"it cannot, as it said before it was away":      {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", no, away, 2)}, false, true},
+		"it can no more, and an old report is left":     {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, away, 2), of("h2", "n1", no, here, 2)}, false, true},
+		"it can by now, and an old report is left":      {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", no, away, 2), of("h2", "n1", yes, here, 2)}, true, true},
+		"another provider's word is none of this one's": {"n1", []runtimev1alpha1.HostProviderStatus{of("h1", "n1", yes, here, 2), of("h1", "n2", no, here, 2)}, true, true},
+	} {
+		if provided, known := hosteligibility.Declares(plugin, "net", tc.uid, tc.reports); provided != tc.provided || known != tc.known {
+			t.Errorf("%s: provided %v, known %v, want %v, %v", name, provided, known, tc.provided, tc.known)
+		}
+	}
+}

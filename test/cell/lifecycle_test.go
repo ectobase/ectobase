@@ -427,6 +427,65 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		}
 	})
 
+	It("waits for a lost host that the network cannot cut off, also once its generation is over, and starts again when the host let go", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		l.declares(ctx, runtimev1alpha1.ExclusionNotProvided, metav1.ConditionTrue)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		waits := func() {
+			GinkgoHelper()
+			l.settle(ctx)
+			e := m.assignment(ctx).Status.Execution
+			Expect(e.Epoch).To(Equal(int64(6)))
+			Expect(e.FenceReason).To(BeEmpty())
+			Expect(e.EndHostGeneration).To(BeFalse())
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostFencingUnavailable))
+			Expect(m.fences(ctx)).To(BeEmpty())
+			Expect(l.runs(m, 6)).To(Equal(old))
+		}
+
+		By("the host being only away: its VM runs on")
+		l.lose(ctx, old)
+		waits()
+		Expect(l.ended(ctx, old)).To(BeFalse())
+		old.away = false
+		l.setLost(ctx, old, metav1.ConditionFalse)
+		l.settle(ctx)
+		Expect(m.why(ctx)).To(BeEmpty())
+		Expect(l.runs(m, 6)).To(Equal(old))
+
+		By("its generation being ended for another reason")
+		l.lose(ctx, old)
+		waits()
+		asg := m.assignment(ctx)
+		Expect(m.broker.Patch(ctx, asg, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"labels":{%q:%q}}}`,
+			runtimev1alpha1.LabelEndHostGeneration, asg.Status.Execution.HostRef.Generation)))).To(Succeed())
+		waits()
+		Expect(l.ended(ctx, old)).To(BeTrue())
+		old.away = false
+		l.settle(ctx)
+		Expect(m.fences(ctx)).To(BeEmpty())
+		l.setLost(ctx, old, metav1.ConditionFalse)
+		l.starts(ctx, m, 7)
+		l.settle(ctx)
+		Expect(m.why(ctx)).To(BeEmpty())
+		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(BeEmpty())
+	})
+
+	It("recovers a Machine whose network can cut off a lost host, also while nobody hears of that provider", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		l.declares(ctx, runtimev1alpha1.ExclusionProvided, metav1.ConditionUnknown)
+		m.away[evpn] = true
+		l.lose(ctx, old)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(Equal(runtimev1alpha1.FenceReasonHostLost), "its last word counts")
+		Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
+		m.away[evpn] = false
+		Expect(l.starts(ctx, m, 7)).NotTo(Equal(old))
+	})
+
 	It("waits in a full cell, and starts the execution when there is room", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 3)
 		m := l.deliver(ctx)

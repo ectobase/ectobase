@@ -49,13 +49,13 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 				Eventually(func(g Gomega) { fenceOf(g, "victim.e1") }).Should(Succeed())
 			}
 			m := on("web", "small", b)
-			networkCutsOffNoHost()
+			network.HoldFence(key("web.e1"))
+			DeferCleanup(network.ReleaseFence, key("web.e1"))
 			requestRecoveryOn("web.e1", host(2), address(1))
 			held := func(g Gomega) {
 				f := fenceOf(g, "web.e1")
 				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the address is cell a's")
 				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue(), "nothing cut b's host off")
-				g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
 				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 			}
 			Eventually(held).Should(Succeed())

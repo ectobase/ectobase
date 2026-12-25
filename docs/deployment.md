@@ -1390,20 +1390,27 @@ class needs it:
 
 | `hostFencing` | The provider declares `eri.ectobase.dev/subject-fencing` or `eri.ectobase.dev/generation-fencing` | It declares neither |
 |---|---|---|
-| `Required` (also when empty) | the Machine's interfaces are cut off on the lost host, then it recovers | no interface of the class is created: `NetworkReady=False/HostFencingUnavailable` on the Machine |
+| `Required` (also when empty) | the Machine's interfaces are cut off on the lost host, then it recovers | the Machine waits for its host: `Recovery=False/HostFencingUnavailable` |
 | `NotRequired` | the same | the Machine recovers without: the Fence says that its interfaces were not cut off there |
 
-What a provider declares is on its NetworkPlugin (`status.capabilities`).
-Set `NotRequired` for a provider that cannot do it, such as the bridge
-provider, if you accept the risk: a lost host that still runs may use the
-same MAC and IP address as the recovered Machine. If that would do harm,
-keep `Required`: the recovery then waits until you confirmed that the host is off.
+What a provider declares is on its NetworkPlugin (`status.capabilities`). The
+bridge provider declares neither: it is a simple network without a controller
+that could cut a host off. So its Machines are less resilient to a lost host
+than those of evpn, for example, and they do not migrate live either. You have
+the choice:
+
+- With `Required` nothing is ever started twice. The Machine waits for its host
+  and starts again by itself when the host is back, or simply runs on if the
+  host was only away. If the host is gone for good, you [order the recovery and
+  confirm that the host is
+  off](operations.md#a-network-that-cannot-cut-off-a-lost-host).
+- With `NotRequired` the Machine recovers at once, and you accept the risk: a
+  lost host that still runs may use the same MAC and IP address as the recovered
+  Machine.
 
 A change of the class affects new grants only: an interface keeps the
-policy it was created with, also across a recovery. If a provider stops
-declaring it afterwards, the recovery of a Machine that
-requires it waits ([A recovery that waits for the
-network](operations.md#a-recovery-that-waits-for-the-network)).
+policy it was created with, also across a recovery. The last word of the
+provider counts, also while it does not run.
 
 How far the cut goes is the provider's to say:
 

@@ -309,6 +309,14 @@ func (r *Reconciler) cutOff(ctx context.Context, m *computev1alpha1.Machine, why
 		res, err := r.awaitHost(ctx, m, held)
 		return nil, res, err
 	}
+	if held, ok := errors.AsType[*awaitingReturn](err); ok {
+		// The host's return is an event. A provider that says something new is none.
+		res, err := r.showEnd(ctx, m, held.condition(m))
+		if err != nil || res.RequeueAfter > 0 {
+			return nil, res, err
+		}
+		return nil, ctrl.Result{RequeueAfter: exclusionRetry}, nil
+	}
 	return fence, ctrl.Result{}, err
 }
 
@@ -341,7 +349,9 @@ func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f
 				res, err := r.awaitHost(ctx, m, held)
 				return nil, res, err
 			}
-			if _, ok := errors.AsType[*awaitingExclusion](err); err != nil && !ok {
+			_, cell := errors.AsType[*awaitingExclusion](err)
+			_, host := errors.AsType[*awaitingReturn](err) // this one is made: what it says stays
+			if err != nil && !cell && !host {
 				return nil, ctrl.Result{}, err
 			}
 			if grown, err := r.grow(ctx, f, cut); err != nil || grown {
@@ -647,6 +657,11 @@ func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine
 		// the Machine.
 		return nil, HostCut{}, nil
 	}
+	if reason == runtimev1alpha1.FenceReasonHostLost && !excluded.all {
+		if err := r.uncut(ctx, nets.Items); err != nil {
+			return nil, HostCut{}, err
+		}
+	}
 	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, instances)
 	if err != nil {
 		return nil, HostCut{}, err
@@ -849,11 +864,25 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 
 // showHeld shows on m that the cell of its epoch's instance inst recovers nobody from
 // its lost host now (RecoveryHeld), and reports whether that is so. On the operator's
-// word it goes ahead (goAhead). Once it is not so any more, and the machine runs, the
-// word goes.
+// word it goes ahead (goAhead). A Machine whose network cannot cut off that host waits
+// for its return instead, and says so (see hostfencing.go). Once it is not so any more,
+// and the machine runs, the word goes.
 func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
+	if back := awaitsReturn(inst); back != nil {
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, metav1.Condition{Status: metav1.ConditionFalse,
+			Reason: computev1alpha1.ReasonHostFencingUnavailable, Message: back.Message})
+		return true, res, err
+	}
 	if held := RecoveryHeld(inst); held != nil {
 		c := HostsLost(m, held.Message)
+		err := r.cutsOff(ctx, m, inst)
+		if back, ok := errors.AsType[*awaitingReturn](err); ok {
+			// It waits for the host in any case, also with a go-ahead.
+			res, err := r.setRecovery(ctx, m, m.Status.Epoch, back.condition(m))
+			return true, res, err
+		} else if err != nil {
+			return true, ctrl.Result{}, err
+		}
 		if waits, err := r.goAhead(ctx, m, inst); err != nil {
 			return true, ctrl.Result{}, err
 		} else if waits != "" {
@@ -862,7 +891,8 @@ func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, i
 		res, err := r.setRecovery(ctx, m, m.Status.Epoch, c)
 		return true, res, err
 	}
-	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil || c.Reason != computev1alpha1.ReasonHostsLost {
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil ||
+		c.Reason != computev1alpha1.ReasonHostsLost && c.Reason != computev1alpha1.ReasonHostFencingUnavailable {
 		return false, ctrl.Result{}, nil
 	}
 	res, err := r.settle(ctx, m, inst)

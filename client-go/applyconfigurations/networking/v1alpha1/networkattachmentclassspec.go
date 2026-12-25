@@ -26,9 +26,7 @@ type NetworkAttachmentClassSpecApplyConfiguration struct {
 	// LiveMigration is the class's policy: its interfaces migrate live only
 	// if it is true and their provider allows it too.
 	LiveMigration *bool `json:"liveMigration,omitempty"`
-	// HostFencing is Required or NotRequired; empty means Required: no grant
-	// of the class is created while its plugin does not declare
-	// subject-fencing or generation-fencing.
+	// HostFencing is Required or NotRequired; empty means Required.
 	HostFencing *networkingv1alpha1.HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the
 	// plugin and the host's MachineRuntime share.

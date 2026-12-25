@@ -5,7 +5,6 @@ package instance_test
 
 import (
 	"context"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -209,75 +208,24 @@ var _ = Describe("network classes", func() {
 		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
 	})
 
-	// unfenced creates plugin name, declaring nothing, a class of it that
-	// says nothing about host fencing, and a Machine with an interface of the
-	// class and a volume, and waits until the Machine shows why it has no
-	// grant.
-	unfenced := func(name string) (*networkingv1alpha1.NetworkAttachmentClass, client.Client) {
-		GinkgoHelper()
-		pluginProvider := testenv.ProviderClient(testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), name, testenv.TestProvider), testenv.Scheme())
+	It("grants of a plugin that cannot cut off a lost host, and pins that the class requires it", func() {
+		testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), "unfenced.test", testenv.TestProvider)
 		DeferCleanup(func() error {
-			return client.IgnoreNotFound(k8sClient.Delete(ctx, &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+			return client.IgnoreNotFound(k8sClient.Delete(ctx, &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "unfenced.test"}}))
 		})
-		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced-" + ns.Name}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: name}}
+		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced-" + ns.Name}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "unfenced.test"}}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		DeferCleanup(deleteClass, class)
 		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced-" + ns.Name}, Spec: computev1alpha1.MachineClassSpec{
 			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		}})).To(Succeed())
-		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "data"}, Spec: storagev1alpha1.VolumeSpec{
-			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi"),
-		}}
-		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "unfenced-" + ns.Name},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class.Name}}},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
 		}})).To(Succeed())
-
-		networkReady := func(g Gomega) *metav1.Condition {
-			got := &computev1alpha1.Machine{}
-			g.Expect(k8sClient.Get(ctx, key("web"), got)).To(Succeed())
-			return meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
-		}
-		Eventually(func(g Gomega) {
-			c := networkReady(g)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
-			g.Expect(c.Message).To(And(ContainSubstring("interface eth0"), ContainSubstring(class.Name), ContainSubstring(name), ContainSubstring("NotRequired")))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
-		}).WithTimeout(2 * time.Second).Should(Succeed())
-		Expect(k8sClient.Get(ctx, key("web.e1.data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		Expect(vol.Status.AttachmentEpoch).To(BeZero(), "a pass that grants nothing takes no volume epoch")
-		DeferCleanup(func() {
-			Eventually(func(g Gomega) { g.Expect(networkReady(g)).To(BeNil()) }).Should(Succeed())
-		})
-		return class, pluginProvider
-	}
-
-	It("grants nothing of a class that requires host fencing until its plugin declares that it can cut off a lost host, and then at once", func() {
-		_, pluginProvider := unfenced("unfenced.test")
-
-		By("the provider declaring it: the plugin's watch, not the retry after a minute, expands the Machine")
-		testenv.SetHostFencing(ctx, pluginProvider, "unfenced.test", true)
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
 		Expect(na.Spec.HostFencing).To(BeEmpty(), "the grant pins what the class says")
-		Expect(na.Spec.RequiresHostFencing()).To(BeTrue())
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
-	})
-
-	It("grants of a plugin that cannot cut off a lost host once the class does not require host fencing", func() {
-		class, _ := unfenced("optout.test")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), class)).To(Succeed())
-		class.Spec.HostFencing = networkingv1alpha1.HostFencingNotRequired
-		Expect(k8sClient.Update(ctx, class)).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-		Expect(na.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
+		Expect(na.Spec.RequiresHostFencing()).To(BeTrue(), "so its Machine waits for a lost host (lifecycle)")
 	})
 })

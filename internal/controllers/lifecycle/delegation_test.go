@@ -532,6 +532,34 @@ var _ = Describe("a delegated Machine", func() {
 			}).Should(Succeed())
 			Consistently(itsCells).WithTimeout(time.Second).Should(Succeed(), "it has a new place already")
 		})
+
+		It("is no word that a host is off which the network cannot cut off: the Machine shows that its cell waits, until the operator recovers it", func() {
+			m, cc := start()
+			back := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
+				WithReason(runtimev1alpha1.ReasonHostFencingUnavailable).WithMessage("epoch 1 waits for its lost host to come back").WithLastTransitionTime(metav1.Now())
+			onHost(cc, 2, 1, true, back)
+			waits := func(g Gomega) {
+				g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Reason", computev1alpha1.ReasonHostFencingUnavailable),
+					HaveField("Message", "epoch 1 waits for its lost host to come back"))))
+				g.Expect(order(g)).To(BeEmpty())
+				noFence(g, "web.e1")
+				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+				_, st := migrationOf(g, m)
+				g.Expect(st).To(BeNil())
+			}
+			Eventually(waits).Should(Succeed())
+			reschedule(m, "a")
+			Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
+			Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(f.Spec.LostHosts).To(HaveLen(1))
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+			}).Should(Succeed())
+		})
 	})
 
 	Describe("a planned move", func() {

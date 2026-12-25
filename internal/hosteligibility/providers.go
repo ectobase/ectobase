@@ -116,3 +116,32 @@ func reportEligible(host *runtimev1alpha1.Host, n ProviderNeed, r *runtimev1alph
 	}
 	return nil
 }
+
+// Declares reports whether reports say that the provider named name of kind, registered
+// as uid (whatever registration if ""), can cut off a lost host. Who recovers a Machine
+// asks before the epoch is ended, as nothing but the host's word ends the wait of a
+// Fence that such a provider cannot enforce.
+//
+// That is a property of the provider, so its last word counts. A report may be old, of
+// another host, or of a provider that is away: Provided is Provided, unless a report that
+// is current for its Host says NotProvided. A wrong yes costs no safety, as the Fence then
+// waits. known is false while no report says either.
+func Declares(kind runtimev1alpha1.ProviderKind, name string, uid types.UID, reports []runtimev1alpha1.HostProviderStatus) (provided, known bool) {
+	for i := range reports {
+		r := &reports[i]
+		if p := r.Spec.ProviderRef; p.Kind != kind || p.Name != name || uid != "" && p.UID != uid {
+			continue
+		}
+		switch r.Status.ExclusionGuarantee {
+		case runtimev1alpha1.ExclusionProvided:
+			provided, known = true, true
+		case runtimev1alpha1.ExclusionNotProvided:
+			known = true
+			ready := meta.FindStatusCondition(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)
+			if r.Status.ObservedGeneration == r.Generation && ready != nil && ready.Status != metav1.ConditionUnknown {
+				return false, true
+			}
+		}
+	}
+	return provided, known
+}

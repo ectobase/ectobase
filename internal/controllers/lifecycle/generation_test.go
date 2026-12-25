@@ -395,15 +395,15 @@ var _ = Describe("a lost host's generation", func() {
 		}).Should(Succeed())
 	})
 
-	It("needs no second word of the operator on a Fence that waits for the host, once the whole cell is vouched for", func() {
+	It("needs no word of the operator of its own where the network cannot cut it off, once the whole cell is vouched for", func() {
 		m := newMachine("small") // whose class requires host fencing
 		placeAtHome("web.e1")
 		networkCutsOffNoHost()
 		requestRecoveryOn("web.e1", host(1))
 		Eventually(func(g Gomega) {
-			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-			g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeTrue())
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
 		}).Should(Succeed())
+		noFence(Default, "web.e1")
 		loss := "loss-" + ns.Name
 		testenv.DeclareCellLost(ctx, k8sClient, atHome(), loss, time.Now().Add(time.Second))
 		testenv.AnnotateCell(ctx, k8sClient, atHome(), computev1alpha1.AnnotationExclusionConfirmed, loss)

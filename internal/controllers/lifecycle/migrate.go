@@ -610,6 +610,7 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 	f, err := r.createFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReason(trigger))
 	var held *awaitingExclusion
 	var host *awaitingHost
+	var back *awaitingReturn
 	switch {
 	case errors.Is(err, errForeignFence):
 		return ctrl.Result{RequeueAfter: foreignRetry}, false, nil
@@ -619,6 +620,13 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 	case errors.As(err, &host):
 		// It is not shown on the attempt, whose message says why it is rolled back.
 		res, err := r.setRecovery(ctx, m, m.Status.Epoch, AwaitingHost(m.Status.Epoch, host))
+		if err == nil && res.IsZero() {
+			res.RequeueAfter = exclusionRetry
+		}
+		return res, false, err
+	case errors.As(err, &back):
+		// The rollback waits too: it is the host that says what became of the guest.
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, back.condition(m))
 		if err == nil && res.IsZero() {
 			res.RequeueAfter = exclusionRetry
 		}

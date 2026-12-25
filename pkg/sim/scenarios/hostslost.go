@@ -239,23 +239,21 @@ func (w *world) waiting(ctx context.Context, l *lostHosts, h *sim.Host) error {
 // untouched checks that nobody cut off machines or their host h of c, and that their VMs
 // never left it.
 func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
-	for _, api := range []client.Client{w.central, c.api} {
-		fences := &runtimev1alpha1.FenceList{}
-		if err := api.List(ctx, fences, client.InNamespace(w.ns)); err != nil {
-			return err
-		}
-		for i := range fences.Items {
-			if f := &fences.Items[i]; slices.ContainsFunc(machines, func(m *computev1alpha1.Machine) bool { return f.Spec.MachineRef.UID == m.UID }) {
-				return w.unexpected("nobody cuts off a Machine of the host "+h.Name(), errors.New(line(f)), 0, w.inCentral("get fences -o yaml"), w.in(c, "get fences -o yaml"))
-			}
-		}
-	}
 	host := &runtimev1alpha1.Host{}
 	if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
 		return err
 	}
 	if g := host.Status.HostGeneration; g == nil || host.Status.EndedHostGeneration == g.Name {
 		return w.unexpected("nobody ends the generation of the host "+h.Name(), fmt.Errorf("%s was ended", host.Status.EndedHostGeneration), 0, w.in(c, "get host "+h.Name()+" -o yaml"))
+	}
+	return w.stillThere(ctx, c, h, machines...)
+}
+
+// stillThere checks that nobody cut off machines, and that each is at its first epoch and
+// execution, on the host h of c.
+func (w *world) stillThere(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
+	if err := w.notCutOff(ctx, c, machines...); err != nil {
+		return err
 	}
 	for _, m := range machines {
 		executions := m.Status.ExecutionEpoch
@@ -264,6 +262,22 @@ func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ..
 		}
 		if m.Status.Host != h.Name() || m.Status.ExecutionEpoch != executions {
 			return w.unexpected("the Machine "+m.Name+" runs on "+h.Name()+" at its first execution", fmt.Errorf("%s, execution epoch %d instead of %d", machineLine(m), m.Status.ExecutionEpoch, executions), 0, w.inCentral("get machine "+m.Name+" -o yaml"))
+		}
+	}
+	return nil
+}
+
+// notCutOff checks that neither central nor c has a Fence of machines.
+func (w *world) notCutOff(ctx context.Context, c *cell, machines ...*computev1alpha1.Machine) error {
+	for _, api := range []client.Client{w.central, c.api} {
+		fences := &runtimev1alpha1.FenceList{}
+		if err := api.List(ctx, fences, client.InNamespace(w.ns)); err != nil {
+			return err
+		}
+		for i := range fences.Items {
+			if f := &fences.Items[i]; slices.ContainsFunc(machines, func(m *computev1alpha1.Machine) bool { return f.Spec.MachineRef.UID == m.UID }) {
+				return w.unexpected("nobody cuts off the Machine "+f.Spec.MachineRef.Name, errors.New(line(f)), 0, w.inCentral("get fences -o yaml"), w.in(c, "get fences -o yaml"))
+			}
 		}
 	}
 	return nil

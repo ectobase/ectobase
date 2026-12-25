@@ -202,6 +202,11 @@ func SetReport(ctx context.Context, c client.Client, host string, provider runti
 		}
 		rep.Status.ObservedHostUID, rep.Status.ObservedGeneration = h.UID, rep.Generation
 		rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionNotProvided
+		if provider.Kind == runtimev1alpha1.ProviderNetworkPlugin {
+			// As one that can cut off a lost host: its Machines are recovered.
+			rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionProvided
+			meta.SetStatusCondition(&rep.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue, Reason: "Healthy"})
+		}
 		meta.SetStatusCondition(&rep.Status.Conditions, want)
 		return c.Status().Update(ctx, rep, client.FieldOwner("testenv-reports"))
 	})

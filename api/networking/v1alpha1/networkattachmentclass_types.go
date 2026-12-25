@@ -36,15 +36,16 @@ type CELSelector struct {
 type HostFencing string
 
 const (
-	// HostFencingRequired: only a plugin that declares subject-fencing or
-	// generation-fencing (NetworkPlugin.status.capabilities) serves the class. A Machine's
-	// interfaces are cut off from the network on the lost host before it runs
-	// elsewhere; where they cannot be, automatic recovery waits for the operator.
+	// HostFencingRequired: a Machine runs elsewhere only once its interfaces are cut
+	// off from the network on the lost host. If its plugin cannot do that (it declares
+	// neither subject-fencing nor generation-fencing, NetworkPlugin.status.capabilities),
+	// the Machine waits for its host to come back, or for an operator who ordered the
+	// recovery and confirmed that the host is off. No time ends that.
 	HostFencingRequired HostFencing = "Required"
-	// HostFencingNotRequired: any plugin serves the class. Machines are
-	// recovered though their interfaces were not cut off on the lost host (its plugin
-	// does not declare that it can, or knows the host under another generation): a host
-	// that still runs may use the same addresses as the Machine recovered elsewhere.
+	// HostFencingNotRequired: Machines are recovered though their interfaces were not
+	// cut off on the lost host (its plugin does not declare that it can, or knows the
+	// host under another generation): a host that still runs may use the same addresses
+	// as the Machine recovered elsewhere.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )
 
@@ -65,9 +66,7 @@ type NetworkAttachmentClassSpec struct {
 	// if it is true and their provider allows it too.
 	// +optional
 	LiveMigration bool `json:"liveMigration,omitempty"`
-	// HostFencing is Required or NotRequired; empty means Required: no grant
-	// of the class is created while its plugin does not declare
-	// subject-fencing or generation-fencing.
+	// HostFencing is Required or NotRequired; empty means Required.
 	// +optional
 	HostFencing HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the

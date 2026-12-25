@@ -671,6 +671,43 @@ vanish within one `hostGracePeriod` of each other are counted together. If they 
 further apart, the first ones, up to half of the cell, are recovered as usual before
 the rest is held.
 
+## A network that cannot cut off a lost host
+
+If the class of an interface requires host fencing and its provider cannot do
+that, as the bridge provider, a Machine does not leave a lost host by itself.
+Its VM may still run there, and a second one would have the same MAC and IP
+address. The Machine shows `Recovery=False/HostFencingUnavailable`, and nothing of
+it is cut off, its volumes neither.
+
+It goes on by itself once the host is back:
+
+- If the host was only away, the VM never stopped, and stays.
+- If the host rebooted, or had to end its VMs because another Machine was
+  recovered from it, the Machine starts again, there or on another host.
+
+`compute.ectobase.dev/reschedule` does not end the wait, as it says nothing of the
+host. If the host never comes back:
+
+1. Make sure that it is off.
+2. Order the recovery in central. The message of the condition has the epoch. The
+   volumes are cut off now, and with them everything else that can be:
+
+   ```sh
+   kubectl -n <namespace> annotate machine <machine> \
+     compute.ectobase.dev/recover=<epoch>
+   ```
+
+3. [Confirm on the Fence](#confirming-that-a-lost-host-is-off) that the host is off.
+   The Machine starts on another host then.
+
+This takes the verbs `recover` on the Machine and `confirm-exclusion` on the Fence, also for a
+Machine that its cell recovers by itself. If its whole cell is lost, the
+[confirmation for the cell](deployment.md#execution-authority-and-a-cells-loss)
+is enough.
+
+A provider that never said whether it can cut off a host has the Machine wait too, and
+the message says so.
+
 ## A recovery that waits for the network
 
 A lost host's Machine whose interface requires host fencing recovers only
@@ -678,9 +715,11 @@ after the network provider cut its interfaces off from the network there.
 Otherwise the Machine shows `Recovery=False/FenceFailed` with `its interfaces
 were not cut off from the network on the lost host`, and the cause:
 
-- **`declares neither subject-fencing nor generation-fencing`**: the recovery
-  goes on once the provider declares `eri.ectobase.dev/subject-fencing` or
-  `eri.ectobase.dev/generation-fencing` again.
+- **`declares neither subject-fencing nor generation-fencing`**: you ordered the
+  recovery although the [network cannot cut off the
+  host](#a-network-that-cannot-cut-off-a-lost-host), or the provider stopped declaring
+  it after the Fence was made. Only [your
+  confirmation](#confirming-that-a-lost-host-is-off) helps, unless it declares it again.
 - **`names no host whose generation is over`**: the provider cuts the
   interfaces off by the host's generation, the name that a host takes at each
   start, and the Fence names no host with one. Only [your

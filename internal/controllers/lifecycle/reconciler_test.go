@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
@@ -307,6 +308,7 @@ func TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost(t *testing.T) {
 func testScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(computev1alpha1.AddToScheme(s))
+	utilruntime.Must(networkingv1alpha1.AddToScheme(s))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
 	return s
 }
@@ -341,5 +343,48 @@ func TestFenceThenHold(t *testing.T) {
 		if waits := held != nil && held.Reason == computev1alpha1.ReasonAwaitingOperator; waits != (action == FenceThenHold) {
 			t.Errorf("%s: %+v", action, held)
 		}
+	}
+}
+
+// TestUncut: the last word of a provider counts for as long as the grant is of that
+// registration, whether or not the provider is there now.
+func TestUncut(t *testing.T) {
+	plugin := func(ready metav1.ConditionStatus, capabilities ...string) *networkingv1alpha1.NetworkPlugin {
+		p := &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "net", UID: "n1"}}
+		p.Status.Capabilities = capabilities
+		if ready != "" {
+			p.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: ready}}
+		}
+		return p
+	}
+	const subjects, generations = networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing
+	for name, tc := range map[string]struct {
+		plugin  *networkingv1alpha1.NetworkPlugin
+		fencing runtimev1alpha1.HostFencing
+		uid     types.UID
+		want    string
+	}{
+		"it can":                             {plugin: plugin(metav1.ConditionTrue, subjects), uid: "n1"},
+		"it can, by the host's generation":   {plugin: plugin(metav1.ConditionTrue, generations), uid: "n1"},
+		"it can, and is away":                {plugin: plugin(metav1.ConditionFalse, subjects), uid: "n1"},
+		"it cannot":                          {plugin: plugin(metav1.ConditionTrue), uid: "n1", want: "cannot cut off a lost host"},
+		"it cannot, and is away":             {plugin: plugin(metav1.ConditionFalse), uid: "n1", want: "cannot cut off a lost host"},
+		"it never said":                      {plugin: plugin(""), uid: "n1", want: "never said"},
+		"it is registered no more":           {uid: "n1", want: "never said"},
+		"another one registered as the name": {plugin: plugin(metav1.ConditionTrue, subjects), uid: "n0", want: "never said"},
+		"it cannot, and the class says so":   {plugin: plugin(metav1.ConditionTrue), uid: "n1", fencing: runtimev1alpha1.HostFencingNotRequired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := fake.NewClientBuilder().WithScheme(testScheme())
+			if tc.plugin != nil {
+				b = b.WithObjects(tc.plugin)
+			}
+			na := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", HostFencing: tc.fencing,
+				PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: tc.uid}}}
+			err := (&Reconciler{APIReader: b.Build()}).uncut(context.Background(), []runtimev1alpha1.NetworkAttachment{na})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("%v, want %q", err, tc.want)
+			}
+		})
 	}
 }

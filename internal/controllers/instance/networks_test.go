@@ -91,11 +91,6 @@ func TestNetworksReads(t *testing.T) {
 	plugin := func(name string) client.Object {
 		return &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "plugin-uid"}}
 	}
-	fences := func(name string) client.Object {
-		p := plugin(name).(*networkingv1alpha1.NetworkPlugin)
-		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilitySubjectFencing}
-		return p
-	}
 	get := func(name string) string { return "get " + name }
 	const list = "list grants"
 
@@ -162,26 +157,12 @@ func TestNetworksReads(t *testing.T) {
 		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "ghost.test"}, {Interface: "eth1", Class: "evpn", Plugin: "ghost.test"}},
 		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("ghost.test")},
 	}, {
-		name:    "a class that requires host fencing its plugin does not declare, whatever the cache shows",
-		cached:  []client.Object{fencing("class.test", ""), fences("class.test")},
-		stored:  []client.Object{plugin("class.test")},
-		epoch:   1,
-		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "class.test", Unfenced: true}, {Interface: "eth1", Class: "evpn", Plugin: "class.test", Unfenced: true}},
-		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
-	}, {
-		name:   "a class that requires host fencing its plugin declares",
-		cached: []client.Object{fencing("class.test", networkingv1alpha1.HostFencingRequired), plugin("class.test")},
-		stored: []client.Object{fences("class.test")},
+		name:   "a class that requires host fencing, whose plugin does not declare it",
+		cached: []client.Object{fencing("class.test", networkingv1alpha1.HostFencingRequired)},
+		stored: []client.Object{plugin("class.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
 		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
-	}, {
-		name:   "grants to copy, whose class's plugin does not declare the host fencing they require",
-		stored: []client.Object{grant(2, "eth0", "evpn", "class.test"), grant(2, "eth1", "evpn", "class.test"), plugin("class.test")},
-		cached: []client.Object{fencing("class.test", "")},
-		epoch:  3,
-		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
-		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1")},
 	}, {
 		name:    "an interface with neither a grant to copy nor a class",
 		stored:  []client.Object{grant(2, "eth1", "evpn", "below.test")},

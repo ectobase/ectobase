@@ -25,18 +25,17 @@ import (
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
-// scenario is a Scenario whose steps run in a world. All of its Machines
-// have an interface, so all need the host fencing that the network's class
-// asks for.
+// scenario is a Scenario whose steps run in a world.
 func scenario(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
-	return Scenario{Name: name, About: about, Needs: append(needs, HostFencing),
+	return Scenario{Name: name, About: about, Needs: needs,
 		Run: func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, false, steps) }}
 }
 
 // withLoss is a scenario that loses a host or a cell: Fences and blocks belong to it.
-// In any other the check after it fails for one.
+// In any other the check after it fails for one. A Machine is recovered from a lost host
+// only if its network has the host fencing that the class asks for.
 func withLoss(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
-	s := scenario(name, about, steps, needs...)
+	s := scenario(name, about, steps, append(needs, HostFencing)...)
 	s.Loss = true
 	s.Run = func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, true, steps) }
 	return s

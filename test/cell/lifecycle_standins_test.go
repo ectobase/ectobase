@@ -176,6 +176,29 @@ func (l *lab) register(ctx context.Context, h *labHost) {
 	Expect(h.c.Create(ctx, obj)).To(Succeed())
 	h.uid = obj.UID
 	l.reports(ctx, h, h.ip)
+	Expect(testenv.ReportReady(ctx, l.admin, h.name, evpn)).To(Succeed())
+}
+
+// declares has every report of evpn say whether it can cut off a lost host, and whether
+// it is there, until the end of the spec.
+func (l *lab) declares(ctx context.Context, g runtimev1alpha1.ExclusionGuarantee, ready metav1.ConditionStatus) {
+	GinkgoHelper()
+	set := func(ctx context.Context, g runtimev1alpha1.ExclusionGuarantee, ready metav1.ConditionStatus) {
+		GinkgoHelper()
+		reports := &runtimev1alpha1.HostProviderStatusList{}
+		Expect(l.admin.List(ctx, reports)).To(Succeed())
+		for i := range reports.Items {
+			r := &reports.Items[i]
+			if r.Spec.ProviderRef.Kind != runtimev1alpha1.ProviderNetworkPlugin || r.Spec.ProviderRef.Name != evpn {
+				continue
+			}
+			r.Status.ExclusionGuarantee = g
+			meta.SetStatusCondition(&r.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: ready, Reason: "Set"})
+			Expect(l.admin.Status().Update(ctx, r)).To(Succeed())
+		}
+	}
+	set(ctx, g, ready)
+	DeferCleanup(set, runtimev1alpha1.ExclusionProvided, metav1.ConditionTrue)
 }
 
 // reports has h's computelet report its storage addresses.

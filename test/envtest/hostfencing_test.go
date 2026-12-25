@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,20 +70,19 @@ var _ = Describe("host fencing", func() {
 		return back
 	}
 	// waits stops the host of m, a Machine whose class requires host fencing,
-	// and waits until the recovery waits for the network's Fence, the storage
-	// fenced; then it checks for a while that it stays so.
+	// and waits until the recovery waits for that host, with nothing cut off;
+	// then it checks for a while that it stays so.
 	waits := func(m *computev1alpha1.Machine) (lostHost *fakeHost, back func()) {
 		GinkgoHelper()
 		lostHost = hostNamed(hosts, m.Status.Host)
 		back = stop(lostHost)
 		held := func(g Gomega) {
-			e := networkEntry(g, m.Name+".e1")
-			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
-			g.Expect(e.Message).To(And(ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("interface(s) eth0 require")))
+			err := central.Get(ctx, key(m.Name+".e1"), &runtimev1alpha1.Fence{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Fence: %v", err)
 			c := condition(g, m, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-			g.Expect(c.Message).To(ContainSubstring("declares neither subject-fencing nor generation-fencing"))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("of interface eth0 cannot cut off a lost host"))
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
@@ -154,7 +154,7 @@ var _ = Describe("host fencing", func() {
 		deleteVolume(vol)
 	})
 
-	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, deleting the Fence, and the confirmation", func() {
+	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, and the confirmation on the Fence", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
 		subjectFencing(false)
@@ -165,9 +165,8 @@ var _ = Describe("host fencing", func() {
 			metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
-		Expect(central.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "byhand.e1"}})).To(Succeed())
 
-		By("the operator's word on the new Fence, which requires the exclusion of a lost host too")
+		By("the operator's word on the Fence, which requires the exclusion of a lost host too")
 		Eventually(func(g Gomega) {
 			f := &runtimev1alpha1.Fence{}
 			g.Expect(central.Get(ctx, key("byhand.e1"), f)).To(Succeed())
@@ -189,20 +188,20 @@ var _ = Describe("host fencing", func() {
 		deleteVolume(vol)
 	})
 
-	It("gives a Machine of a class that requires it no network until its plugin declares it, and runs it then", func() {
+	It("starts a Machine that requires it on a plugin that does not declare it, and has it run on once its lost host is back", func() {
 		subjectFencing(false)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := recoveryMachine(ns.Name, "late", "small", vol, goldenOnly)
-		Eventually(func(g Gomega) {
-			c := condition(g, m, computev1alpha1.ConditionNetworkReady)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
-		}).Should(Succeed())
+		m := waitRunning(recoveryMachine(ns.Name, "returns", "small", vol, goldenOnly), 1)
+		lostHost, back := waits(m)
 
-		subjectFencing(true)
+		back()
+		Eventually(func(g Gomega) {
+			c := condition(g, m, computev1alpha1.ConditionRecovery)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
 		m = waitRunning(m, 1)
-		Expect(condition(Default, m, computev1alpha1.ConditionNetworkReady)).To(BeNil())
+		Expect(m.Status.Host).To(Equal(lostHost.name))
 		releaseMachine(m, 1, golden, hosts)
 		deleteVolume(vol)
 	})
