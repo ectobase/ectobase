@@ -348,8 +348,13 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 			s.runs.Hold(nil)
 			ends(ctx, sub.base)
 			Expect(gone(s.local, sub.base)()).To(BeTrue())
-			Expect(inCell(m, ownName, own)).To(Satisfy(apierrors.IsNotFound))
+			// Its provider let go of it first; the object itself goes a moment later.
+			if err := inCell(m, ownName, own); !apierrors.IsNotFound(err) {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(own.GetFinalizers()).To(Equal([]string{runtimev1alpha1.FinalizerDelegation}), "released before central's")
+			}
 			Expect(sub.entry(copyOf(Default, m).Status.Execution.Subjects)).To(BeFalse())
+			Eventually(inCell).WithArguments(m, ownName, own).Should(Satisfy(apierrors.IsNotFound))
 		}
 		now := execution(Default, m, 1)
 		Expect(now.UID).To(Equal(x.UID))
