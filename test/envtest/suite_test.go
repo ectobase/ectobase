@@ -242,8 +242,24 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 })
 
-// startGoldenBroker runs a new broker for the golden cell.
-func startGoldenBroker() { stopGoldenBroker = startBroker(goldenEnv, goldenName) }
+// startGoldenBroker runs a new broker for the golden cell, and returns once that
+// reported. Until then central shows the report of the one before it, and a new
+// broker says nothing of the scheduler before it watched it for a while.
+func startGoldenBroker() {
+	sequence := func(g Gomega) int64 {
+		if h := goldenCell(g).Status.Health; h != nil {
+			return h.Sequence
+		}
+		return 0
+	}
+	before := sequence(Default)
+	startGoldenBrokerUnheard()
+	Eventually(func(g Gomega) { g.Expect(sequence(g)).NotTo(Equal(before), "the new broker's report") }).Should(Succeed())
+}
+
+// startGoldenBrokerUnheard is startGoldenBroker for a spec in which central cannot be
+// asked for the report.
+func startGoldenBrokerUnheard() { stopGoldenBroker = startBroker(goldenEnv, goldenName) }
 
 // startGoldenScheduler runs a new cell scheduler in the golden cell.
 func startGoldenScheduler() {

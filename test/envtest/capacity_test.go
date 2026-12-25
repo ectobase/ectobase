@@ -61,10 +61,13 @@ var _ = Describe("a host without room", func() {
 			DeferCleanup(h.rt.SetCreateHook, nilCreateHook)
 		}
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := liveMachine(ns.Name, "full", "small", vol, goldenOnly)
-		mu.Lock()
-		uid = string(m.UID)
-		mu.Unlock()
+		var m *computev1alpha1.Machine
+		func() {
+			mu.Lock() // no host creates it before its uid is known
+			defer mu.Unlock()
+			m = liveMachine(ns.Name, "full", "small", vol, goldenOnly)
+			uid = string(m.UID)
+		}()
 
 		m = waitRunning(m, 1)
 		mu.Lock()
@@ -99,10 +102,13 @@ var _ = Describe("a host without room", func() {
 			DeferCleanup(h.rt.SetCreateHook, nilCreateHook)
 		}
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := liveMachine(ns.Name, "nofit", "small", vol, goldenOnly)
-		mu.Lock()
-		uid = string(m.UID)
-		mu.Unlock()
+		var m *computev1alpha1.Machine
+		func() {
+			mu.Lock() // no host creates it before its uid is known
+			defer mu.Unlock()
+			m = liveMachine(ns.Name, "nofit", "small", vol, goldenOnly)
+			uid = string(m.UID)
+		}()
 
 		Eventually(func(g Gomega) {
 			got := &computev1alpha1.Machine{}

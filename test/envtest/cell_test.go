@@ -6,6 +6,7 @@ package envtest_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -57,6 +58,22 @@ func heartbeat(g Gomega) *coordinationv1.Lease {
 	g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(goldenName)}, l)).To(Succeed())
 	return l
 }
+
+// lastSpec is the spec that ran before the current one.
+var lastSpec string
+
+// A golden cell that is Lost runs no Machine until somebody readmits it, so every spec
+// after that would wait for its whole timeout. A spec that loses it brings it back
+// (cellReturnsToService); if it is Lost when one begins, the suite ends and says why.
+var _ = BeforeEach(func() {
+	cc := goldenCell(Default)
+	if c := meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionLost); c != nil && c.Status == metav1.ConditionTrue {
+		AbortSuite(fmt.Sprintf("the golden cell %s is Lost since %s, and nobody readmitted it: %s. No Machine would run in any spec from here on. The spec before this one: %q",
+			goldenName, c.LastTransitionTime.Format(time.TimeOnly), c.Message, lastSpec))
+	}
+})
+
+var _ = ReportAfterEach(func(r SpecReport) { lastSpec = r.FullText() })
 
 var _ = Describe("a registered cell", Ordered, func() {
 	ctx := context.Background()
@@ -141,7 +158,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 
 		By("restarting the golden broker while the API is down")
 		stopGoldenBroker()
-		startGoldenBroker()
+		startGoldenBrokerUnheard()
 
 		By("its heartbeat is renewed with the identity's UID")
 		var seen *metav1.MicroTime

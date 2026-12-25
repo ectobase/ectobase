@@ -103,7 +103,10 @@ var _ = Describe("host authorization", func() {
 		brokerStopped := true
 		DeferCleanup(func() {
 			if brokerStopped {
+				// Central may have declared the cell Lost meanwhile. Nobody else
+				// readmits it, and no spec after this one would run a Machine.
 				startGoldenBroker()
+				cellReturnsToService(goldenName)
 			}
 			expectPlaceable()
 		})
