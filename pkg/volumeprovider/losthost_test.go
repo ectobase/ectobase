@@ -24,25 +24,25 @@ func (b *betweenCells) onHost() (base, va *runtimev1alpha1.VolumeAttachment) {
 	b.t.Helper()
 	base = b.assign(1, "cell-a", 0)
 	va = b.run(base, "host-a1", "192.0.2.1")
-	va.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
+	va.Labels[runtimev1alpha1.LabelMachineUID], va.Labels[runtimev1alpha1.LabelEpoch] = "m-uid", "7" // the volume counts epochs of its own
 	b.ok(b.Update(b.t.Context(), va))
 	return base, va
 }
 
-// cutOff is the Fence of va's cell for the epoch of va, whose assignment has the base
-// grant base. The host lost is lost. The library enforces the Fence, and the cell
-// completes it.
-func (b *betweenCells) cutOff(base, va *runtimev1alpha1.VolumeAttachment, lost runtimev1alpha1.HostReference) *runtimev1alpha1.Fence {
+// cutOff is the Fence of va's cell for the lost host of the execution of epoch, up to va's
+// volume epoch, and of the assignment that has the base grant base. The library enforces
+// the Fence, and the cell completes it.
+func (b *betweenCells) cutOff(base, va *runtimev1alpha1.VolumeAttachment, epoch int64) *runtimev1alpha1.Fence {
 	b.t.Helper()
 	enforcer := runtimev1alpha1.VolumePoolEnforcer(testPool)
 	f := &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: "web.e1", UID: "f", Generation: 1,
 			Labels: map[string]string{runtimev1alpha1.LabelMachineUID: va.Labels[runtimev1alpha1.LabelMachineUID]}},
 		Spec: runtimev1alpha1.FenceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost,
+			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, Epoch: epoch, Reason: runtimev1alpha1.FenceReasonHostLost,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web", UID: base.Spec.InstanceUID},
 			Volumes:       []runtimev1alpha1.FenceVolume{{VolumeUID: "v-uid", Pool: testPool, UpToEpoch: va.Spec.Epoch}},
-			Enforcers:     []string{enforcer}, LostHosts: []runtimev1alpha1.HostReference{lost}, HostAddresses: []string{"192.0.2.1"}, HostExclusionRequired: true}}
+			Enforcers:     []string{enforcer}, HostAddresses: []string{"192.0.2.1"}, HostExclusionRequired: true}}
 	b.ok(b.Create(b.t.Context(), f))
 	cell := b.cells[va.Namespace]
 	b.pass(&fenceReconciler{Client: b, inCell: true, pool: testPool, resync: cell.resync, callTimeout: cell.callTimeout, eps: cell.eps, volumes: cell.volumes}, f)
@@ -76,7 +76,7 @@ func (b *betweenCells) letsGo(va *runtimev1alpha1.VolumeAttachment) bool {
 func TestTheGrantOfALostHostGoes(t *testing.T) {
 	b := newBetweenCells(t)
 	base, va := b.onHost()
-	f := b.cutOff(base, va, va.Status.HostBinding.HostRef)
+	f := b.cutOff(base, va, 7)
 	b.complete(f)
 	if b.backend.CanWrite("host-a1") {
 		t.Fatal("the lost host may write under a Complete Fence")
@@ -105,12 +105,13 @@ func TestTheGrantOfAHostThatIsNotLostWaitsForIt(t *testing.T) {
 	for name, end := range map[string]func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment){
 		// A live migration's target on a lost host: its Fence covers the source's epoch.
 		"the Fence is another host's": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
-			b.complete(b.cutOff(base, va, runtimev1alpha1.HostReference{Name: "host-a2", UID: "host-a2-uid", Generation: "x-of-host-a2"}))
+			b.complete(b.cutOff(base, va, 8))
 		},
-		"the Fence is of the host's former generation": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
-			former := va.Status.HostBinding.HostRef
-			former.Generation = "former"
-			b.complete(b.cutOff(base, va, former))
+		"the Fence is of another assignment": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			f := b.cutOff(base, va, 7)
+			f.Spec.AssignmentRef.UID = "another"
+			b.ok(b.Update(b.t.Context(), f))
+			b.complete(f)
 		},
 		"the source was fenced at the handover's deadline": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
 			_, err := b.cells[va.Namespace].volumes.Fence(cellconn.WithAssignment(t.Context(), base.Spec.InstanceUID),
@@ -118,12 +119,12 @@ func TestTheGrantOfAHostThatIsNotLostWaitsForIt(t *testing.T) {
 			b.ok(err)
 		},
 		"the lost host's Fence is not Complete": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
-			b.cutOff(base, va, va.Status.HostBinding.HostRef)
+			b.cutOff(base, va, 7)
 		},
 		"the lost host's Fence is of an epoch before": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
 			before := va.DeepCopy()
 			before.Spec.Epoch--
-			b.complete(b.cutOff(base, before, va.Status.HostBinding.HostRef))
+			b.complete(b.cutOff(base, before, 6))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

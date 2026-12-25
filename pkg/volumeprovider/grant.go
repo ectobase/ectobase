@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -544,18 +545,21 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	return nil
 }
 
-// lostHostCutOff reports whether va's cell cut the host that va is bound to off as a lost
-// one: a Complete Fence covers va, and names that very host, in its generation, among the
-// lost (spec.lostHosts). Its backend let go of va with the Fence, and what it still blocks
-// is its own to end. So the Machine can go to another cell while the host stays away.
+// lostHostCutOff reports whether va's cell cut the host of va's execution off as a lost one:
+// a Complete Fence covers va, and is of that very execution. A cell makes a Fence only for
+// a lost host, and for the epoch it has on record. Its backend let go of va with the Fence,
+// and what it still blocks is its own to end. So the Machine can go to another cell while
+// the host stays away.
 //
 // Covering va is not enough. The Fence for the lost host of a live migration's target
 // covers the source's grant too, and the source's host is alive: it says soon how it let
-// go. Nor does a source count that was fenced at the handover's deadline, of which there
-// is no Fence object at all (see handOver).
+// go. That Fence is of the target's epoch. The epoch of va's execution is in its label:
+// spec.epoch is the volume's own, which differs for a disk that was added later. Nor does a
+// source count that was fenced at the handover's deadline, of which there is no Fence
+// object at all (see handOver).
 func (r *grantReconciler) lostHostCutOff(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
-	machine, bound := va.Labels[runtimev1alpha1.LabelMachineUID], va.Status.HostBinding
-	if !r.inCell || machine == "" || bound == nil {
+	machine, epoch, asg := va.Labels[runtimev1alpha1.LabelMachineUID], va.Labels[runtimev1alpha1.LabelEpoch], va.Spec.AssignmentRef
+	if !r.inCell || machine == "" || epoch == "" || asg == nil {
 		return false, nil
 	}
 	fences := &runtimev1alpha1.FenceList{}
@@ -563,7 +567,8 @@ func (r *grantReconciler) lostHostCutOff(ctx context.Context, va *runtimev1alpha
 		return false, fmt.Errorf("listing the machine's fences: %w", err)
 	}
 	return slices.ContainsFunc(fences.Items, func(f runtimev1alpha1.Fence) bool {
-		return lifecycle.Complete(&f) && lifecycle.Covers(&f, va) && slices.Contains(f.Spec.LostHosts, bound.HostRef)
+		return lifecycle.Complete(&f) && lifecycle.Covers(&f, va) && strconv.FormatInt(f.Spec.Epoch, 10) == epoch &&
+			f.Spec.AssignmentRef != nil && f.Spec.AssignmentRef.UID == asg.UID
 	}), nil
 }
 
