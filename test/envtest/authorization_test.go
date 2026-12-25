@@ -61,6 +61,18 @@ var _ = Describe("host authorization", func() {
 		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		g.Expect(meta.IsStatusConditionTrue(got.Status.Conditions, computev1alpha1.ConditionVolumesReady)).To(BeTrue())
 	}
+	// shown checks that the Machine in central says so: its VolumesAuthorized names the volume
+	// and the incident.
+	shown := func(g Gomega, m *computev1alpha1.Machine, incident string) {
+		got := &computev1alpha1.Machine{}
+		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionVolumesAuthorized)
+		g.Expect(c).NotTo(BeNil(), "the Machine has the condition VolumesAuthorized")
+		g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonIntegrityIncident))
+		g.Expect(c.Message).To(HavePrefix("volume data: "))
+		g.Expect(c.Message).To(ContainSubstring("incident " + incident + " "))
+	}
 	// authorizedAgain waits until the grant is authorized, and central shows no refusal.
 	authorizedAgain := func(m *computev1alpha1.Machine) *runtimev1alpha1.VolumeAttachment {
 		GinkgoHelper()
@@ -112,6 +124,7 @@ var _ = Describe("host authorization", func() {
 			answer()
 			refused := func(g Gomega) {
 				refusedAs(g, m, in.id)
+				shown(g, m, in.id)
 				got := &computev1alpha1.Machine{}
 				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 				for _, c := range []*metav1.Condition{
@@ -171,6 +184,20 @@ var _ = Describe("host authorization", func() {
 		resolve()
 		m = waitRunning(m, 1)
 		Eventually(func(g Gomega) { g.Expect(hostScheduled(g)).To(BeNil()) }).Should(Succeed())
+	})
+
+	// Nobody else tells the owner that the Machine would not get its volume again.
+	It("shows on a running Machine that its volume is refused", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := machineWith(ns.Name, "shown", "small", vol, goldenOnly)
+		releaseAtEnd(m, vol, goldenHosts)
+		m = waitRunning(m, 1)
+
+		resolve := incident("i-runs", fake.IncidentScopeProvider, "")
+		Eventually(refusedAs).WithArguments(m, "i-runs").Should(Succeed())
+		Eventually(shown).WithArguments(m, "i-runs").Should(Succeed())
+		resolve()
+		authorizedAgain(m)
 	})
 
 	It("leaves a running Machine alone while its authorization is out, and while its computelet restarts meanwhile", func() {
