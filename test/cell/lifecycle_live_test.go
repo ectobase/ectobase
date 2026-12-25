@@ -321,6 +321,39 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 		rests(ctx, l, m, 7)
 	})
 
+	DescribeTable("lets go of everything if its assignment ends while the target's host is lost",
+		func(ctx SpecContext, atOnce bool) {
+			l, m, old := running(ctx, 3)
+			old.sends = neverEnds
+			l.drains(ctx, old, true)
+			l.settle(ctx)
+			lost := on(l, target(ctx, m, 7))
+			l.lose(ctx, lost)
+			if !atOnce {
+				l.settle(ctx)
+			}
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			l.settle(ctx)
+			Expect(l.runs(m, 6)).To(BeNil())
+			Expect(m.assignment(ctx).Status.Execution.Subjects).To(BeNil(), "the backends hold nothing any more:\n%s", l.dump(ctx))
+			Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+			Expect(m.networks.Held().Attachments).To(BeEmpty())
+			Expect(m.fences(ctx)).To(BeEmpty(), "a target never got anything that has to be cut off")
+
+			By("the lost host coming back")
+			lost.away = false
+			l.setLost(ctx, lost, metav1.ConditionFalse)
+			l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(BeEmpty())
+			Expect(m.volumeGrants(ctx)).To(BeEmpty())
+			Expect(m.networkGrants(ctx)).To(BeEmpty())
+		},
+		Entry("at once", true),
+		Entry("after the cell answered the loss", false),
+	)
+
 	DescribeTable("goes to another host if the target's is lost",
 		func(ctx SpecContext, told bool) {
 			l, m, old := running(ctx, 3)
