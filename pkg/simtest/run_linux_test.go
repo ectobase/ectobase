@@ -6,6 +6,7 @@ package simtest_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,13 +21,18 @@ import (
 	"github.com/ectobase/ectobase/pkg/simtest"
 )
 
-// TestRun runs every scenario in one environment, with all of it mandatory.
+// TestRun runs every scenario in one environment. Each has to run, except those that need
+// other timings than this environment has.
 func TestRun(t *testing.T) {
 	env := simtest.Start(t, sim.Options{Binary: build(t)})
 	t.Run("fixtures", func(t *testing.T) { fixtures(t, env) })
-	simtest.Run(t, env, scenarios.Options{
-		Mandatory: []string{string(scenarios.TwoHosts), string(scenarios.TwoCells), string(scenarios.SimulatedProvider), string(scenarios.HostFencing)},
-	})
+	var mandatory []string
+	for _, s := range scenarios.All() {
+		if !slices.Contains(s.Needs, scenarios.DefaultTimings) {
+			mandatory = append(mandatory, s.Name)
+		}
+	}
+	simtest.Run(t, env, scenarios.Options{Mandatory: mandatory})
 }
 
 // fixtures: what a scenario makes of a fixture that it cannot use.
