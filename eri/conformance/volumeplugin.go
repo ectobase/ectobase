@@ -47,6 +47,9 @@ type VolumePluginFixture struct {
 	// deleted while the host runs, and returns once it answers again. back restarts it
 	// with the same records. A plugin that keeps none has no such func: its row is skipped.
 	LoseRecords func(t *testing.T) (back func())
+	// Ephemeral is of a plugin that makes a disk for each attachment on the host. The
+	// rows on such disks are skipped without it.
+	Ephemeral *EphemeralFixture
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -199,6 +202,18 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 		stage: func(t *testing.T, req *volumepluginv1alpha1.StageRequest) error { _, err := stage(t, req); return err },
 	}
 	stated.rows(t)
+
+	if f.Ephemeral != nil {
+		ephemeralRows(t, ephemeral[*volume]{f: f.Ephemeral, newVolume: newVolume,
+			stage: func(t *testing.T, v *volume, id string, epoch int64) (*corev1alpha1.VolumeDevice, error) {
+				resp, err := stage(t, stageReq(t, v, id, epoch, active))
+				return resp.GetDevice(), err
+			},
+			unstage: func(t *testing.T, v *volume, id string, epoch int64) error {
+				_, err := client(t).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch})
+				return err
+			}})
+	}
 
 	restart := func(*testing.T) {}
 	if f.Statements != nil && f.Statements.Restart != nil {

@@ -36,8 +36,8 @@ const (
 
 // VolumeRuntime is a fake VolumeRuntime. Its subject is the volume_id and its
 // holders are attachment ids. Every connection it publishes uses driver
-// "fake" and the volume id as handle; its credential comes from
-// AuthorizeHost.
+// "fake" (NewLocalEphemeralRuntime: another one) and the volume id as handle; its
+// credential comes from AuthorizeHost.
 //
 // It imports an OCI source by waiting: a volume created with a source is
 // PROVISIONING until ImportDelay after its first CreateVolume, which always
@@ -70,6 +70,9 @@ type VolumeRuntime struct {
 	// first CreateVolume. Zero: READY from the next call on. Set it before
 	// the fake serves, or through SetImportDelay.
 	ImportDelay time.Duration
+
+	// driver is of the connections it publishes.
+	driver string
 
 	mu           sync.Mutex
 	records      records
@@ -155,7 +158,9 @@ type volumePublication struct {
 
 // NewVolumeRuntime returns an empty fake VolumeRuntime.
 func NewVolumeRuntime() *VolumeRuntime {
+	const driver = "fake"
 	return &VolumeRuntime{
+		driver:       driver,
 		Hosts:        NewBindings(),
 		records:      records{stored: map[string][]byte{}, writer: true},
 		volumes:      map[string]*fakeVolume{},
@@ -183,7 +188,7 @@ func NewVolumeRuntime() *VolumeRuntime {
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
 			Capabilities: map[string]string{
-				"eri.ectobase.dev/volume-drivers": "fake",
+				"eri.ectobase.dev/volume-drivers": driver,
 				"eri.ectobase.dev/volume-sources": "oci-disk",
 				capability.Delegation:             "true",
 			},
@@ -393,7 +398,7 @@ func (f *VolumeRuntime) publish(req *volumeruntimev1alpha1.PublishRequest) (*vol
 	}
 
 	resp := &volumeruntimev1alpha1.PublishResponse{Connection: &corev1alpha1.VolumeConnection{
-		Driver: "fake",
+		Driver: f.driver,
 		Handle: req.GetVolumeId(),
 	}}
 	f.publications[req.GetAttachmentId()] = &volumePublication{req: proto.CloneOf(req), resp: resp}

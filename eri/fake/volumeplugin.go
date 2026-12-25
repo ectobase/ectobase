@@ -58,6 +58,9 @@ type VolumePlugin struct {
 	// SetWriteCache, SetInUse, FailFlush and SetUnanswered name.
 	writeCache, inUse, failFlush, unanswered map[string]bool
 
+	// disks are of NewLocalEphemeralPlugin; nil without.
+	disks *localDisks
+
 	tracker  *subject.Tracker
 	staged   map[string]*volumeStage
 	released map[string]released
@@ -165,6 +168,12 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 	if exists && stored.req.GetVolumeId() != req.GetVolumeId() {
 		return nil, eristatus.Conflict("attachment %s already stages volume %s", req.GetAttachmentId(), stored.req.GetVolumeId())
 	}
+	if !exists {
+		// First: a refusal for want of room leaves nothing behind.
+		if err := f.disks.fits(req.GetAttachmentId()); err != nil {
+			return nil, err
+		}
+	}
 	if err := f.tracker.Acquire(req.GetVolumeId(), req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
 		return nil, err
 	}
@@ -183,7 +192,7 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 		}
 	}
 	resp := &volumepluginv1alpha1.StageResponse{
-		Device:    &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + req.GetAttachmentId()}},
+		Device:    &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: f.disks.device(req.GetAttachmentId())}},
 		Decrypted: req.GetEncryption() != nil,
 	}
 	f.staged[req.GetAttachmentId()] = &volumeStage{req: proto.CloneOf(req), resp: resp, client: client, writable: mode == subject.Active && !req.GetReadOnly()}
@@ -294,6 +303,7 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 // letGoOf ends attachment id's stage here and records how.
 func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure, unsettled bool) {
 	delete(f.staged, id)
+	f.disks.remove(id)
 	rec := f.letGo[id]
 	if rec == nil {
 		rec = &lettingGo{}
@@ -322,6 +332,7 @@ func (f *VolumePlugin) SetBoot(id string) {
 	}
 	f.boot, f.tracker = id, subject.NewTracker(subject.NodeTier)
 	clear(f.staged)
+	f.disks.removeAll()
 	clear(f.released)
 	clear(f.letGo)
 	clear(f.inUse)
