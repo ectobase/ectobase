@@ -1670,9 +1670,12 @@ can be placed in. Until all are listed, keep the Machine out of the others with 
      volume-pool.ceph-a network-plugin.evpn.ectobase.dev
    ```
 
-7. **Make a MachineClass that asks for it.** `spec.migration.modes` must not contain
-   `Live`, since a delegated Machine never migrates live. With the recovery policy
-   `Wait` or `Manual` the cell does not recover the Machine but waits for an operator.
+7. **Make a MachineClass that asks for it.** `spec.migration` can stay unset: that
+   allows `Live` and `Offline`. When a host is drained, its Machine then moves live
+   inside the cell if the volumes, the networks and both hosts allow that, and
+   offline otherwise. With `Live` alone it never moves offline. Between cells a
+   delegated Machine only moves offline. With the recovery policy `Wait` or `Manual`
+   the cell does not recover the Machine but waits for an operator.
 
    ```yaml
    apiVersion: compute.ectobase.dev/v1alpha1
@@ -1702,7 +1705,8 @@ and may get another MAC and IP address.
 | its MachineInstance in central, `<machine>.e<epoch>` | the role `Assignment`, `status.delegation.phase: Active`, and no `LocalRecovery` |
 
 To see it at work, drain the Machine's host
-(`spec.drain` of the Host, in [the cell](#the-cells-processes)). `status.executionEpoch` goes up by one and `status.epoch` stays.
+(`spec.drain` of the Host, in [the cell](#the-cells-processes)). `status.executionEpoch`
+goes up and `status.epoch` stays.
 
 **What a forgotten step looks like:**
 
