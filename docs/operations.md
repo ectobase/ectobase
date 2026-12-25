@@ -602,6 +602,44 @@ annotations `compute.ectobase.dev/migrate-mode: Offline` and
 `compute.ectobase.dev/migrate`. Both power the guest off, and lose what is only
 in its memory.
 
+## Many hosts lost at once
+
+If more than half of a cell's hosts stop renewing their Leases, and more than one,
+the cell has more likely lost its own network than its hosts, and the VMs still run
+there. So no recovery starts in the cell, neither by central nor by the cell itself,
+and nobody is cut off. Each Machine on a lost host says so:
+
+- `Recovery=False/HostsLost`, with how many of the cell's hosts are lost;
+- if its cell runs it, also `LocalRecovery=False/HostsLost`.
+
+It goes on by itself once at least half of the hosts work: the Machines on the hosts
+that stay away are recovered, and the VMs on the others never stopped. After a change
+of the broker's leader it can also hold for a few seconds, until the new leader has
+seen the hosts renew.
+
+If the hosts do not come back, choose one:
+
+- **They are gone for good:** delete their Hosts in the cell. Their Machines are
+  recovered, and those of the other lost hosts as soon as no more than half of the
+  hosts left are lost.
+
+  ```sh
+  kubectl delete host <host>
+  ```
+
+- **Only some Machines cannot wait:** order the recovery of a Machine in central. That
+  cuts its host off, so every other Machine of that host is recovered too. The other
+  lost hosts are not touched.
+
+  ```sh
+  kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
+  ```
+
+A host counts from the end of its Lease on, not only once it is Lost. So hosts that
+vanish within one `hostGracePeriod` of each other are counted together. If they vanish
+further apart, the first ones, up to half of the cell, are recovered as usual before
+the rest is held.
+
 ## A recovery that waits for the network
 
 A lost host's Machine whose interface requires host fencing recovers only

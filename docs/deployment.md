@@ -389,7 +389,7 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 
 | Reason | What it waits for |
 |---|---|
-| `HostsLost` | more than one host, and more than half of the cell's, are Lost. It goes on when hosts come back, or when an operator deletes the Hosts that will not |
+| `HostsLost` | more than one host, and more than half of the cell's, are lost or do not renew their Leases. It goes on when hosts come back, or on [an operator's word](operations.md#many-hosts-lost-at-once). Central holds the recovery of its own Machines back for the same reason |
 | `AwaitingOperator` | the class's recovery policy leaves the Machine to an operator |
 | `NoPlaceInCell` | no other host of the cell takes the Machine, which is to leave a drained host. Its VM runs on, and the cell tries again. The message has the cell scheduler's reasons |
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
