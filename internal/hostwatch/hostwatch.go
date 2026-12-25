@@ -53,6 +53,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/celllifecycle"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -222,7 +223,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		if held != "" {
 			heldMsg := func(*runtimev1alpha1.MachineInstance) string {
-				return fmt.Sprintf("host %s is lost, and %s", host.Name, held)
+				return fmt.Sprintf("host %s is lost, and %s: %s", host.Name, held, celllifecycle.BrakeEnds)
 			}
 			return ctrl.Result{RequeueAfter: BrakePoll}, r.report(ctx, r.Client, host.Name, metav1.ConditionFalse, runtimev1alpha1.ReasonHostsLost, heldMsg, nil)
 		}

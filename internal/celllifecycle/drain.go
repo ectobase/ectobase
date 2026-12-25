@@ -231,8 +231,15 @@ func (r *Reconciler) retryDelay() time.Duration {
 // one too many, as after a change of leaders, does no harm.
 func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
 	// The brake on mass loss holds a planned move too: it takes room in the cell.
-	wait, err := r.Brake(ctx)
-	if err == nil && wait == "" {
+	held, err := r.Brake(ctx)
+	if err != nil {
+		return move{}, err
+	}
+	if r.roomless(held != "") {
+		return move{why: stays(x, runtimev1alpha1.ReasonNoPlaceInCell, held+", so the cell has no room to give"), after: drainPoll}, nil
+	}
+	wait := held
+	if wait == "" {
 		// The cache is asked first, without the lock, as many may wait for long.
 		wait, err = r.turn(ctx, r.Client, s)
 	}
@@ -261,6 +268,26 @@ func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.M
 	}
 	next, err := done(r.Create(ctx, t), "reserving a place for the execution "+t.Name)
 	return move{next: next, why: s.noPlace()}, err
+}
+
+// roomless reports whether the brake, which holds planned moves back now or does not,
+// has held them for as long as a Machine waits for a place (NoFitTimeout). The cell has
+// no room to give then, and central is asked for another one. Not at once: the brake
+// also holds for a moment after each change of leaders. What nobody asked for a while
+// may have let go in between, and counts anew.
+func (r *Reconciler) roomless(held bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if !held {
+		r.brakeSince = time.Time{}
+		return false
+	}
+	if r.brakeSince.IsZero() || now.Sub(r.brakeAsked) > 3*drainPoll {
+		r.brakeSince = now
+	}
+	r.brakeAsked = now
+	return now.Sub(r.brakeSince) >= r.noFitTimeout()
 }
 
 // turn says what the move of s's Machine waits for, "" if nothing: enough other

@@ -76,11 +76,14 @@ type Reconciler struct {
 	DrainConcurrency         int
 	NoFitTimeout, RetryDelay time.Duration
 
-	// mu guards lives, gaveUp and the start of a move (see reserve). gaveUp is when a
+	// mu guards what follows and the start of a move (see reserve). gaveUp is when a
 	// Machine of a drained host last found no place, by the assignment's UID. What is
 	// lost with the process is only the pace.
 	mu     sync.Mutex
 	gaveUp map[types.UID]time.Time
+	// brakeSince is since when the brake holds planned moves back, zero if it does not,
+	// and brakeAsked when a move last asked it (see roomless).
+	brakeSince, brakeAsked time.Time
 	// lives is what became of the live attempts of a Machine, by the assignment's UID.
 	// If that is lost, a Machine tries once more to move live before it stops.
 	lives map[types.UID]lives

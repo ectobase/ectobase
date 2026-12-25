@@ -47,6 +47,9 @@ func TestRescheduleOf(t *testing.T) {
 	heldThere := func(i *runtimev1alpha1.MachineInstance) {
 		i.Status.Conditions = cond(runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ReasonHostsLost, metav1.ConditionFalse)
 	}
+	noRoom := func(i *runtimev1alpha1.MachineInstance) {
+		i.Status.Conditions = cond(runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ReasonNoPlaceInCell, metav1.ConditionFalse)
+	}
 	shown := cond(computev1alpha1.ConditionRecovery, computev1alpha1.ReasonHostsLost, metav1.ConditionFalse)
 	for name, tt := range map[string]struct {
 		value, seen string
@@ -65,6 +68,7 @@ func TestRescheduleOf(t *testing.T) {
 		"held back, as the Machine shows":      {value: "a", shows: shown, inst: inst(held), cell: connected, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 3, WhileHeld: true}},
 		"held back by the cell that recovers":  {value: "a", shows: shown, inst: inst(assigned, heldThere), cell: connected, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 7, WhileHeld: true}},
 		"held back, which nobody was told yet": {value: "a", inst: inst(held), cell: connected, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 3}},
+		"on a drained host, without room":      {value: "a", shows: shown, inst: inst(assigned, noRoom), cell: connected, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 7}},
 		"no longer held back":                  {value: "a", shows: shown, inst: inst(), cell: connected, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 3}},
 		"its cell is away":                     {value: "a", shows: shown, inst: inst(held), cell: away, want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 3}},
 		"its cell is gone":                     {value: "a", shows: shown, inst: inst(held), want: &computev1alpha1.MachineReschedule{Value: "a", Epoch: 3}},

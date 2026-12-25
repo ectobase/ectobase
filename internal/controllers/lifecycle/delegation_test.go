@@ -520,16 +520,20 @@ var _ = Describe("a delegated Machine", func() {
 			return m, cc
 		}
 
-		It("moves as planned while its host works", func() {
+		DescribeTable("moves as planned while its host works", func(says ...*metav1ac.ConditionApplyConfiguration) {
 			m, cc := start()
-			onHost(cc, 2, 1, false)
+			onHost(cc, 2, 1, false, says...)
 			reschedule(m, "a")
 			Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
 			expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "")
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1002"), &runtimev1alpha1.MachineInstance{}).Should(Succeed(), "the next place is held first")
 			noFence(Default, "web.e1")
 			Expect(order(Default)).To(BeEmpty())
-		})
+		},
+			Entry("and its cell says nothing"),
+			Entry("and its cell has no room for it, as most of its hosts are lost", metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).
+				WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonNoPlaceInCell).WithMessage("3 of the cell's 4 hosts are lost").
+				WithLastTransitionTime(metav1.Now())))
 
 		It("has the generation of its lost host ended if the cell holds the recovery back, and keeps the delegation", func() {
 			hostwatchHeld.Store(true)

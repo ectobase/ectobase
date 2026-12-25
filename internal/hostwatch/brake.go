@@ -22,7 +22,8 @@ const BrakePoll = 5 * time.Second
 
 // Brake says why no recovery from a lost host starts in the cell now, "" if nothing
 // holds it back. It is the one rule for the Machines that central recovers
-// (requestRecovery) and for those that the cell recovers itself (celllifecycle).
+// (requestRecovery) and for those that the cell recovers itself (celllifecycle). A
+// Machine whose recovery it holds also says when that ends (celllifecycle.BrakeEnds).
 //
 // A cell in which most hosts vanish at once has more likely lost its own network, and
 // what still runs there would be cut off for nothing. So nothing starts while more than
@@ -59,8 +60,7 @@ func (r *Reconciler) Brake(ctx context.Context) (string, error) {
 	if !massLoss(lost, len(hosts.Items)) {
 		return "", nil
 	}
-	return fmt.Sprintf("%d of the cell's %d hosts are lost or do not renew their Leases: no recovery starts until at least half of the hosts work. "+
-		"If hosts do not come back, a cell admin can delete their Host objects", lost, len(hosts.Items)), nil
+	return fmt.Sprintf("%d of the cell's %d hosts are lost or do not renew their Leases", lost, len(hosts.Items)), nil
 }
 
 // massLoss: more than one host is lost, and more than half of all.

@@ -397,3 +397,67 @@ func TestAfterNoPlaceTheOthersTryFirst(t *testing.T) {
 		t.Errorf("central is asked although the cell has a place: %+v", a.Status.Conditions)
 	}
 }
+
+// While most hosts of the cell are lost, it has no room to give. A Machine that is to
+// leave a drained host says so after a while and asks central for a place elsewhere. It
+// runs on meanwhile, and once the hosts are back it goes on by itself.
+func TestWithMostHostsLostTheCellHasNoRoom(t *testing.T) {
+	held := "3 of the cell's 4 hosts are lost"
+	r := reconciler(assignment(6), base(), readyGrant(6), host(false), hostNamed("g", false), drained())
+	r.Brake = func(context.Context) (string, error) { return held, nil }
+	look := func() (says, asks *metav1.Condition, target bool) {
+		t.Helper()
+		var a *runtimev1alpha1.MachineInstance
+		var res ctrl.Result
+		for range 2 {
+			a, res = pass(t, r)
+		}
+		if held != "" && (res.RequeueAfter <= 0 || res.RequeueAfter > drainPoll) {
+			t.Errorf("again in %v, want about %v", res.RequeueAfter, drainPoll)
+		}
+		x := &runtimev1alpha1.MachineInstance{}
+		if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e6"}, x); err != nil || x.Spec.Power == runtimev1alpha1.PowerOff {
+			t.Errorf("the VM: %v, power %q", err, x.Spec.Power)
+		}
+		err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, &runtimev1alpha1.MachineInstance{})
+		if client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		}
+		return meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery),
+			meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested), err == nil
+	}
+	// longer: the brake has held for d by now, and was asked at last ago.
+	longer := func(d, ago time.Duration) {
+		r.brakeSince, r.brakeAsked = time.Now().Add(-d), time.Now().Add(-ago)
+	}
+	quiet := func(when string) {
+		t.Helper()
+		if says, asks, target := look(); says != nil || asks != nil || target {
+			t.Errorf("%s: says %+v, asks central %+v, holds a place: %v; want nothing yet", when, says, asks, target)
+		}
+	}
+
+	quiet("the brake has just begun to hold")
+	longer(20*time.Second, drainPoll)
+	quiet("for 20s")
+	longer(time.Hour, time.Minute)
+	quiet("nobody asked for a minute")
+
+	longer(31*time.Second, drainPoll)
+	says, asks, target := look()
+	if says == nil || says.Status != metav1.ConditionFalse || says.Reason != runtimev1alpha1.ReasonNoPlaceInCell ||
+		!strings.Contains(says.Message, "host h, which is drained: 3 of the cell's 4 hosts are lost, so the cell has no room") {
+		t.Errorf("says %+v", says)
+	}
+	if asks == nil || asks.Status != metav1.ConditionTrue || asks.Reason != runtimev1alpha1.ReasonNoPlaceInCell || target {
+		t.Errorf("asks central %+v, holds a place: %v", asks, target)
+	}
+
+	held = ""
+	if says, _, target := look(); !target || says == nil || says.Reason != runtimev1alpha1.ReasonNoPlaceInCell {
+		t.Errorf("the hosts are back: holds a place: %v, says %+v, want the word to stay until it has a host", target, says)
+	}
+	if !r.brakeSince.IsZero() {
+		t.Error("the time goes on although the brake let go")
+	}
+}

@@ -199,6 +199,9 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 	return h, nil
 }
 
+// BrakeEnds is when the brake on mass loss (Brake) lets a recovery go on.
+const BrakeEnds = "no recovery starts until at least half of the hosts work. If hosts do not come back, a cell admin can delete their Host objects"
+
 // lose takes the epoch of the lost host to its freeze. First the brake: the class
 // leaves it to an operator, or too many hosts are lost (Brake). That one protects what
 // still runs on this host: nothing any more once its generation is over, by the order
@@ -222,8 +225,8 @@ func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.H
 			return waits, nil, err
 		}
 		if held != "" {
-			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s. Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off",
-				s.record().Epoch, host.Name, held, computev1alpha1.AnnotationReschedule), nil
+			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s: %s. Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off",
+				s.record().Epoch, host.Name, held, BrakeEnds, computev1alpha1.AnnotationReschedule), nil
 		}
 	}
 	if hosteligibility.Ended(s.asg, *host) {

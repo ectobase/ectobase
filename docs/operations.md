@@ -639,6 +639,9 @@ that stay away are recovered, and the VMs on the others never stopped. After a c
 of the broker's leader it can also hold for a few seconds, until the new leader has
 seen the hosts renew.
 
+A drained host in such a cell still works, and its VMs run on. After 30 s, a Machine that
+the cell runs says `NoPlaceInCell` and asks central for a place in another cell.
+
 If the hosts do not come back, choose one:
 
 - **They are gone for good:** delete their Hosts in the cell. Their Machines are
