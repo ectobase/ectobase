@@ -156,6 +156,8 @@ A scenario that loses no host and no cell also fails if there was a Fence or a b
 
 What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdings`. If yours takes the place of one, answer the same for it in `Fixture.Holdings`; without that, the result says "not checked".
 
+`hosts-lost` and `hosts-lost-order` need four hosts in a cell, and are SKIPPED with fewer: `ectobase-sim run --cells 1 --hosts 4 hosts-lost hosts-lost-order`.
+
 The scenarios need the fast timings, except `silent-connection`, which needs `--timings default` and is SKIPPED without; name it alone then: `ectobase-sim run --timings default silent-connection` takes about three minutes. All of them need an environment without other Machines: they fill hosts, stop central and lose cells.
 
 ## What a green run proves

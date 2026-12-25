@@ -22,12 +22,13 @@ import (
 )
 
 // TestRun runs every scenario in one environment. Each has to run, except those that need
-// other timings, or a third cell (TestRunWithThreeCells).
+// other timings, a third cell (TestRunWithThreeCells) or four hosts in a cell
+// (TestRunWithFourHosts).
 func TestRun(t *testing.T) {
 	env := simtest.Start(t, sim.Options{Binary: build(t)})
 	t.Run("fixtures", func(t *testing.T) { fixtures(t, env) })
 	simtest.Run(t, env, scenarios.Options{Mandatory: named(func(needs []scenarios.Need) bool {
-		return !slices.Contains(needs, scenarios.DefaultTimings) && !slices.Contains(needs, scenarios.ThreeCells)
+		return !slices.Contains(needs, scenarios.DefaultTimings) && !slices.Contains(needs, scenarios.ThreeCells) && !slices.Contains(needs, scenarios.FourHosts)
 	})})
 }
 
@@ -39,6 +40,16 @@ func TestRunWithThreeCells(t *testing.T) {
 		t.Fatal("no scenario needs a third cell: this test would run all of them")
 	}
 	simtest.Run(t, env, scenarios.Options{Scenarios: three, Mandatory: three})
+}
+
+// TestRunWithFourHosts runs the scenarios that need four hosts in a cell.
+func TestRunWithFourHosts(t *testing.T) {
+	env := simtest.Start(t, sim.Options{Cells: 1, HostsPerCell: 4, Binary: build(t)})
+	four := named(func(needs []scenarios.Need) bool { return slices.Contains(needs, scenarios.FourHosts) })
+	if len(four) == 0 {
+		t.Fatal("no scenario needs four hosts: this test would run all of them")
+	}
+	simtest.Run(t, env, scenarios.Options{Scenarios: four, Mandatory: four})
 }
 
 // named are the names of the scenarios whose needs are as wanted.

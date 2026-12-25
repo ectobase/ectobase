@@ -1,0 +1,288 @@
+//go:build unix
+
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package scenarios
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/sim"
+)
+
+var hostsLost = withLoss("hosts-lost",
+	"More than half of the hosts of a cell are cut off, some seconds apart. Nobody is recovered or cut off, not even on the first of them, whoever recovers it: central or the cell. Each Machine says why. Once half of the hosts work again, it goes on by itself: what is on the hosts that stay away is recovered, and the VMs of the others never stopped.",
+	func(ctx context.Context, w *world) error {
+		l, err := w.manyLost(ctx)
+		if err != nil {
+			return err
+		}
+		for _, h := range l.cut {
+			if err := w.waiting(ctx, l, h); err != nil {
+				return err
+			}
+		}
+		back, away := l.cut[len(l.cut)-1], l.cut[:len(l.cut)-1]
+		if err := back.Resume(ctx); err != nil {
+			return err
+		}
+		for _, h := range away {
+			if err := w.elsewhere(ctx, l.cell, h, l.on[h.Name()]...); err != nil {
+				return fmt.Errorf("the host %s is back, and half of the hosts work:\n%w", back.Name(), err)
+			}
+		}
+		if err := w.inService(ctx, l.cell, back); err != nil {
+			return err
+		}
+		for _, h := range l.cell.Hosts() {
+			if !slices.Contains(away, h) {
+				if err := w.untouched(ctx, l.cell, h, l.on[h.Name()]...); err != nil {
+					return fmt.Errorf("the Machines of %s were recovered:\n%w", hostNames(away), err)
+				}
+			}
+		}
+		return nil
+	}, FourHosts)
+
+var hostsLostOrder = withLoss("hosts-lost-order",
+	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator has one Machine recovered: the others of its host follow, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
+	func(ctx context.Context, w *world) error {
+		l, err := w.manyLost(ctx)
+		if err != nil {
+			return err
+		}
+		c := l.cell
+		first, rest := l.cut[0], l.cut[1:]
+		order := l.on[first.Name()][0]
+		if err := w.waiting(ctx, l, first); err != nil {
+			return err
+		}
+		if err := w.annotate(ctx, w.central, order, computev1alpha1.AnnotationRecover, strconv.FormatInt(order.Status.Epoch, 10)); err != nil {
+			return err
+		}
+		if err := w.elsewhere(ctx, c, first, l.on[first.Name()]...); err != nil {
+			return fmt.Errorf("an operator had the Machine %s recovered:\n%w", order.Name, err)
+		}
+		for _, h := range rest {
+			if err := w.waiting(ctx, l, h); err != nil {
+				return fmt.Errorf("an operator had the Machine %s of another host recovered:\n%w", order.Name, err)
+			}
+		}
+
+		// All but the last one do not come back.
+		last := len(l.cut) - 1
+		for _, h := range l.cut[:last] {
+			if err := c.api.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.Name()}}); err != nil {
+				return err
+			}
+		}
+		for _, h := range rest {
+			if err := w.elsewhere(ctx, c, h, l.on[h.Name()]...); err != nil {
+				return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(l.cut[:last]), l.cut[last].Name(), err)
+			}
+		}
+		return nil
+	}, FourHosts)
+
+// lostHosts is a cell of which more than half of the hosts are lost.
+type lostHosts struct {
+	cell *cell
+	// cut are the hosts that are lost, the first one first.
+	cut []*sim.Host
+	// on are the Machines of each host, one that central recovers and one that its cell
+	// recovers.
+	on map[string][]*computev1alpha1.Machine
+}
+
+// manyLost puts two Machines on each host of a cell, and cuts off more than half of the
+// hosts, some seconds apart, until the cell declared each of them lost.
+func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
+	c := w.cells[0]
+	hosts := c.Hosts()
+	l := &lostHosts{cell: c, cut: hosts[:len(hosts)/2+1], on: map[string][]*computev1alpha1.Machine{}}
+	// Time enough for a recovery between the first host that is declared Lost and the
+	// last one.
+	const apart = 3 * time.Second
+	if err := errors.Join(w.offlineOnly(ctx), w.gracePeriod(ctx, c, time.Duration(len(hosts))*apart)); err != nil {
+		return nil, err
+	}
+	size := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("512Mi")}
+	central, err := w.class(ctx, "central", size, computev1alpha1.RecoveryPolicyFenceAndRecover)
+	if err != nil {
+		return nil, err
+	}
+	itself, err := w.delegated(ctx, "itself", size)
+	if err != nil {
+		return nil, err
+	}
+	most, err := w.more(ctx, c, false)
+	if err != nil {
+		return nil, err
+	}
+	filler, err := w.class(ctx, "filler", most, computev1alpha1.RecoveryPolicyFenceAndRecover)
+	if err != nil {
+		return nil, err
+	}
+	// A third Machine beside two leaves no room for the next ones, until all are placed.
+	var fillers []*computev1alpha1.Machine
+	for i := range hosts {
+		for _, class := range []string{central, itself} {
+			name := fmt.Sprintf("%s-%d", strings.TrimPrefix(class, w.ns+"-"), i)
+			if err := w.volume(ctx, name); err != nil {
+				return nil, err
+			}
+			m := w.machine(name, w.cells[:1], withVolume(name), ofClass(class))
+			if err := w.create(ctx, m); err != nil {
+				return nil, err
+			}
+			l.on[m.Status.Host] = append(l.on[m.Status.Host], m)
+		}
+		m := w.machine(fmt.Sprintf("filler-%d", i), w.cells[:1], ofClass(filler))
+		if err := w.create(ctx, m); err != nil {
+			return nil, err
+		}
+		fillers = append(fillers, m)
+	}
+	if err := w.remove(ctx, fillers...); err != nil {
+		return nil, err
+	}
+	for _, h := range hosts {
+		if on := l.on[h.Name()]; len(on) != 2 || on[0].Spec.MachineClassRef.Name != central || on[1].Spec.MachineClassRef.Name != itself {
+			return nil, w.unexpected("one Machine of each class on "+h.Name(), fmt.Errorf("there are %d Machines", len(on)), 0, w.in(c, "get machineinstances -o wide"))
+		}
+	}
+
+	for i, h := range l.cut {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			case <-time.After(apart):
+			}
+		}
+		w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, h) })
+		if err := h.Pause(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for _, h := range l.cut {
+		if err := w.await(ctx, "the cell declares the host "+h.Name()+" lost", func() error { return w.lost(ctx, c, h) }, w.in(c, "get host "+h.Name()+" -o yaml")); err != nil {
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+func hostNames(hosts []*sim.Host) string {
+	var out []string
+	for _, h := range hosts {
+		out = append(out, h.Name())
+	}
+	return strings.Join(out, ", ")
+}
+
+// gracePeriod sets the host grace period of c for the scenario.
+func (w *world) gracePeriod(ctx context.Context, c *cell, d time.Duration) error {
+	cfg := &runtimev1alpha1.CellConfiguration{}
+	if err := c.api.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg); err != nil {
+		return err
+	}
+	set := func(ctx context.Context, d time.Duration) error {
+		return c.api.Patch(ctx, cfg, client.RawPatch(mergePatch, fmt.Appendf(nil, `{"spec":{"hostGracePeriod":%q}}`, d)))
+	}
+	was := cfg.Spec.HostGracePeriod.Duration
+	w.atTheEnd(func(ctx context.Context) error { return set(ctx, was) })
+	return set(ctx, d)
+}
+
+// waiting checks that the Machines of the lost host h run on there and are not cut off,
+// and waits until each says that its cell recovers nobody, for the loss of how many
+// hosts, and what an operator can do.
+func (w *world) waiting(ctx context.Context, l *lostHosts, h *sim.Host) error {
+	if err := w.untouched(ctx, l.cell, h, l.on[h.Name()]...); err != nil {
+		return err
+	}
+	for _, m := range l.on[h.Name()] {
+		if err := w.await(ctx, "the Machine "+m.Name+" says that its recovery waits, as so many hosts are lost, and the ways out", func() error {
+			if err := w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+				return err
+			}
+			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
+			if m.Status.Epoch != 1 || c == nil || c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonHostsLost ||
+				!strings.Contains(c.Message, fmt.Sprintf("%d of the cell's %d hosts", len(l.cut), len(l.cell.Hosts()))) ||
+				!strings.Contains(c.Message, "delete their Host objects") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
+				return fmt.Errorf("%s; %s", machineLine(m), condition(m.Status.Conditions, computev1alpha1.ConditionRecovery))
+			}
+			return nil
+		}, w.inCentral("get machine "+m.Name+" -o yaml")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// untouched checks that nobody cut off machines or their host h of c, and that their VMs
+// never left it.
+func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
+	for _, api := range []client.Client{w.central, c.api} {
+		fences := &runtimev1alpha1.FenceList{}
+		if err := api.List(ctx, fences, client.InNamespace(w.ns)); err != nil {
+			return err
+		}
+		for i := range fences.Items {
+			if f := &fences.Items[i]; slices.ContainsFunc(machines, func(m *computev1alpha1.Machine) bool { return f.Spec.MachineRef.UID == m.UID }) {
+				return w.unexpected("nobody cuts off a Machine of the host "+h.Name(), errors.New(line(f)), 0, w.inCentral("get fences -o yaml"), w.in(c, "get fences -o yaml"))
+			}
+		}
+	}
+	host := &runtimev1alpha1.Host{}
+	if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
+		return err
+	}
+	if g := host.Status.HostGeneration; g == nil || host.Status.EndedHostGeneration == g.Name {
+		return w.unexpected("nobody ends the generation of the host "+h.Name(), fmt.Errorf("%s was ended", host.Status.EndedHostGeneration), 0, w.in(c, "get host "+h.Name()+" -o yaml"))
+	}
+	for _, m := range machines {
+		executions := m.Status.ExecutionEpoch
+		if err := w.runs(ctx, m, 1); err != nil {
+			return err
+		}
+		if m.Status.Host != h.Name() || m.Status.ExecutionEpoch != executions {
+			return w.unexpected("the Machine "+m.Name+" runs on "+h.Name()+" at its first execution", fmt.Errorf("%s, execution epoch %d instead of %d", machineLine(m), m.Status.ExecutionEpoch, executions), 0, w.inCentral("get machine "+m.Name+" -o yaml"))
+		}
+	}
+	return nil
+}
+
+// elsewhere waits until machines run on another host than from.
+func (w *world) elsewhere(ctx context.Context, c *cell, from *sim.Host, machines ...*computev1alpha1.Machine) error {
+	for _, m := range machines {
+		if err := w.await(ctx, "the Machine "+m.Name+" runs on another host than "+from.Name(), func() error {
+			if err := w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+				return err
+			}
+			if m.Status.State != computev1alpha1.MachineStateRunning || m.Status.Host == "" || m.Status.Host == from.Name() {
+				return fmt.Errorf("%s; %s", machineLine(m), condition(m.Status.Conditions, computev1alpha1.ConditionRecovery))
+			}
+			return nil
+		}, w.inCentral("get machine "+m.Name+" -o yaml"), w.in(c, "get machineinstances,fences,hosts -o yaml")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
