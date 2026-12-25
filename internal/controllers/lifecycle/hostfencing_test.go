@@ -7,6 +7,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -66,7 +67,10 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 
 		By("confirming that the host is off")
 		confirmOff("web.e1")
-		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+		}).Should(Succeed())
 		runs("web.e2")
 		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
 	},
@@ -78,6 +82,12 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 		m := newMachine("small")
 		networkCutsOffNoHost()
 		running()
+		// The Machine's status stands still from the Fence on.
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Host).To(Equal(host(1)))
+		}).Should(Succeed())
 		annotate(m, "1")
 		waits := func(g Gomega) {
 			f := fenceOf(g, "web.e1")
@@ -128,6 +138,7 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 		requestRecovery("web.e1")
 		Eventually(waitsFor(m)).Should(Succeed())
 		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonTerminated, hostAddress)
+		letGrantGo("web.e1.eth0")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		noFence(Default, "web.e1")
 	})

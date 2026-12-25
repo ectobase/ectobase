@@ -111,6 +111,7 @@ var _ = Describe("the epoch of a lost host", func() {
 	DescribeTable("is ended by the operator's order without a word of the cell", func(status func() *runtimeac.MachineInstanceStatusApplyConfiguration) {
 		m := newMachine("small")
 		silentCell()
+		keepsGrants("web.e1")
 		asBroker("web.e1", status().WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
 			WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("the host is lost").WithLastTransitionTime(metav1.Now())))

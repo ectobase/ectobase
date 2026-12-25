@@ -27,6 +27,7 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -63,10 +64,15 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership)).To(Succeed())
 	}
 
-	// newInstance creates web's instance web.e1, changed by mutate when it is
-	// not nil, asking for recovery from a lost host, as the instance
-	// controller and the broker would have left it.
-	newInstance := func(mutate func(*runtimev1alpha1.MachineInstance)) {
+	// placeInstance creates web's instance web.e1, changed by mutate when it is not
+	// nil, in a cell that is Connected, as the instance controller and the scheduler
+	// would have left it.
+	placeInstance := func(mutate func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
+		cell := testenv.CreateCell(ctx, k8sClient, ns.Name, nil)
+		DeferCleanup(k8sClient.Delete, ctx, cell)
+		cell.Status.Conditions = append(cell.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue,
+			Reason: "Test", LastTransitionTime: metav1.Now()})
+		Expect(k8sClient.Status().Update(ctx, cell)).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
 				runtimev1alpha1.LabelMachineUID: string(m.UID),
@@ -78,12 +84,18 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+				CellRef:    &runtimev1alpha1.CellObjectReference{Name: cell.Name, UID: cell.UID},
 			},
 		}
 		if mutate != nil {
 			mutate(inst)
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		return inst
+	}
+	// newInstance is placeInstance, and the cell asks for the recovery from a lost host.
+	newInstance := func(mutate func(*runtimev1alpha1.MachineInstance)) {
+		inst := placeInstance(mutate)
 		requested := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
 			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
 				WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host host-1 is lost").
@@ -107,30 +119,6 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 
 		reader = newStaleClient(k8sClient)
 		r = &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
-	})
-
-	It("advances only from the Machine it read", func() {
-		newInstance(nil)
-		By("fencing epoch 1: without grants, the Fence has no enforcer to wait for")
-		reconcile() // creates the Fence and, with nothing to wait for, marks it Complete
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the pass that completes the Fence does not advance")
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(lifecycle.Complete(f)).To(BeTrue())
-
-		By("freezing the Machine, then changing it on the server")
-		reader.Freeze(live())
-		changed := live()
-		changed.Labels = map[string]string{"touched": "yes"}
-		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
-
-		res := reconcile()
-		Expect(res.RequeueAfter).To(Equal(time.Second), "a refused advance is looked at again shortly")
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "an advance computed from a stale read never lands")
-
-		reader.Thaw()
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
 	})
 
 	It("never fences an epoch below the Machine's current one", func() {
@@ -192,11 +180,11 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	It("sees a lost host that only an instance past the cache reports, and recovers an epoch whose instance is gone like any other", func() {
 		newInstance(nil)
 		reader.HideInstances()
-		reconcile() // creates the Fence and, with nothing to wait for, marks it Complete
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(lifecycle.Complete(f)).To(BeTrue())
-		Expect(live().Status.Epoch).To(Equal(int64(1)))
+		reconcile() // closes the epoch
+		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "its instance is still there")
+		noFence() // it had no grant, so there is nothing to cut off
 
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		reconcile()
@@ -245,6 +233,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			f.Spec.Enforcers = []string{"evpn"}
 		})
 
+		reconcile() // closes the epoch
 		reconcile()
 		Expect(live().Status.Epoch).To(Equal(int64(1)), "the Fence the cache shows Complete is not the one on the server")
 		Expect(recovery()).NotTo(BeNil())
@@ -305,8 +294,40 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
 	}
 
-	It("derives the Fence from the grants the apiserver shows, not the cache's", func() {
+	It("advances only from the Machine it read", func() {
 		newInstance(nil)
+		newGrant()
+		By("fencing epoch 1")
+		reconcile() // closes the epoch
+		reconcile() // creates the Fence, which waits for evpn
+		enforce("evpn")
+		reconcile() // completes it
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "the pass that completes the Fence does not advance")
+		f := &runtimev1alpha1.Fence{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		Expect(lifecycle.Complete(f)).To(BeTrue())
+
+		By("freezing the Machine, then changing it on the server")
+		reader.Freeze(live())
+		changed := live()
+		changed.Labels = map[string]string{"touched": "yes"}
+		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
+
+		res := reconcile()
+		Expect(res.RequeueAfter).To(Equal(time.Second), "a refused advance is looked at again shortly")
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "an advance computed from a stale read never lands")
+
+		reader.Thaw()
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(2)))
+	})
+
+	It("derives the Fence from the grants the apiserver shows, not the cache's", func() {
+		placeInstance(nil)
+		By("the operator ordering the recovery, though the host is not lost")
+		asked := live()
+		metav1.SetMetaDataAnnotation(&asked.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
+		Expect(k8sClient.Update(ctx, asked)).To(Succeed())
 		newGrant()
 		Expect(k8sClient.Create(ctx, &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.data", Labels: map[string]string{
@@ -333,6 +354,29 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(lifecycle.Complete(f)).To(BeFalse())
 	})
 
+	It("takes an epoch for over without a Fence only once the apiserver shows no grant of it", func() {
+		newInstance(nil)
+		na := newGrant()
+		reconcile() // closes the epoch
+		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
+
+		By("a cache that has not seen the grant, and an instance that is gone")
+		reader.HideGrants()
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		reconcile()
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "the epoch after it started while the apiserver still has a grant")
+		noFence()
+
+		By("the grant going")
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+		release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
+		Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(na), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(2)))
+	})
+
 	It("completes only the Fence it evaluated", func() {
 		newInstance(nil)
 		By("a Fence without enforcers, not Complete yet, which the cache keeps showing")
@@ -352,6 +396,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		newInstance(nil)
 		advancesLater()
 		na := newGrant()
+		reconcile() // closes the epoch
 		reconcile() // creates the Fence, which waits for evpn
 		enforce("evpn")
 		reconcile() // completes it
@@ -378,8 +423,10 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		newInstance(nil)
 		newGrant()
 		Expect(live().Finalizers).To(BeEmpty(), "a Machine without a Fence needs no release")
-		reconcile() // creates the Fence, which waits for evpn
+		reconcile() // closes the epoch
+		noFence()
 		Expect(live().Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "held from before the Fence exists")
+		reconcile() // creates the Fence, which waits for evpn
 		enforce("evpn")
 		reconcile() // completes it
 		reconcile() // advances
@@ -405,6 +452,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		newInstance(nil)
 		advancesLater()
 		na := newGrant()
+		reconcile() // closes the epoch
 		reconcile() // creates the Fence, which waits for evpn
 		enforce("evpn")
 		reconcile() // completes it

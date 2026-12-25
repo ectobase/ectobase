@@ -145,6 +145,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
 
 		stops("web.e1")
+		letGrantGo("web.e1.eth0")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		noFence(Default, "web.e1")
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})

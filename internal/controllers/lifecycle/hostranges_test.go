@@ -23,13 +23,16 @@ import (
 // contracts, 12.1 to 12.3). Class evpn requires that a lost host is cut off.
 var _ = Describe("what a cell states of its hosts' addresses", func() {
 	var a, b *computev1alpha1.ComputeCell
+	var awayA func()
 
 	BeforeEach(func() {
-		a = testenv.CreateCell(ctx, k8sClient, "a-"+ns.Name, nil, hostRange())
-		b = testenv.CreateCell(ctx, k8sClient, "b-"+ns.Name, nil, otherRange())
+		a, awayA = connectedCell("a-"+ns.Name, hostRange())
+		b, _ = connectedCell("b-"+ns.Name, otherRange())
 	})
 
-	lose := func(cc *computev1alpha1.ComputeCell) {
+	loseA := func() {
+		cc := a
+		awayA()
 		loss := "loss-" + cc.Name
 		testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
@@ -45,7 +48,7 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 			on("victim", "small", a)
 			asBroker("victim.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)))
 			if lost {
-				lose(a)
+				loseA()
 				Eventually(func(g Gomega) { fenceOf(g, "victim.e1") }).Should(Succeed())
 			}
 			m := on("web", "small", b)
@@ -74,7 +77,7 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 				requestRecoveryOn("web.e1", host(1), address(1))
 			} else {
 				asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)))
-				lose(a)
+				loseA()
 			}
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
@@ -109,8 +112,8 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 	})
 
 	It("requires the exclusion of a lost host the operator recovers by hand, also with none of its addresses left", func() {
-		m := on("web", "small", a)
-		annotate(m, "7") // of no epoch yet
+		// A cell that never connected: central does not end the epoch by itself.
+		m := on("web", "small", testenv.CreateCell(ctx, k8sClient, "silent-"+ns.Name, nil, "192.0.2.0/24"))
 		requestRecoveryOn("web.e1", host(1), otherAddress(1))
 		annotate(m, "1")
 		Eventually(func(g Gomega) {

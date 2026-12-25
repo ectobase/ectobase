@@ -216,7 +216,7 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 
 		By("losing epoch 2 at once: the advance waits for the backoff")
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed()) // comes after its instance
 		requestRecovery("web.e2")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e2"))).To(BeTrue())
@@ -231,7 +231,7 @@ var _ = Describe("lifecycle controller", func() {
 		// measured from them: each wait is checked short of its length by
 		// what that, and the Fence's enforcement, can take off it.
 		By("losing epoch 3 at once too: the backoff doubles")
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 		requestRecovery("web.e3")
 		Eventually(func(g Gomega) { g.Expect(lifecycle.Complete(fenceOf(g, "web.e3"))).To(BeTrue()) }).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).
@@ -242,7 +242,7 @@ var _ = Describe("lifecycle controller", func() {
 	It("completes the Fence of an epoch whose instance is gone, then advances like any other", func() {
 		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
-		requestRecovery("web.e1")
+		loseCellOf("web.e1") // a closed epoch's instance stays until the next one is there
 		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFencing)) }).Should(Succeed())
 		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed(), "Fencing is also shown before it")
 
@@ -289,7 +289,7 @@ var _ = Describe("lifecycle controller", func() {
 		listed := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), listed)).To(Succeed())
 		holdAsBroker(listed)
-		requestRecovery("web.e1")
+		loseCellOf("web.e1") // which leaves the instance: a closed epoch gets no grant at all
 		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
 
 		By("a grant of epoch 1 appearing after the Fence was derived")
@@ -351,7 +351,7 @@ var _ = Describe("lifecycle controller", func() {
 		grant := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
 		holdAsBroker(grant)
-		requestRecovery("web.e1")
+		loseCellOf("web.e1")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))
@@ -365,8 +365,9 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	// fencedAndWaiting makes the Machine web, has the broker hold its grant
-	// web.e1.eth0 when held, and waits until epoch 1 is fenced. The Machine stays at it
-	// until annotate(m, "1").
+	// web.e1.eth0 when held, and waits until epoch 1 is fenced, as its cell is lost: that
+	// leaves the grants until the Machine moves on, while a lost host's epoch is closed first.
+	// The Machine stays at it until annotate(m, "1").
 	fencedAndWaiting := func(held bool) (*computev1alpha1.Machine, *runtimev1alpha1.NetworkAttachment) {
 		m := newMachine("small")
 		advancesLater(m)
@@ -375,7 +376,7 @@ var _ = Describe("lifecycle controller", func() {
 		if held {
 			holdAsBroker(grant)
 		}
-		requestRecovery("web.e1")
+		loseCellOf("web.e1")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))

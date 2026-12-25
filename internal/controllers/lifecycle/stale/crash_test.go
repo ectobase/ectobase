@@ -284,7 +284,7 @@ func (w *world) check(ctx context.Context) {
 	m := w.machine(ctx)
 	f := w.fence(ctx)
 	left := w.grants(ctx, "1")
-	if inst := w.instances(ctx)[1]; m != nil && inst != nil && lifecycle.RecoveryHeld(inst) != nil && (f != nil || m.Status.Release != nil) {
+	if inst := w.instances(ctx)[1]; m != nil && m.Status.Epoch == 1 && inst != nil && lifecycle.RecoveryHeld(inst) != nil && (f != nil || m.Status.Release != nil) {
 		Expect(m.Status.Reschedule).To(HaveValue(HaveField("WhileHeld", BeTrue())), "the go-ahead is recorded before it is acted on")
 	}
 	if f != nil {
@@ -533,8 +533,9 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 	)
 })
 
-// A pass that read no Fence just before there was one makes a grant that the Fence
-// does not cover. A Machine deleted then goes only once that grant is released.
+// A pass that read no Fence, and that the epoch goes on, just before both changed makes a
+// grant that the Fence does not cover. A Machine deleted then goes only once that grant is
+// released.
 var _ = Describe("a deleted Machine whose fenced epoch has a grant that its Fence missed", func() {
 	ctx := context.Background()
 
@@ -579,15 +580,18 @@ var _ = Describe("a deleted Machine whose fenced epoch has a grant that its Fenc
 			}
 			cell := testenv.CreateCell(ctx, unlimited, w.ns, nil)
 			DeferCleanup(unlimited.Delete, ctx, cell)
+			cell.Status.Conditions = append(cell.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue,
+				Reason: "Test", LastTransitionTime: metav1.Now()})
+			Expect(unlimited.Status().Update(ctx, cell)).To(Succeed())
 			Expect(unlimited.Apply(ctx, runtimeac.MachineInstance("web.e1", w.ns).WithUID(w.instances(ctx)[1].UID).WithSpec(runtimeac.MachineInstanceSpec().
 				WithCellRef(runtimeac.CellObjectReference().WithName(cell.Name).WithUID(cell.UID))), client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 			w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, "")
 
-			By("a pass that is to grant eth1 read no Fence, and is held while there comes one")
+			By("a pass that is to grant eth1 read no Fence, and is held after its last look at the Machine while there comes one")
 			m := w.machine(ctx)
 			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: evpn})
 			Expect(unlimited.Update(ctx, m)).To(Succeed())
-			held := &fenceHeld{Reader: unlimited, during: func() {
+			held := &lastLookHeld{Reader: unlimited, during: func() {
 				end(w)
 				for range 5 {
 					if w.fence(ctx) != nil {
@@ -658,16 +662,16 @@ var _ = Describe("a deleted Machine whose fenced epoch has a grant that its Fenc
 	)
 })
 
-// fenceHeld is a reader whose first read of a Fence is held, answered as it was
-// before, while during goes on.
-type fenceHeld struct {
+// lastLookHeld is a reader whose first read of a Machine is held, answered as it was
+// before, while during goes on: the instance controller's last look before it grants.
+type lastLookHeld struct {
 	client.Reader
 	during func()
 }
 
-func (r *fenceHeld) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (r *lastLookHeld) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := r.Reader.Get(ctx, key, obj, opts...)
-	if _, ok := obj.(*runtimev1alpha1.Fence); ok && r.during != nil {
+	if _, ok := obj.(*computev1alpha1.Machine); ok && r.during != nil {
 		during := r.during
 		r.during = nil
 		during()
