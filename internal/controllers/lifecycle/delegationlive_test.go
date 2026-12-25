@@ -807,6 +807,19 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			startsAnew(anew)
 		})
 
+		It("does so without the word of the other cell if the operator asks once more", func() {
+			delivered()
+			annotate(m, "1")
+			anew := recovered()
+			waits(anew)
+			annotate(m, fmt.Sprint(anew))
+			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(BeNumerically(">", anew), above(m, fmt.Sprintf("web.e%d", anew))) }).Should(Succeed())
+			again := epochOf(Default, m)
+			active(again)
+			onRecord(again, true)(Default)
+			nothingOf(next)
+		})
+
 		It("does so without the other cell's word if that is lost, too, and the backends release in time", func() {
 			delivered()
 			lose(to, away)
