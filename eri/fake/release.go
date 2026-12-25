@@ -107,7 +107,7 @@ func (f *VolumeRuntime) serves(c *client) bool {
 	st := f.records.state(c.volume)
 	h, held := st.Holders[c.attachment]
 	auth := f.authorizations[c.attachment]
-	return held && h.Epoch > st.FencedUpTo && auth != nil && c.credential == string(auth.credential)
+	return held && h.Epoch > st.FencedUpTo && !f.excluded[c.attachment] && auth != nil && c.credential == string(auth.credential)
 }
 
 // FencedUpTo returns the epoch up to which volume id was ever fenced, 0 if no

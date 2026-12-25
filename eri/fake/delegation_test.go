@@ -183,6 +183,40 @@ func TestDelegatedAddressFences(t *testing.T) {
 	expect("after central's Unfence")
 }
 
+// TestAHalfPromotedTargetIsCutOff: central's Fence at the base epoch of a prepared
+// delegation cuts off a target whose Promote began, also for a backend that needs no
+// statements. Its epoch lies above the watermark.
+func TestAHalfPromotedTargetIsCutOff(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := newVolume(t, f)
+	ok := func(_ any, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(c.Delegate(t.Context(), delegateVol))
+	ok(c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "g.11", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef}))
+	ok(c.Delegate(t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: "vol", Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: "a2", CellUid: "c2", BaseEpoch: 21, UpToEpoch: 30, BaseAttachmentId: "h", HandoverFromAssignmentUid: "a1"}}))
+	ref := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
+	ok(c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, Delegation: ref}))
+	host := &corev1alpha1.HostIncarnation{Name: "host", Uid: "uid", Generation: subject.NewGeneration("boot")}
+	auth, err := c.AuthorizeHost(t.Context(), &volumeruntimev1alpha1.AuthorizeHostRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, BindingRevision: 1, CellUid: "c2",
+		Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, InstanceUid: "i", MachineEpoch: 11, Host: host, Delegation: ref})
+	ok(auth, err)
+	ok(nil, f.Connect("h.22", "client", auth.GetCredential()))
+	ok(c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "g.11", Epoch: 11, Delegation: cellRef}))
+	f.HoldPromotion("h.22", true)
+	if _, err := c.Promote(t.Context(), &volumeruntimev1alpha1.PromoteRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Host: host, BindingRevision: 1, Delegation: ref}); err == nil || !f.CanWrite("client") {
+		t.Fatalf("a held Promote: %v, the target may write: %v", err, f.CanWrite("client"))
+	}
+	ok(c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21}))
+	if f.CanWrite("client") {
+		t.Error("the target may write after central's Fence")
+	}
+}
+
 // TestAssessedHostsPerCell: hosts are kept per cell, a cell's call names no
 // earlier incarnation of its own, and a restarted process has them no more.
 func TestAssessedHostsPerCell(t *testing.T) {
