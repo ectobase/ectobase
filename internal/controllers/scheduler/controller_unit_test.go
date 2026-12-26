@@ -20,6 +20,8 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 )
 
@@ -50,7 +52,7 @@ func TestGrantOnOtherCellIsReported(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 		WithObjects(inst, na).WithStatusSubresource(inst, na).Build()
-	r := &scheduler.Reconciler{Client: c}
+	r := &scheduler.Reconciler{Client: indexed(c)}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +81,7 @@ func TestGrantOnACellRefusesAFreshPlacement(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
-	r := &scheduler.Reconciler{Client: c}
+	r := &scheduler.Reconciler{Client: indexed(c)}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestFeasibleCellPlacesAFreshInstance(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
-	r := &scheduler.Reconciler{Client: c}
+	r := &scheduler.Reconciler{Client: indexed(c)}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func TestGrantOfAnotherIncarnationIsNotPresent(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).
 		WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 		WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build()
-	r := &scheduler.Reconciler{Client: c}
+	r := &scheduler.Reconciler{Client: indexed(c)}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +242,7 @@ func TestEndingDelegationIsNotPlaced(t *testing.T) {
 		runtimev1alpha1.DelegationPhaseRevoked:   false,
 	} {
 		c, inst := assignment(phase)
-		r := &scheduler.Reconciler{Client: c}
+		r := &scheduler.Reconciler{Client: indexed(c)}
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +257,7 @@ func TestEndingDelegationIsNotPlaced(t *testing.T) {
 	// Revoking is written after the scheduler's read, before its commit.
 	c, inst := assignment(runtimev1alpha1.DelegationPhaseActive)
 	revoked := false
-	r := &scheduler.Reconciler{Client: interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+	r := &scheduler.Reconciler{Client: indexed(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 		Apply: func(ctx context.Context, w client.WithWatch, obj kruntime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if !revoked {
 				revoked = true
@@ -270,7 +272,7 @@ func TestEndingDelegationIsNotPlaced(t *testing.T) {
 			}
 			return w.Apply(ctx, obj, opts...)
 		},
-	})}
+	}))}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +319,7 @@ func TestAnAssignmentGoesWhereItsPlaceIsHeld(t *testing.T) {
 			tc.change(h)
 			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 				WithObjects(roomy, full, a, na, h).WithStatusSubresource(a, na).Build()
-			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			if _, err := (&scheduler.Reconciler{Client: indexed(c)}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
@@ -352,7 +354,7 @@ func TestTheCellThatAskedIsNotAsked(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 				WithObjects(append(feasibleCell(), held, a)...).WithStatusSubresource(held).Build()
-			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(held)}); err != nil {
+			if _, err := (&scheduler.Reconciler{Client: indexed(c)}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(held)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.Get(ctx, client.ObjectKeyFromObject(held), held); err != nil {
@@ -403,7 +405,7 @@ func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
 				WithObjects(objs...).WithStatusSubresource(inst, na, va).Build()
-			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+			if _, err := (&scheduler.Reconciler{Client: indexed(c)}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
@@ -460,7 +462,7 @@ func TestAPlacementIsWrittenOnce(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, inst, writes := placedInstance(tc.added)
-			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+			if _, err := (&scheduler.Reconciler{Client: indexed(c)}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
 				t.Fatal(err)
 			}
 			if *writes != tc.writes {
@@ -486,7 +488,7 @@ func TestALaggingCacheOfAPlacedInstance(t *testing.T) {
 			}
 			return w.Get(ctx, key, obj, opts...)
 		}})
-		if _, err := (&scheduler.Reconciler{Client: lagging}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(before)}); err != nil {
+		if _, err := (&scheduler.Reconciler{Client: indexed(lagging)}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(before)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -528,3 +530,6 @@ func TestALaggingCacheOfAPlacedInstance(t *testing.T) {
 		}
 	})
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, index.MachineUID) }

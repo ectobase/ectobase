@@ -22,6 +22,8 @@ import (
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -140,7 +142,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
 		reader = newStaleClient(k8sClient)
-		r = &scheduler.Reconciler{Client: reader}
+		r = &scheduler.Reconciler{Client: indexed(reader)}
 	})
 
 	It("keeps a placement and Scheduled=True when the cache has not seen the cellRef yet", func() {
@@ -200,7 +202,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 			WithServingProviders(serving))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 		newCell("b", 1)
-		r = &scheduler.Reconciler{Client: reader}
+		r = &scheduler.Reconciler{Client: indexed(reader)}
 		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the conflict of the stale placement is retried")
@@ -219,7 +221,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		newInstance("web.e1", "", "")
 		var order []string
 		at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-		r = &scheduler.Reconciler{Client: &orderRecorder{Client: k8sClient, order: &order}, Now: func() time.Time { return at }}
+		r = &scheduler.Reconciler{Client: indexed(&orderRecorder{Client: k8sClient, order: &order}), Now: func() time.Time { return at }}
 		Expect(reconcile("web.e1")).To(Succeed())
 		Expect(order).To(Equal([]string{"MachineInstance", "NetworkAttachment"}), "the instance's cellRef is the commit point and comes first")
 		Expect(instance("web.e1").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
@@ -227,7 +229,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")))
 
 		By("a re-applied placement keeps the commit's time")
-		r = &scheduler.Reconciler{Client: k8sClient, Now: func() time.Time { return at.Add(time.Hour) }}
+		r = &scheduler.Reconciler{Client: indexed(k8sClient), Now: func() time.Time { return at.Add(time.Hour) }}
 		Expect(reconcile("web.e1")).To(Succeed())
 		Expect(instance("web.e1").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
 	})
@@ -238,7 +240,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 		newInstance("web.e1", "", "")
 
 		By("a scheduler that commits the instance and dies before any grant is assigned")
-		r = &scheduler.Reconciler{Client: &failingGrantApplies{Client: k8sClient}}
+		r = &scheduler.Reconciler{Client: indexed(&failingGrantApplies{Client: k8sClient})}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).To(HaveOccurred())
 		committed := instanceCell("web.e1")
@@ -251,7 +253,7 @@ var _ = Describe("scheduler under a stale cache", func() {
 			other = cellName("b")
 		}
 		newInstance("db.e1", "", "")
-		r = &scheduler.Reconciler{Client: k8sClient}
+		r = &scheduler.Reconciler{Client: indexed(k8sClient)}
 		Expect(reconcile("db.e1")).To(Succeed())
 		Expect(instanceCell("db.e1")).To(Equal(other), "capacity was counted at the commit, not at Scheduled")
 
@@ -342,3 +344,6 @@ func (f *failingGrantApplies) Apply(ctx context.Context, obj runtime.ApplyConfig
 	}
 	return f.Client.Apply(ctx, obj, opts...)
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, index.MachineUID) }

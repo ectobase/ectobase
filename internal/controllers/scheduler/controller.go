@@ -32,6 +32,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
@@ -237,7 +238,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // for it, on a host that is not lost.
 func (r *Reconciler) moving(ctx context.Context, inst *runtimev1alpha1.MachineInstance, req *Request) error {
 	all := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, all, client.InNamespace(inst.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID)}); err != nil {
+	if err := r.List(ctx, all, client.InNamespace(inst.Namespace), index.MachineUID.Is(string(inst.Spec.MachineRef.UID))); err != nil {
 		return fmt.Errorf("listing the instances of the machine: %w", err)
 	}
 	for i := range all.Items {
@@ -395,8 +396,9 @@ func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant
 // still holds on a host until its computelet released it is out of the
 // cell's allocatable already (hostscheduler.Capacity).
 func (r *Reconciler) placed(ctx context.Context, class string) (map[types.UID]int64, error) {
+	// Every instance, but not a copy of each: they are the cache's own and are only read here.
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances); err != nil {
+	if err := r.List(ctx, instances, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, fmt.Errorf("listing instances: %w", err)
 	}
 
@@ -527,8 +529,21 @@ func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.Mac
 	return nil
 }
 
+// unplaced finds the instances that have no cell yet.
+var unplaced = index.Index{Name: "scheduler/unplaced", Of: func(obj client.Object) []string {
+	if inst, ok := obj.(*runtimev1alpha1.MachineInstance); ok && inst.Spec.CellRef == nil {
+		return []string{"true"}
+	}
+	return nil
+}}
+
 // SetupWithManager registers the scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	for _, x := range []index.Index{index.MachineUID, unplaced} {
+		if err := x.Add(mgr.GetFieldIndexer(), &runtimev1alpha1.MachineInstance{}); err != nil {
+			return err
+		}
+	}
 	grantToInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		var instance string
 		switch g := obj.(type) {
@@ -547,14 +562,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// may make unplaced instances schedulable.
 	cellToUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		instances := &runtimev1alpha1.MachineInstanceList{}
-		if err := r.List(ctx, instances); err != nil {
+		if err := r.List(ctx, instances, unplaced.Is("true")); err != nil {
 			return nil
 		}
 		var reqs []reconcile.Request
 		for i := range instances.Items {
-			if instances.Items[i].Spec.CellRef == nil {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instances.Items[i])})
-			}
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&instances.Items[i])})
 		}
 		return reqs
 	})
