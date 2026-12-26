@@ -6,7 +6,11 @@ package networkprovider
 import (
 	"testing"
 
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 )
 
 // TestOurs: each side serves the grants of its own, and no grant is both's. One
@@ -20,6 +24,25 @@ func TestOurs(t *testing.T) {
 		if cell != (g == execution) || central != (g == base) {
 			t.Errorf("%s: the cell's %v, central's %v", name, cell, central)
 		}
+	}
+}
+
+// TestCentralServesNoExecution: central's side makes no call for an execution's grant,
+// bound or being deleted, and writes nothing on it. Central's API takes none, so only
+// this test shows it.
+func TestCentralServesNoExecution(t *testing.T) {
+	s := newCellSide(t)
+	na := s.committed(13, runtimev1alpha1.GrantModeActive, "vtep-1")
+	s.cell = &grantReconciler{Client: s, reader: s, plugin: "net", resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout,
+		eps: s.eps, network: networkruntimev1alpha1.NewNetworkRuntimeClient(s.calls)}
+	clear(s.calls.requests)
+	for _, when := range []string{"bound", "being deleted"} {
+		version := na.ResourceVersion
+		if result := s.pass(na); result != (ctrl.Result{}) || na.ResourceVersion != version || len(s.calls.requests) != 0 {
+			t.Errorf("%s: %+v, calls %v, status %+v", when, result, s.calls.requests, na.Status)
+		}
+		s.ok(s.Delete(t.Context(), na))
+		s.ok(s.Get(t.Context(), client.ObjectKeyFromObject(na), na))
 	}
 }
 
