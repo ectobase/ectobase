@@ -31,9 +31,10 @@
 // another provider's grants and Volumes: RBAC gives it every one of its kind.
 // It creates and deletes none and writes no spec. Beside the status it
 // changes of a grant and a Volume its own finalizer, and of its VolumePool the
-// labels, its topology. Nothing is created carrying a provider-owned fact. Who
-// else writes a grant or a Volume (central's controllers, a cell's broker, an
-// operator) is not decided here.
+// labels, its topology. Of a Volume's status it leaves the epoch counter alone, as
+// that is central's. Nothing is created carrying a provider-owned fact, and a Volume
+// without any status. Who else writes a grant or a Volume (central's controllers, a
+// cell's broker, an operator) is not decided here.
 //
 // Whose a grant is differs, as the libraries differ. A NetworkAttachment is the
 // provider's that its spec.pluginRef names by name and UID: a plugin registered
@@ -375,6 +376,9 @@ func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old ru
 		own, finalizer = w.networkGrant(sub, o, cur), runtimev1alpha1.FinalizerNetworkProvider
 	case *storage.Volume:
 		own, finalizer = w.ownVolume(o), storagev1alpha1.FinalizerVolumeProvider
+		if c, ok := cur.(*storage.Volume); ok && own == nil {
+			own = keepsEpochs(o, c)
+		}
 	case *storage.VolumePool:
 		if c, ok := cur.(*storage.VolumePool); ok && sub == "" {
 			return w.poolLabels(o, c)
@@ -389,6 +393,15 @@ func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old ru
 		return ownFinalizer(old, cur, finalizer)
 	}
 	return fmt.Errorf("a provider identity writes only the status of %s", gr)
+}
+
+// keepsEpochs refuses a provider's change of the epoch counter of a Volume. Central
+// counts with it which attachment is the newest, and nothing ever lowers it.
+func keepsEpochs(old, cur *storage.Volume) error {
+	if old.Status.AttachmentEpoch != cur.Status.AttachmentEpoch {
+		return errors.New("a provider identity does not write status.attachmentEpoch: central counts the epochs of a Volume")
+	}
+	return nil
 }
 
 // networkGrant admits the provider that na, as stored, names. The one registered now
@@ -478,7 +491,8 @@ func (w write) poolLabels(old, cur *storage.VolumePool) error {
 const beforeFirstApply = "before-first-apply"
 
 // createdBare: nothing is created carrying a provider-owned fact; the
-// provider writes it afterwards, as itself.
+// provider writes it afterwards, as itself. A Volume has no status at all then,
+// so that no user sets where its epochs start, on which pool it is, or that it is ready.
 func createdBare(cur runtime.Object) error {
 	switch c := cur.(type) {
 	case *runtimeapi.HostProviderStatus:
@@ -501,8 +515,8 @@ func createdBare(cur runtime.Object) error {
 			return fmt.Errorf("a Fence is created without %s: an operator sets it, once the host is excluded", runtimev1alpha1.AnnotationHostExclusionConfirmed)
 		}
 	case *storage.Volume:
-		if slices.ContainsFunc(c.Status.Conditions, isIntegrity) {
-			return errors.New("a Volume is created without a FenceIntegrity condition: its pool's provider writes it")
+		if !apiequality.Semantic.DeepEqual(c.Status, storage.VolumeStatus{}) {
+			return errors.New("a Volume is created without a status: central and its pool's provider write it")
 		}
 	}
 	return nil

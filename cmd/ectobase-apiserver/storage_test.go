@@ -134,6 +134,12 @@ var _ = Describe("storage", func() {
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
 	})
 
+	It("refuses a Volume that is created with a status", func() {
+		vol := newVolume("data")
+		vol.Status.AttachmentEpoch = 7
+		Expect(k8sClient.Create(ctx, vol)).To(MatchError(ContainSubstring("created without a status")))
+	})
+
 	It("lets a Volume grow but not shrink or change its class, and tracks its generation", func() {
 		vol := newVolume("data")
 		Expect(k8sClient.Create(ctx, vol)).To(Succeed())

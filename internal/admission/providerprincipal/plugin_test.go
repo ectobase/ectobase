@@ -456,6 +456,30 @@ func TestVolumeIntegrity(t *testing.T) {
 	})
 }
 
+// TestVolumeEpochs: the epoch counter of a Volume is central's. Its pool's provider
+// leaves it as it is, and nobody creates a Volume with one, or with any other status.
+func TestVolumeEpochs(t *testing.T) {
+	p := plugin(newLookup())
+	with := func(epoch int64, phase storage.VolumePhase) *storage.Volume {
+		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"},
+			Status: storage.VolumeStatus{VolumePoolRef: &storage.LocalObjectReference{Name: "ceph-a"}, AttachmentEpoch: epoch, Phase: phase}}
+	}
+	created := func(s storage.VolumeStatus) *storage.Volume {
+		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"}, Status: s}
+	}
+	was := with(3, storage.VolumePhasePending)
+	check(t, p, []row{
+		{"the pool's provider writes its part", cephA, admission.Update, "status", with(3, storage.VolumePhaseAvailable), was, true},
+		{"the pool's provider raises the counter", cephA, admission.Update, "status", with(4, storage.VolumePhasePending), was, false},
+		{"the pool's provider drops the counter", cephA, admission.Update, "status", with(0, storage.VolumePhasePending), was, false},
+		{"the controller manager raises it", manager, admission.Update, "status", with(4, storage.VolumePhasePending), was, true},
+		{"a Volume created bare", manager, admission.Create, "", created(storage.VolumeStatus{}), nil, true},
+		{"a Volume created with a counter", admin, admission.Create, "", created(storage.VolumeStatus{AttachmentEpoch: 1}), nil, false},
+		{"a Volume created on a pool", admin, admission.Create, "", created(storage.VolumeStatus{VolumePoolRef: &storage.LocalObjectReference{Name: "ceph-a"}}), nil, false},
+		{"a Volume created with a handle", admin, admission.Create, "", created(storage.VolumeStatus{Handle: "h"}), nil, false},
+	})
+}
+
 // TestOwnGrantsAndVolumes: a provider writes of its own grants and Volumes the
 // status and its own finalizer, of another provider's nothing, although RBAC
 // gives it every one of its kind. A pool's are those of its name, so that a pool
@@ -500,6 +524,7 @@ func TestOwnGrantsAndVolumes(t *testing.T) {
 		notMine    string
 		status     func(object)
 		spec       func(object)
+		unborn     func(object) // takes away what a new one does not have
 		takeOver   func(object) // names the other provider in the request
 		takingOver user.Info
 	}{
@@ -519,6 +544,7 @@ func TestOwnGrantsAndVolumes(t *testing.T) {
 			finalizer: volumeFinalizer, notMine: networkFinalizer,
 			status: func(o object) { o.(*runtimeapi.VolumeAttachment).Status.Phase = runtimeapi.GrantPhaseReady },
 			spec:   func(o object) { o.(*runtimeapi.VolumeAttachment).Spec.Epoch = 2 },
+			unborn: func(object) {},
 			takeOver: func(o object) {
 				o.(*runtimeapi.VolumeAttachment).Spec.StorageProviderRef = &runtimeapi.StorageProviderReference{Name: "ceph-b", UID: "pool-b"}
 			}, takingOver: cephB,
@@ -535,6 +561,7 @@ func TestOwnGrantsAndVolumes(t *testing.T) {
 			finalizer: networkFinalizer, notMine: volumeFinalizer,
 			status: func(o object) { o.(*runtimeapi.NetworkAttachment).Status.Phase = runtimeapi.GrantPhaseReady },
 			spec:   func(o object) { o.(*runtimeapi.NetworkAttachment).Spec.Epoch = 2 },
+			unborn: func(object) {},
 			takeOver: func(o object) {
 				o.(*runtimeapi.NetworkAttachment).Spec.PluginRef = &runtimeapi.NetworkPluginReference{Name: "bridge", UID: "plugin-bridge"}
 			}, takingOver: bridge,
@@ -546,6 +573,7 @@ func TestOwnGrantsAndVolumes(t *testing.T) {
 			finalizer: volumeFinalizer, notMine: networkFinalizer,
 			status: func(o object) { o.(*storage.Volume).Status.Phase = storage.VolumePhaseAvailable },
 			spec:   func(o object) { o.(*storage.Volume).Spec.VolumeClassRef.Name = "other" },
+			unborn: func(o object) { o.(*storage.Volume).Status = storage.VolumeStatus{} },
 			takeOver: func(o object) {
 				o.(*storage.Volume).Status.VolumePoolRef = &storage.LocalObjectReference{Name: "ceph-b"}
 			}, takingOver: cephB,
@@ -607,7 +635,7 @@ func TestOwnGrantsAndVolumes(t *testing.T) {
 					row{who + " writes the status", u, admission.Update, "status", edit(k.own, k.status), k.own, true},
 					row{who + " writes the spec", u, admission.Update, "", edit(k.own, k.spec), k.own, true},
 					row{who + " removes the finalizer", u, admission.Update, "", k.own, held, true},
-					row{who + " creates one", u, admission.Create, "", k.own, nil, true},
+					row{who + " creates one", u, admission.Create, "", edit(k.own, k.unborn), nil, true},
 					row{who + " deletes it", u, admission.Delete, "", nil, k.own, true},
 				)
 			}
