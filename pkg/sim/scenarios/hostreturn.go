@@ -19,7 +19,7 @@ import (
 )
 
 var hostReturn = withLoss("host-return",
-	"A host whose computelet only restarts keeps its VM. A host that nobody hears of for longer loses it to another host, while the old VM still runs and is cut off; back without a reboot, the host ends the old VM, and then takes the same Machine again. A VM that no other host takes starts again as soon as its lost host is back.",
+	"A host whose computelet only restarts keeps its VM. A host that nobody hears of for longer loses it to another host, while the old VM still runs and is cut off; back without a reboot, the host ends the old VM, and then takes the same Machine again. A VM that no other host takes goes back to central, which has it start on its lost host once that is back.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -128,14 +128,22 @@ var hostReturn = withLoss("host-return",
 			return err
 		}
 
-		// Now no other host takes it. The host is lost again, and the VM waits for it. Were
-		// the host back before its epoch is closed, the VM would just run on (uncut-host).
+		// Now no other host takes it. The host is lost again, and the cell, which has no room
+		// left, gives the VM back to central, where it waits. Were the host back before its
+		// epoch is closed, the VM would just run on (uncut-host), and were it back before the
+		// VM is given back, the cell would run it by itself (cell-power-loss).
 		if err := h.Pause(ctx); err != nil {
 			return err
 		}
 		if err := w.await(ctx, "in "+c.Name()+", the third run, on the lost host "+h.Name()+", is cut off", func() error {
 			return c.api.Get(ctx, w.key(w.run(m, 3)), &runtimev1alpha1.Fence{})
 		}, w.in(c, "get machineinstances,fences -o yaml")); err != nil {
+			return err
+		}
+		w.newRange(m, 4, false)
+		next := copyName(m.Name, w.rangeOf(m).epoch)
+		if err := w.await(ctx, "no host of "+c.Name()+" has room for "+m.Name+", and "+next+" waits in central for a cell",
+			func() error { return w.waitsForACell(ctx, next) }, w.inCentral("get machineinstances -o yaml"), w.in(c, "get machineinstances,fences -o yaml")); err != nil {
 			return err
 		}
 		if err := h.Resume(ctx); err != nil {
