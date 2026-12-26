@@ -42,8 +42,7 @@ func cellIdentity(ctx context.Context, broker client.Client, ref runtimev1alpha1
 	}
 	id = &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
 		Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: ref,
-			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
-		Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}}
+			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}}}
 	return id, broker.Create(ctx, id)
 }
 

@@ -176,7 +176,6 @@ var _ = Describe("registration", func() {
 				ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: cc.Name, UID: cc.UID},
 				Central:        endpoint,
 			},
-			Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending},
 		}
 		Expect(localClient.Create(ctx, id)).To(Succeed())
 

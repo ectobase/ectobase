@@ -111,8 +111,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// registration loop to create it).
 	Expect(pool.Create(ctx, &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
 		Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: servedCell, UID: "c1"},
-			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
-		Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}})).To(Succeed())
+			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}}})).To(Succeed())
 	Expect(mgr.Add(&broker.DeliveryConditionWriter{Cell: mgr.GetClient(), Refusals: refusals, Interval: 200 * time.Millisecond})).To(Succeed())
 	testenv.RunManager(mgr)
 })
