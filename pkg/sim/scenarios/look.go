@@ -160,7 +160,11 @@ func line(o client.Object) string {
 	case *runtimev1alpha1.Fence:
 		return fmt.Sprintf("Fence %s: %s, enforced by %+v of %v%s", o.Name, o.Spec.Reason, o.Status.Enforcers, o.Spec.Enforcers, deleted)
 	case *storagev1alpha1.Volume:
-		return fmt.Sprintf("Volume %s: phase %q, attachment epoch %d%s; %s", o.Name, o.Status.Phase, o.Status.AttachmentEpoch, deleted, conditions(o.Status.Conditions))
+		holder := "nobody"
+		if o.Status.Holder != nil {
+			holder = o.Status.Holder.Name
+		}
+		return fmt.Sprintf("Volume %s: phase %q, held by %s, attachment epoch %d%s; %s", o.Name, o.Status.Phase, holder, o.Status.AttachmentEpoch, deleted, conditions(o.Status.Conditions))
 	}
 	return kindOf(o) + " " + o.GetName() + deleted
 }
