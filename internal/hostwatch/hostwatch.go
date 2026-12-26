@@ -57,6 +57,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
 )
@@ -321,7 +322,7 @@ func (r *Reconciler) unmark(ctx context.Context, lease *coordinationv1.Lease) er
 // before it let go of it (hostscheduler, lettingGo).
 func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+	if err := r.List(ctx, instances, index.Host.Is(host.Name)); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
 	}
 	for i := range instances.Items {
@@ -351,7 +352,7 @@ func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1
 // the release reads past it.
 func (r *Reconciler) lostIncarnations(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+	if err := r.List(ctx, instances, index.Host.Is(host.Name)); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
 	}
 	if !slices.ContainsFunc(instances.Items, func(i runtimev1alpha1.MachineInstance) bool { return staleIncarnation(&i, host) }) {
@@ -498,7 +499,9 @@ func (r *Reconciler) report(ctx context.Context, reader client.Reader, host stri
 // Everything is read past the cache: the computelet may have put its finalizer
 // on a copy after the cache last saw it, and nothing enqueues the Host again
 // for a grant copy's change, so a hold the cache does not show yet would
-// never be released.
+// never be released. The grant copies are those labelled for host: the cell lets
+// nobody take a hold on a copy without that label, and keeps the label as long as
+// the hold is there (allocadmission, F-add; hvadmission, bindingTransitions).
 //
 // A grant copy the cell refuses to release because it is not this Host's
 // loss to release (the cause refusal.CauseHoldNotReleasable: it records no
@@ -513,6 +516,15 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.reader().List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
+	}
+	if len(instances.Items) == 0 {
+		return nil
+	}
+	nets, vols := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}
+	for _, l := range []client.ObjectList{nets, vols} {
+		if err := r.reader().List(ctx, l, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
+			return fmt.Errorf("listing the grant copies held for host %s: %w", host, err)
+		}
 	}
 	var errs []error
 	grant := func(obj client.Object) bool {
@@ -533,13 +545,9 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 			continue // the current incarnation's
 		}
 		released := true
-		nets := &runtimev1alpha1.NetworkAttachmentList{}
-		if err := r.reader().List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
-			return fmt.Errorf("listing network attachment copies: %w", err)
-		}
 		for j := range nets.Items {
 			na := &nets.Items[j]
-			if na.Spec.InstanceName != inst.Name || ofIncarnation(na, current) || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
+			if !names(na.Namespace, na.Spec.InstanceName, inst) || ofIncarnation(na, current) || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
 				continue
 			}
 			over, err := r.cutOff(ctx, na)
@@ -548,12 +556,8 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 			}
 			released = over && grant(na) && released
 		}
-		vols := &runtimev1alpha1.VolumeAttachmentList{}
-		if err := r.reader().List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
-			return fmt.Errorf("listing volume attachment copies: %w", err)
-		}
 		for j := range vols.Items {
-			if va := &vols.Items[j]; va.Spec.InstanceName == inst.Name && !ofIncarnation(va, current) {
+			if va := &vols.Items[j]; names(va.Namespace, va.Spec.InstanceName, inst) && !ofIncarnation(va, current) {
 				released = grant(va) && released
 			}
 		}
@@ -565,6 +569,11 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// names: a grant copy in namespace names inst as its instance.
+func names(namespace, name string, inst *runtimev1alpha1.MachineInstance) bool {
+	return namespace == inst.Namespace && name == inst.Name
 }
 
 // cutOff: na is a grant of the cell's own that is being deleted, and its host need not
@@ -644,6 +653,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
+	if err := index.Host.Add(mgr.GetFieldIndexer(), &runtimev1alpha1.MachineInstance{}); err != nil {
+		return err
+	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		r.leases.Reset()
 		<-ctx.Done()
@@ -686,7 +698,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // DrainFieldManager.
 func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+	if err := r.List(ctx, instances, index.Host.Is(host.Name)); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
 	}
 	// Only the copies of the Host's current incarnation drain from it; one

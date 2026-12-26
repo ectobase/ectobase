@@ -32,6 +32,8 @@ import (
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/hostwatch"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -300,7 +302,7 @@ var _ = Describe("hostwatch", func() {
 			suiteBrake.held.Store(true)
 			DeferCleanup(suiteBrake.held.Store, false)
 			now, beats = time.Now(), 0
-			r = &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+			r = &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
 		})
 
 		// The hosts vanish at once, and their Leases run out some seconds apart.
@@ -373,7 +375,7 @@ var _ = Describe("hostwatch", func() {
 			for _, h := range hosts[1:] {
 				beat(h)
 			}
-			r = &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+			r = &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
 			a := hosts[0]
 			look(a)
 			now = now.Add(65 * time.Second)
@@ -420,7 +422,7 @@ var _ = Describe("hostwatch", func() {
 		says(h, "x", "")
 		renewIn(frozenLeases, h, 0, 5)
 		now := time.Now()
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+		r := &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
 		look := func() ctrl.Result {
 			GinkgoHelper()
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
@@ -510,7 +512,7 @@ var _ = Describe("hostwatch", func() {
 		h := newHost("s2")
 		old := newPlace("web", h)
 		recreate(h)
-		r := &hostwatch.Reconciler{Client: pool, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		r := &hostwatch.Reconciler{Client: indexed(pool), APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
 		c, _ := recoveryOf(Default, "web.e1")
@@ -563,7 +565,7 @@ var _ = Describe("hostwatch", func() {
 			}
 			return cellConfiguration(time.Minute), nil
 		}
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: config, Now: func() time.Time { return now }}
+		r := &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: frozenLeases, Config: config, Now: func() time.Time { return now }}
 		reconcile := func() ctrl.Result {
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).NotTo(HaveOccurred())
@@ -634,7 +636,7 @@ var _ = Describe("hostwatch", func() {
 		renewIn(frozenLeases, h, time.Hour, 5)
 		started := time.Now()
 		now := started
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+		r := &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
 		reconcile := func() ctrl.Result {
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).NotTo(HaveOccurred())
@@ -944,7 +946,7 @@ var _ = Describe("hostwatch", func() {
 		// retried, as any failure (B7.4b review, I3): its instance stays held.
 		plain := &failingRelease{Client: pool, goneHost: h, grant: stray.Name, times: 1000,
 			answer: apierrors.NewForbidden(runtimev1alpha1.Resource("volumeattachments"), stray.Name, errors.New("refused for another reason"))}
-		r := &hostwatch.Reconciler{Client: plain, APIReader: plain, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		r := &hostwatch.Reconciler{Client: indexed(plain), APIReader: plain, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).To(HaveOccurred(), "a refusal of no known cause is retried")
 		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "its instance stays held until then")
@@ -953,7 +955,7 @@ var _ = Describe("hostwatch", func() {
 		notHis := apierrors.NewForbidden(runtimev1alpha1.Resource("volumeattachments"), stray.Name, errors.New("not this Host's to release"))
 		notHis.ErrStatus.Details.Causes = append(notHis.ErrStatus.Details.Causes, metav1.StatusCause{Type: refusal.CauseHoldNotReleasable})
 		refuse := &failingRelease{Client: pool, goneHost: h, grant: stray.Name, times: 1000, answer: notHis}
-		r = &hostwatch.Reconciler{Client: refuse, APIReader: refuse, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		r = &hostwatch.Reconciler{Client: indexed(refuse), APIReader: refuse, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred(), "a copy the cell will not release is skipped")
 		for _, obj := range []client.Object{inst, va} {
@@ -968,7 +970,7 @@ var _ = Describe("hostwatch", func() {
 		inst := newPlace("web", h)
 		// A hostwatch whose cache shows the Host gone and no copy bound to it.
 		r := &hostwatch.Reconciler{
-			Client:         emptyCache{Client: pool, goneHost: h},
+			Client:         indexed(emptyCache{Client: pool, goneHost: h}),
 			APIReader:      pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config:         graceOf(grace),
@@ -1005,7 +1007,7 @@ var _ = Describe("hostwatch", func() {
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, fresh)).To(Succeed())
 		Expect(fresh.UID).NotTo(Equal(old.UID))
 
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		r := &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}}
 		landed, err := r.SetLost(ctx, old, lease, time.Now(), testenv.DefaultCellConfiguration())
 		Expect(err).NotTo(HaveOccurred(), "a conflict is no error: the Host is reconciled anew")
@@ -1023,7 +1025,7 @@ var _ = Describe("hostwatch", func() {
 		back.Status.HostGeneration = &runtimev1alpha1.HostGeneration{Name: "y", BootID: "boot-2"}
 		Expect(pool.Status().Update(ctx, back)).To(Succeed())
 
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		r := &hostwatch.Reconciler{Client: indexed(pool), LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		renew(h, 0, 40)
 		lease := &coordinationv1.Lease{}
 		leaseKey := client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}
@@ -1044,7 +1046,7 @@ var _ = Describe("hostwatch", func() {
 		// without the computelet's hold, which the computelet has put on since. The cell
 		// lets only its controller manager release a network grant of a Host that is gone.
 		r := &hostwatch.Reconciler{
-			Client:         staleCache{Client: manager, goneHost: h},
+			Client:         indexed(staleCache{Client: manager, goneHost: h}),
 			APIReader:      pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config:         graceOf(grace),
@@ -1088,7 +1090,7 @@ var _ = Describe("hostwatch", func() {
 			// A hostwatch that sees the Host gone (the suite's own does not:
 			// the Host is there) and whose first release of va the cell answers so.
 			failing := &failingRelease{Client: pool, goneHost: h, grant: va.Name, answer: tc.answer, times: 1}
-			r := &hostwatch.Reconciler{Client: failing, APIReader: failing, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+			r := &hostwatch.Reconciler{Client: indexed(failing), APIReader: failing, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).To(HaveOccurred(), "the release is retried")
 			Expect(finalizersOf(Default, va)).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
@@ -1175,3 +1177,6 @@ func (c *failingRelease) Patch(ctx context.Context, obj client.Object, patch cli
 	}
 	return c.Client.Patch(ctx, obj, patch, opts...)
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, index.Host) }

@@ -47,6 +47,8 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hostwatch"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
@@ -395,7 +397,7 @@ func (l *lab) elect(ctx context.Context) {
 		},
 	})
 	l.dead = dead
-	l.watch = &hostwatch.Reconciler{Client: base, APIReader: base, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+	l.watch = &hostwatch.Reconciler{Client: indexed(base), APIReader: base, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 		Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
 			return testenv.DefaultCellConfiguration(), nil
 		}}
@@ -1374,3 +1376,6 @@ func (m *labMachine) volumesOf(ctx context.Context) []types.UID {
 	}
 	return out
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, index.Host) }
