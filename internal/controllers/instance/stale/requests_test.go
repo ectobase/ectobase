@@ -362,12 +362,11 @@ var _ = Describe("a pass of the instance controller", func() {
 			Expect(a.reads).To(Equal([]string{"Volume", "NetworkAttachment", "NetworkAttachmentList", "VolumeAttachmentList", "MachineInstance"}))
 		})
 
-		It("puts back a finalizer that somebody took from the assignment", func() {
+		It("keeps the assignment's finalizer, which the apiserver lets nobody take while there is a record", func() {
 			activate()
 			a := assignment()
 			a.Finalizers = nil
-			Expect(k8sClient.Update(ctx, a)).To(Succeed())
-			settle()
+			Expect(k8sClient.Update(ctx, a)).To(Satisfy(apierrors.IsInvalid))
 			Expect(assignment().Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 		})
 
