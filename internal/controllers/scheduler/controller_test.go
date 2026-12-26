@@ -5,23 +5,25 @@ package scheduler_test
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -40,10 +42,19 @@ var _ = Describe("scheduler", func() {
 	// cellName scopes cluster-scoped cells to this spec's namespace.
 	cellName := func(name string) string { return ns.Name + "-" + name }
 
+	// serving are the providers that serve every cell here.
+	serving := func() []*computeac.CellServingProviderApplyConfiguration {
+		return []*computeac.CellServingProviderApplyConfiguration{
+			computeac.CellServingProvider().WithKind(string(runtimev1alpha1.ProviderNetworkPlugin)).WithName("evpn"),
+			computeac.CellServingProvider().WithKind(string(runtimev1alpha1.ProviderVolumePool)).WithName(volumePool),
+		}
+	}
+
 	// report sets the cell's capacity for class "small", as its broker would.
 	report := func(name string, allocatable, allocated int64) {
 		status := computeac.ComputeCell(cellName(name)).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)).WithNetworkProfiles(testenv.EvpnProfile()))
+			computeac.CellClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(allocated)).WithNetworkProfiles(testenv.EvpnProfile()).
+			WithServingProviders(serving()...))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 	}
 
@@ -61,8 +72,8 @@ var _ = Describe("scheduler", func() {
 	}
 
 	// newMachine creates a Machine of class "small", restricted to this spec's cells,
-	// with a root volume and the given interfaces.
-	newMachine := func(name string, interfaces ...string) *computev1alpha1.Machine {
+	// with a root volume and the given interfaces, of the network class network.
+	newMachineOn := func(name, network string, interfaces ...string) *computev1alpha1.Machine {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: computev1alpha1.MachineSpec{
@@ -75,7 +86,7 @@ var _ = Describe("scheduler", func() {
 		}
 		for _, i := range interfaces {
 			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{
-				Name: i, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
+				Name: i, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: network},
 			})
 		}
 		Expect(k8sClient.Create(ctx, &storagev1alpha1.Volume{
@@ -85,8 +96,13 @@ var _ = Describe("scheduler", func() {
 				Size:           resource.MustParse("1Gi"),
 			},
 		})).To(Succeed())
+		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name+"-root", ns.Name).WithStatus(storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName(volumePool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		return m
+	}
+	newMachine := func(name string, interfaces ...string) *computev1alpha1.Machine {
+		return newMachineOn(name, "evpn", interfaces...)
 	}
 
 	instanceCell := func(instance string) string {
@@ -178,7 +194,8 @@ var _ = Describe("scheduler", func() {
 		routed := computeac.ComputeCell(cellName("routed")).WithStatus(computeac.ComputeCellStatus().
 			WithClasses(computeac.CellClassStatus().WithName("small").WithAllocatable(10).WithAllocated(0)).
 			WithNetworkProfiles(computeac.CellNetworkProfile().WithPlugins(
-				computeac.CellNetworkPlugin().WithName("routed.test").WithDeviceKinds("TAP"))))
+				computeac.CellNetworkPlugin().WithName("routed.test").WithDeviceKinds("TAP"))).
+			WithServingProviders(serving()...))
 		Expect(k8sClient.Status().Apply(ctx, routed, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 		newMachine("web", "eth0")
 
@@ -219,12 +236,18 @@ var _ = Describe("scheduler", func() {
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
 
-		By("deleting the first Machine and, as the suite runs no lifecycle controller to release its epoch, its instance")
+		By("deleting the first Machine and, as the suite runs no lifecycle controller to end its delegation, its instance")
 		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
+		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "one.e1"}}
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, key("one.e1"), inst).Should(Satisfy(apierrors.IsNotFound), "with its grants")
+		Eventually(func(g Gomega) {
+			err := k8sClient.Get(ctx, key("one.e1"), inst)
+			if err == nil {
+				inst.Finalizers = nil
+				err = k8sClient.Update(ctx, inst)
+			}
+			g.Expect(err).To(Satisfy(apierrors.IsNotFound))
+		}).Should(Succeed())
 
 		By("the waiting instance being placed without any cell change")
 		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
@@ -283,6 +306,7 @@ var _ = Describe("scheduler", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 			g.Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cellName("a")))
 			g.Expect(scheduledObservedCurrent("web.e1")).To(BeTrue())
+			g.Expect(instance.DelegationPhaseOf(inst)).To(Equal(runtimev1alpha1.DelegationPhaseActive), "the instance controller has nothing to write any more")
 		}).Should(Succeed())
 
 		By("removing the cell label from the placed instance and its grant")
@@ -348,7 +372,7 @@ var _ = Describe("scheduler", func() {
 	})
 
 	// newRecovered creates, as the instance controller expands a Machine's
-	// next epoch, an instance of class "small" restricted to this spec's
+	// next epoch, an assignment of class "small" restricted to this spec's
 	// cells, with no grants, whose previous epoch ran on the cell previous.
 	newRecovered := func(name, previous string, avoid ...string) {
 		inst := &runtimev1alpha1.MachineInstance{
@@ -356,7 +380,8 @@ var _ = Describe("scheduler", func() {
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef:      runtimev1alpha1.MachineReference{Name: name, UID: "m-" + types.UID(name)},
 				Epoch:           2,
-				Role:            runtimev1alpha1.RoleActive,
+				Role:            runtimev1alpha1.RoleAssignment,
+				Delegation:      &runtimev1alpha1.EpochDelegation{UpToEpoch: 2 + runtimev1alpha1.DelegatedEpochs},
 				Power:           runtimev1alpha1.PowerOn,
 				Class:           runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
@@ -383,7 +408,7 @@ var _ = Describe("scheduler", func() {
 		Eventually(instanceCell).WithArguments("db.e2").Should(Equal(cellName("roomy")))
 	})
 
-	It("gives a place to an instance that has no grants yet by what it says it will ask, and assigns the grants made later to that cell", func() {
+	It("gives a place to an instance that only holds one, by what it says it will ask", func() {
 		newCell("roomy", map[string]string{"zone": "1"}, 10, 0)
 		newCell("tight", map[string]string{"zone": "2"}, 1, 0)
 		evpn := &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}
@@ -392,7 +417,7 @@ var _ = Describe("scheduler", func() {
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef:   runtimev1alpha1.MachineReference{Name: "next", UID: "m-next"},
 				Epoch:        2,
-				Role:         runtimev1alpha1.RoleActive,
+				Role:         runtimev1alpha1.RoleReservation,
 				Power:        runtimev1alpha1.PowerOn,
 				Class:        runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				CellSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
@@ -431,32 +456,29 @@ var _ = Describe("scheduler", func() {
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
 
-		By("deleting the first instance, held by a finalizer, before its cell accounted for it")
+		By("deleting the first instance before its cell accounted for it: nobody here ends its delegation, so it stays")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
-		hold := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithFinalizers("test.ectobase.dev/hold")
-		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner("test-holder"), client.ForceOwnership)).To(Succeed())
-		DeferCleanup(func() {
-			release := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID)
-			Expect(client.IgnoreNotFound(k8sClient.Apply(ctx, release, client.FieldOwner("test-holder"), client.ForceOwnership))).To(Succeed())
-		})
 		// The instance controller would re-create it once it is gone.
 		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
+		Expect(inst.DeletionTimestamp).NotTo(BeNil())
 
 		By("placing the waiting instance on the room the terminating one no longer takes, without any cell change")
 		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
 	})
 
 	It("marks a Pending grant whose plugin no networkprovider serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {
-		testenv.CreateNetworkClass(ctx, k8sClient, "ghost-"+ns.Name, "ghost.test", networkingv1alpha1.HostFencingNotRequired)
+		ghost := "ghost-" + ns.Name
+		servePlugin(ghost)
 		provider.Hold(key("ghosted.e1.eth0"))
-		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ghosted"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "ghost-" + ns.Name}}},
-		}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		m := newMachineOn("ghosted", ghost, "eth0")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("ghosted.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 
+		By("its networkprovider gone before it saw the grant")
+		Expect(k8sClient.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
+			Namespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Name: runtimev1alpha1.ProviderLeaseName(ghost)}})).To(Succeed())
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
@@ -468,13 +490,11 @@ var _ = Describe("scheduler", func() {
 			nr := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
 			g.Expect(nr).NotTo(BeNil())
 			g.Expect(nr.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
-			g.Expect(nr.Message).To(ContainSubstring(`plugin "ghost.test"`))
+			g.Expect(nr.Message).To(ContainSubstring(fmt.Sprintf("plugin %q", ghost)))
 		}).Should(Succeed())
 
 		By("a networkprovider of the plugin renewing its Lease")
-		lease := coordinationv1ac.Lease(runtimev1alpha1.ProviderLeaseName("ghost.test"), runtimev1alpha1.DefaultProviderLeaseNamespace).
-			WithSpec(coordinationv1ac.LeaseSpec().WithHolderIdentity("ghost.test").WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-		Expect(k8sClient.Apply(ctx, lease, client.FieldOwner("test-networkprovider"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, fakes.ProviderLease(ghost), client.FieldOwner("test-networkprovider"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(k8sClient.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
