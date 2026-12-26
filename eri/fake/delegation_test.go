@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -38,6 +37,16 @@ func newVolume(t *testing.T, f *fake.VolumeRuntime) volumeruntimev1alpha1.Volume
 	t.Helper()
 	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
 	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// newDelegatedVolume is newVolume with cellRange given to its cell.
+func newDelegatedVolume(t *testing.T, f *fake.VolumeRuntime) volumeruntimev1alpha1.VolumeRuntimeClient {
+	t.Helper()
+	c := newVolume(t, f)
+	if _, err := c.Delegate(t.Context(), delegateVol); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -107,39 +116,27 @@ func TestDelegateFaults(t *testing.T) {
 	}
 }
 
-// TestWithoutDelegation: a provider from before delegation knows no Delegate,
-// and serves no cell.
-func TestWithoutDelegation(t *testing.T) {
-	f := fake.NewVolumeRuntime()
-	f.SetCapability(capability.Delegation, "")
-	c := newVolume(t, f)
-	_, err := c.Delegate(t.Context(), delegateVol)
-	expectErr(t, err, codes.Unimplemented, "", "Delegate")
-	_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "g.11", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef})
-	expectErr(t, err, codes.FailedPrecondition, eristatus.ReasonNotDelegated, "a cell's Publish")
-}
-
 // TestObserve: a backend tells every state it stores, in order, and nothing of a
 // call it refuses.
 func TestObserve(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	c := newVolume(t, f)
+	c := newDelegatedVolume(t, f)
 	var seen []string
 	f.Observe(func(id string, st subject.SubjectState) {
 		seen = append(seen, fmt.Sprintf("%s fenced=%d holders=%d", id, st.FencedUpTo, len(st.Holders)))
 	})
 	publish := func(epoch int64) error {
-		_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: fmt.Sprintf("a.%d", epoch), Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+		_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: fmt.Sprintf("g.%d", epoch), Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef})
 		return err
 	}
-	if err := publish(1); err != nil {
+	if err := publish(11); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 2}); err != nil {
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 12, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
-	expectErr(t, publish(2), codes.FailedPrecondition, eristatus.ReasonFenced, "a fenced epoch")
-	if want := []string{"vol fenced=0 holders=1", "vol fenced=2 holders=1"}; !slices.Equal(seen, want) {
+	expectErr(t, publish(12), codes.FailedPrecondition, eristatus.ReasonFenced, "a fenced epoch")
+	if want := []string{"vol fenced=0 holders=1", "vol fenced=12 holders=1"}; !slices.Equal(seen, want) {
 		t.Fatalf("seen %q, want %q", seen, want)
 	}
 }

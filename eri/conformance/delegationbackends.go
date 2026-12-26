@@ -154,22 +154,16 @@ func (s volumeDelegation) rows(t *testing.T) {
 		return err
 	}
 
-	exclusionRow(t, suite, s.f.ExcludesWithoutAddresses, "of central's holder", func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder {
-		old := grantCall{id: unique("att"), epoch: 5, mode: active, host: h}
-		sub.serves(old, "of central")
-		return lostHolder{old: old, fence: fenceCall{upTo: 5}, reason: eristatus.ReasonFenced,
-			next: grantCall{id: unique("att"), epoch: 6, mode: active}}
-	})
 	t.Run("a Fence that requires a lost migration source's exclusion needs no address of the target's host", func(t *testing.T) {
 		lost, healthy := testHost(), testHost()
 		sub := excludable(t, suite, s.f.ExcludesWithoutAddresses)
-		source := grantCall{id: unique("att"), epoch: 5, mode: active, host: lost}
-		dst := grantCall{id: unique("att"), epoch: 6, mode: target, host: healthy}
-		sub.serves(source, "of the source")
+		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		dst := targetAt(d, 12).on(healthy)
+		sub.serves(at(d, 11).on(lost), "of the source")
 		sub.serves(dst, "of the target")
-		sub.mustFence(fenceCall{upTo: 6, addresses: lost.GetAddresses(), exclusion: true})
+		sub.mustFence(fenceCall{upTo: 12, cell: ref(d), addresses: lost.GetAddresses(), exclusion: true})
 		expectRefused(t, sub.promote(t.Context(), dst), eristatus.ReasonFenced, "Promote of the fenced target")
-		sub.serves(grantCall{id: unique("att"), epoch: 7, mode: active, host: healthy}, "on the target's host after the Fence")
+		sub.serves(at(d, 13).on(healthy), "on the target's host after the Fence")
 	})
 
 	delegationRows(t, suite, func(t *testing.T) {
@@ -178,7 +172,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 			old := at(d, 11).on(h)
 			sub.serves(old, "of the cell")
 			return lostHolder{old: old, fence: fenceCall{upTo: delegatedEnd, ends: ended(d)}, reason: eristatus.ReasonDelegationEnded, ended: d,
-				next: grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active}}
+				then: newDelegation(delegatedEnd+1, 30)}
 		})
 		exclusionRow(t, suite, s.f.ExcludesWithoutAddresses, "of a cell", func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder {
 			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
@@ -195,7 +189,8 @@ func (s volumeDelegation) rows(t *testing.T) {
 			sub.mustRelease(first)
 			sub.serves(at(d, 12).on(lost), "of the cell's next execution")
 			sub.mustFence(fenceCall{upTo: delegatedEnd, ends: ended(d), addresses: lost.GetAddresses(), exclusion: true})
-			sub.serves(grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active, host: healthy}, "on the first host after the Fence")
+			next := sub.give(newDelegation(delegatedEnd+1, 30))
+			sub.serves(at(next, delegatedEnd+2).on(healthy), "on the first host after the Fence")
 		})
 
 		s.halfPromotedRow(t, func(t *testing.T) (*delegated, delegatedVolume) {
@@ -215,7 +210,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 			expectCode(t, verbs.fence(t.Context(), fenceCall{upTo: delegatedEnd, ends: ended(d)}), codes.NotFound, "central's Fence of an unknown volume")
 		})
 
-		t.Run("Delegate before READY is FailedPrecondition", func(t *testing.T) {
+		t.Run("Delegate and Publish before READY are FailedPrecondition", func(t *testing.T) {
 			if s.f.Source == nil {
 				t.Skip("VolumeRuntimeFixture.Source is not set")
 			}
@@ -226,6 +221,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 			cleanup(t, s.tm, func(ctx context.Context) error { return verbs.fence(ctx, fenceCall{upTo: delegatedEnd}) })
 			if err := verbs.delegate(t.Context(), d); err != nil {
 				expectCode(t, err, codes.FailedPrecondition, "Delegate of a PROVISIONING volume")
+				expectCode(t, verbs.acquire(t.Context(), at(d, 11)), codes.FailedPrecondition, "Publish of a PROVISIONING volume")
 				return
 			}
 			// The import may have finished since: then Delegate is right.
@@ -248,14 +244,15 @@ func (s volumeDelegation) rows(t *testing.T) {
 			// The base grant's release leaves no holder up to the end: not the
 			// cell's, and not the fenced one from before.
 			sub, v = suite.subject(t), volume
-			sub.central(5, active)
-			sub.mustFence(fenceCall{upTo: 5})
+			sub.before()
 			d = sub.give(newDelegation(delegatedBase, delegatedEnd))
 			sub.serves(at(d, 11), "of the cell")
 			expectReason(t, deleteVolume(t, v.id), eristatus.ReasonInUse, "DeleteVolume of a delegated volume with a holder")
 			sub.mustRelease(at(d, 11))
 			sub.mustRelease(baseRelease(d))
-			expectOK(t, deleteVolume(t, v.id), "DeleteVolume once the base grant is released")
+			for range 2 {
+				expectOK(t, deleteVolume(t, v.id), "DeleteVolume once the base grant is released (idempotent)")
+			}
 			expectCode(t, sub.tryGive(d), codes.NotFound, "the Delegate delayed past DeleteVolume")
 		})
 
@@ -331,9 +328,9 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 		if f == nil || f.HoldPromotion == nil {
 			t.Skip("ReleaseFixture.HoldPromotion is not set")
 		}
-		first := func(a *corev1alpha1.Delegation) grantCall { return at(a, 12) }
-		central := func(*corev1alpha1.Delegation) grantCall {
-			return grantCall{id: unique("att"), epoch: preparedEnd + 1, mode: active}
+		first := func(_ *delegated, a *corev1alpha1.Delegation) grantCall { return at(a, 12) }
+		another := func(sub *delegated, _ *corev1alpha1.Delegation) grantCall {
+			return at(sub.give(newDelegation(preparedEnd+1, preparedEnd+10)), preparedEnd+2)
 		}
 		for what, row := range map[string]struct {
 			// end ends the target, by its host's word or by a call of central.
@@ -341,7 +338,7 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 			// excluded: the target's client is cut off by it.
 			excluded bool
 			// next is who writes after it.
-			next func(a *corev1alpha1.Delegation) grantCall
+			next func(sub *delegated, a *corev1alpha1.Delegation) grantCall
 		}{
 			"until its host's word": {
 				end:  func(_ *delegated, _ *corev1alpha1.Delegation, word func() error) error { return word() },
@@ -357,7 +354,7 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 				end: func(sub *delegated, b *corev1alpha1.Delegation, _ func() error) error {
 					return sub.fence(t.Context(), fenceCall{upTo: b.GetBaseEpoch()})
 				},
-				excluded: true, next: central,
+				excluded: true, next: another,
 			},
 		} {
 			t.Run(what, func(t *testing.T) {
@@ -383,8 +380,8 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 				}
 				works()
 				for range 2 {
-					expectOK(t, sub.tryAcquire(first(a)), "Publish of the first cell's next holder")
-					expectRequired(t, sub.authorize(t.Context(), first(a)), "its AuthorizeHost beside a target whose promotion began")
+					expectOK(t, sub.tryAcquire(first(sub, a)), "Publish of the first cell's next holder")
+					expectRequired(t, sub.authorize(t.Context(), first(sub, a)), "its AuthorizeHost beside a target whose promotion began")
 					sub.restart()
 				}
 
@@ -422,7 +419,7 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 						}
 					}
 				}
-				sub.serves(row.next(a), "of the next holder")
+				sub.serves(row.next(sub, a), "of the next holder")
 			})
 		}
 	})
@@ -480,17 +477,16 @@ func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable 
 	}
 }
 
-// delegatedCommit is the Commit of g; a cell's names the host its binding is of.
+// delegatedCommit is the Commit of g.
 func (n network) delegatedCommit(g grantCall) *networkruntimev1alpha1.CommitRequest {
 	req := n.commitReq(g.id, g.epoch, g.mode)
-	if req.Delegation = g.cell; g.cell != nil {
-		req.Host = n.hosts[g.epoch%2].GetHost()
-	}
+	req.Delegation = g.cell
 	return req
 }
 
 func (s networkDelegation) rows(t *testing.T) {
 	var subject network
+	var shared *[2]*corev1alpha1.HostTarget // the next subject's hosts; nil: new ones
 	addressed := advertises(t, s.f.Dial, s.tm, capability.SubjectFencing)
 	suite := delegationSuite{
 		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: true,
@@ -499,6 +495,9 @@ func (s networkDelegation) rows(t *testing.T) {
 			n := s.newNetwork(t)
 			for i := range n.hosts {
 				n.hosts[i] = testHost()
+				if shared != nil {
+					n.hosts[i] = proto.CloneOf(shared[i])
+				}
 				if s.f.BindingAt != nil {
 					n.bindings[i] = s.f.BindingAt(t, n.subject, n.hosts[i].GetAddresses()[0])
 				}
@@ -520,6 +519,13 @@ func (s networkDelegation) rows(t *testing.T) {
 		return sub, subject, d, holder
 	}
 
+	subjectFencingRow(t, suite, addressed, func(t *testing.T, _ *delegated) *delegated {
+		t.Helper()
+		hosts := subject.hosts
+		shared = &hosts
+		defer func() { shared = nil }()
+		return suite.subject(t)
+	})
 	delegationRows(t, suite, func(t *testing.T) {
 		t.Run("a cell's Commit again with another binding is CONFLICT, and the first stays", func(t *testing.T) {
 			sub, n, _, holder := held(t)
@@ -661,7 +667,7 @@ func (s networkDelegation) rows(t *testing.T) {
 			switch {
 			case s.f.BindingAt != nil && addressed:
 			case addressed && len(s.newNetwork(t).bindings[0]) > 0:
-				t.Fatalf("the backend advertises %s and has bindings, so the fixture's BindingAt is required", capability.Delegation)
+				t.Fatalf("the backend advertises %s and has bindings, so the fixture's BindingAt is required", capability.SubjectFencing)
 			default:
 				t.Skip("the backend's bindings are empty, or it is given no address to hold them against")
 			}

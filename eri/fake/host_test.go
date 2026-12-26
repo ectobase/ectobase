@@ -69,25 +69,26 @@ func TestServeAcceptsTB(t *testing.T) {
 // A volumeprovider's tests check that a backend ends empty.
 func TestVolumeRuntimeIDs(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
-
-	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); err != nil {
-		t.Fatalf("CreateVolume: %v", err)
-	}
+	c := newDelegatedVolume(t, f)
 	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
-		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef,
 	}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if got := f.VolumeIDs(); !slices.Equal(got, []string{"vol"}) {
 		t.Fatalf("VolumeIDs = %v, want [vol]", got)
 	}
-	if got := f.AttachmentIDs(); !slices.Equal(got, []string{"att"}) {
-		t.Fatalf("AttachmentIDs = %v, want [att]", got)
+	if got := f.AttachmentIDs(); !slices.Equal(got, []string{"g.11"}) {
+		t.Fatalf("AttachmentIDs = %v, want [g.11]", got)
 	}
 
-	if _, err := c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1}); err != nil {
-		t.Fatalf("Unpublish: %v", err)
+	for _, req := range []*volumeruntimev1alpha1.UnpublishRequest{
+		{AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Delegation: cellRef},
+		{AttachmentId: "g", VolumeId: "vol", Epoch: 10, EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: "a1", UpToEpoch: 20}},
+	} {
+		if _, err := c.Unpublish(t.Context(), req); err != nil {
+			t.Fatalf("Unpublish of %s: %v", req.GetAttachmentId(), err)
+		}
 	}
 	if _, err := c.DeleteVolume(t.Context(), &volumeruntimev1alpha1.DeleteVolumeRequest{VolumeId: "vol"}); err != nil {
 		t.Fatalf("DeleteVolume: %v", err)

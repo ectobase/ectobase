@@ -24,24 +24,21 @@ import (
 // checks AuthorizeHost itself; here are the refusals it has no hook for.
 func TestAuthorizedStage(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	c := newDelegatedVolume(t, f)
 	plugin := fake.NewVolumePlugin()
 	plugin.Authority, plugin.CheckCredential = f.Hosts, f.CheckCredential
 	p := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, plugin.Register))
-	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}); err != nil {
+	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
 	generation := subject.NewGeneration(plugin.Boot())
 	bind := func(hostUID string, revision int64) *volumeruntimev1alpha1.AuthorizeHostRequest {
-		return &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		return &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef,
 			Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: hostUID, Generation: generation}, Addresses: []string{"192.0.2.1"},
-			CellUid: "cell", InstanceUid: "inst", MachineEpoch: 1, BindingRevision: revision}
+			CellUid: "c1", InstanceUid: "inst", MachineEpoch: 1, BindingRevision: revision}
 	}
 	stage := func(hostUID string, credential []byte) error {
-		_, err := p.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1,
+		_, err := p.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: "g.11", VolumeId: "vol", Epoch: 11,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: hostUID, Generation: generation},
 			Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol", Credential: credential}})
 		return err
@@ -90,7 +87,7 @@ func TestAuthorizedStage(t *testing.T) {
 	}
 	want := bind("u2", 2)
 	want.Host.Generation = "" // which the fake ignores
-	if got := f.Authorization("att"); !proto.Equal(got, want) {
+	if got := f.Authorization("g.11"); !proto.Equal(got, want) {
 		t.Errorf("Authorization = %v", got)
 	}
 	incomplete := bind("u2", 2)

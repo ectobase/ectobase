@@ -113,6 +113,67 @@ func TestRecordAuthorizeOfAnotherCell(t *testing.T) {
 	}
 }
 
+// TestRecordOfNobodysCall: who names no delegation holds nothing, whatever is on
+// record.
+func TestRecordOfNobodysCall(t *testing.T) {
+	ended := heldBy(11)
+	ended.FencedUpTo, ended.Delegation.Ended = 20, true
+	for what, c := range map[string]struct {
+		st   *subject.SubjectState
+		want string
+	}{
+		"without a record":    {nil, eristatus.ReasonNotDelegated},
+		"after a delegation":  {ended, eristatus.ReasonNotDelegated},
+		"beside a delegation": {heldBy(11), eristatus.ReasonDelegatedToAnother},
+	} {
+		for verb, call := range map[string]func(*subject.Record, int64) error{
+			"Acquire": func(r *subject.Record, epoch int64) error {
+				req := publish(epoch)
+				req.Delegation = nil
+				return r.Acquire(req)
+			},
+			"Authorize": func(r *subject.Record, epoch int64) error {
+				req := authorize(epoch)
+				req.Delegation = nil
+				return r.Authorize(req)
+			},
+			"Promote": func(r *subject.Record, epoch int64) error {
+				return r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: attachment(epoch), Epoch: epoch})
+			},
+		} {
+			for _, epoch := range []int64{1, 11, 12, 21} {
+				rec := load(t, c.st)
+				before := rec.State()
+				checkExpect(t, call(rec, epoch), reason(c.want), fmt.Sprintf("%s at %d %s", verb, epoch, what))
+				if got := rec.State(); !reflect.DeepEqual(got, before) {
+					t.Errorf("%s at %d %s left %+v", verb, epoch, what, got)
+				}
+			}
+		}
+	}
+}
+
+// TestRecordDelegateBesideAHolder: no call makes a holder without a delegation any
+// more. A record that has one takes no delegation before it is released or fenced.
+func TestRecordDelegateBesideAHolder(t *testing.T) {
+	held := func(epoch int64) *subject.SubjectState {
+		return &subject.SubjectState{Version: 1, Active: epoch, ActiveID: "a", Holders: map[string]subject.HolderState{"a": {Epoch: epoch, Mode: subject.Active}}}
+	}
+	for epoch, want := range map[int64]string{5: eristatus.ReasonInUse, 10: eristatus.ReasonStaleEpoch, 11: eristatus.ReasonStaleEpoch} {
+		checkExpect(t, load(t, held(epoch)).Delegate(delegated), reason(want), fmt.Sprintf("delegating beside a holder at %d", epoch))
+	}
+	doubted := held(5)
+	doubted.Version = 4
+	h := doubted.Holders["a"]
+	h.Doubt = "h1"
+	doubted.Holders["a"] = h
+	checkExpect(t, load(t, doubted).Delegate(delegated), reason(eristatus.ReasonInUse), "delegating beside a doubt")
+	rec := load(t, held(5))
+	_, err := rec.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 5})
+	must(t, err)
+	must(t, rec.Delegate(delegated))
+}
+
 // TestRecordReleased: Release names what the backend gives up.
 func TestRecordReleased(t *testing.T) {
 	unpublish := func(id string, epoch int64, ref *corev1alpha1.DelegationRef, ends *corev1alpha1.EndedDelegation) *volumeruntimev1alpha1.UnpublishRequest {
@@ -202,7 +263,8 @@ func TestRecordState(t *testing.T) {
 	}
 	// Without one the state is that of an earlier release.
 	plain := load(t, nil)
-	must(t, plain.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: "a", Epoch: 1, Mode: activeMode}))
+	_, err = plain.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 1})
+	must(t, err)
 	if st := plain.State(); st.Version != 1 {
 		t.Errorf("a state without a delegation has version %d, want 1", st.Version)
 	}

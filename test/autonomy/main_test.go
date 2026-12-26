@@ -76,9 +76,9 @@ func ensureCentral(ctx context.Context) {
 }
 
 var _ = Describe("the monitor", func() {
-	It("fails on a second holder, and on a watermark that goes down", func(ctx SpecContext) {
+	It("fails on a second holder, and on a watermark that goes down", func() {
 		m := newMonitor(func() bool { return true })
-		violate(ctx, m)
+		violate(m)
 		Expect(m.violations()).To(ConsistOf(
 			"the storage backend has 2 holders of v that are not fenced: a.1, a.2",
 			"the watermark of v at the storage backend went from 5 down to 3",

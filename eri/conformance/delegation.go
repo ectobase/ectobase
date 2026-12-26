@@ -20,10 +20,9 @@ import (
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 )
 
-// The delegation rows check core.Delegation, of every backend that reports
-// eri.ectobase.dev/delegation: what Delegate answers, what a cell's call does
-// and what central's does, by what the backend has on record. "The holder
-// stays" means that its next call is served.
+// The delegation rows check core.Delegation, of every backend: what Delegate
+// answers, what a cell's call does and what central's does, by what the backend
+// has on record. "The holder stays" means that its next call is served.
 //
 // Of the provider boundary's eight cases, a backend answers seven, and the rows
 // cover them: a subject delegated to another cell, a Fence above the own range,
@@ -191,12 +190,16 @@ func (d *delegated) tryAcquire(c grantCall) error {
 	return d.acquire(d.t.Context(), c)
 }
 
-// central acquires a new attachment of central's at epoch in mode.
-func (d *delegated) central(epoch int64, mode corev1alpha1.GrantMode) grantCall {
+// before gives the subject an earlier delegation, of the epochs 2 to 8, whose cell
+// held it at 5. It has ended, and its attachment is fenced and not released.
+func (d *delegated) before() (earlier *corev1alpha1.Delegation, older grantCall) {
 	d.t.Helper()
-	c := grantCall{id: unique("att"), epoch: epoch, mode: mode}
-	expectOK(d.t, d.tryAcquire(c), "central's "+d.suite.acquireVerb)
-	return c
+	earlier = d.give(newDelegation(1, 8))
+	older = at(earlier, 5)
+	d.serves(older, "of an earlier cell")
+	d.mustFence(fenceCall{upTo: 8, ends: ended(earlier)})
+	older.cell = nil
+	return earlier, older
 }
 
 // serves checks that c holds the subject: its calls are served.
@@ -305,12 +308,8 @@ func advertises(t *testing.T, dial Dialer, tm timing, key string) bool {
 // are the service's own.
 func delegationRows(t *testing.T, s delegationSuite, extra func(t *testing.T)) {
 	t.Run("delegation", func(t *testing.T) {
-		if !advertises(t, s.dial, s.tm, capability.Delegation) {
-			sub := s.newSubject(t)(t)
-			expectCode(t, sub.delegate(t.Context(), newDelegation(delegatedBase, delegatedEnd)), codes.Unimplemented,
-				"Delegate of a backend without "+capability.Delegation)
-			t.Skipf("the backend does not advertise %s", capability.Delegation)
-		}
+		requireDelegation(t, advertises(t, s.dial, s.tm, capability.Delegation))
+		epochRows(t, s)
 		delegateRows(t, s)
 		cellRows(t, s)
 		addressRows(t, s)
@@ -320,6 +319,17 @@ func delegationRows(t *testing.T, s delegationSuite, extra func(t *testing.T)) {
 		restartRows(t, s)
 		extra(t)
 	})
+}
+
+// requireDelegation fails a backend that does not report the capability: it is a duty.
+func requireDelegation(t interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}, advertised bool) {
+	t.Helper()
+	if !advertised {
+		t.Fatalf("the endpoint does not report %s, which every VolumeRuntime and NetworkRuntime has to", capability.Delegation)
+	}
 }
 
 // delegateRows checks what Delegate answers.
@@ -406,35 +416,15 @@ func delegateRows(t *testing.T, s delegationSuite) {
 		sub.give(newDelegation(11, 20))
 	})
 
-	t.Run("Delegate at or below the active epoch is STALE_EPOCH", func(t *testing.T) {
+	t.Run("Delegate beside the holders of an ended delegation is OK", func(t *testing.T) {
+		// Nobody has to have released them: they are fenced.
 		sub := s.subject(t)
-		a := sub.central(10, active)
-		expectRefused(t, sub.tryGive(newDelegation(9, 20)), eristatus.ReasonStaleEpoch, "Delegate below a holder")
-		expectRefused(t, sub.tryGive(newDelegation(10, 20)), eristatus.ReasonStaleEpoch, "Delegate at a holder's epoch")
-		sub.mustRelease(a)
-		expectRefused(t, sub.tryGive(newDelegation(10, 20)), eristatus.ReasonStaleEpoch, "Delegate at a released holder's epoch")
-		sub.give(newDelegation(11, 20))
-	})
-
-	t.Run("Delegate is IN_USE while a holder is neither released nor fenced", func(t *testing.T) {
-		sub := s.subject(t)
-		a := sub.central(5, active)
-		sub.central(6, target)
-		d := newDelegation(delegatedBase, delegatedEnd)
-		expectRefused(t, sub.tryGive(d), eristatus.ReasonInUse, "Delegate beside two holders")
-		sub.mustRelease(a)
-		expectRefused(t, sub.tryGive(d), eristatus.ReasonInUse, "Delegate beside a migration target")
-		sub.mustFence(fenceCall{upTo: 6})
-		sub.give(d)
-
-		sub = s.subject(t)
-		old := sub.central(4, active)
-		sub.central(5, active)
-		sub.mustFence(fenceCall{upTo: 4})
-		expectRefused(t, sub.tryGive(d), eristatus.ReasonInUse, "Delegate beside a holder above the watermark")
-		sub.mustRelease(old)
-		sub.mustFence(fenceCall{upTo: 5})
-		sub.give(d)
+		first := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		sub.serves(at(first, 11), "of the cell")
+		sub.serves(targetAt(first, 12), "of its migration target")
+		sub.mustFence(fenceCall{upTo: delegatedEnd})
+		next := sub.give(newDelegation(delegatedEnd+1, 30))
+		sub.serves(at(next, delegatedEnd+2), "of the next cell")
 	})
 }
 
@@ -547,13 +537,36 @@ func cellRows(t *testing.T, s delegationSuite) {
 		sub := s.subject(t)
 		d := newDelegation(delegatedBase, delegatedEnd)
 		sub.allRefused(sub.every(at(d, 11)), eristatus.ReasonNotDelegated, "of a cell on a new subject")
-		a := sub.central(5, active)
-		sub.allRefused(sub.every(at(d, 11)), eristatus.ReasonNotDelegated, "of a cell beside central's holder")
-		sub.serves(a, "of central, after a cell's refused calls")
-		sub.mustRelease(a)
+		sub.mustFence(fenceCall{upTo: 5})
+		sub.allRefused(sub.every(at(d, 11)), eristatus.ReasonNotDelegated, "of a cell on a subject that central fenced")
 		// The refused calls left neither a holder nor a tombstone.
 		sub.give(d)
 		sub.serves(at(d, 11), "of the cell, once delegated")
+	})
+
+	t.Run("nobody holds a subject without a delegation: NOT_DELEGATED, or DELEGATED_TO_ANOTHER beside one", func(t *testing.T) {
+		sub := s.subject(t)
+		d := newDelegation(delegatedBase, delegatedEnd)
+		nobody := func(when, reason string) {
+			t.Helper()
+			for _, epoch := range []int64{1, 11, delegatedEnd, 100} {
+				for _, mode := range []corev1alpha1.GrantMode{active, target} {
+					// Under a name of its own, and under the cell's.
+					for _, id := range []string{unique("att"), at(d, epoch).id} {
+						sub.allRefused(sub.taking(grantCall{id: id, epoch: epoch, mode: mode}), reason, "without a delegation, "+when)
+					}
+				}
+			}
+		}
+		nobody("on a new subject", eristatus.ReasonNotDelegated)
+		// They left nothing.
+		sub.give(d)
+		held := at(d, 11)
+		sub.serves(held, "of the cell")
+		nobody("beside the cell's holder", eristatus.ReasonDelegatedToAnother)
+		sub.serves(held, "after the refused calls")
+		sub.mustFence(fenceCall{upTo: delegatedEnd})
+		nobody("after the delegation ended", eristatus.ReasonNotDelegated)
 	})
 
 	t.Run("a call of another cell or assignment is DELEGATED_TO_ANOTHER, and says not whose", func(t *testing.T) {
@@ -668,8 +681,7 @@ func cellRows(t *testing.T, s delegationSuite) {
 
 	t.Run("a cell names no attachment but its own of the epoch", func(t *testing.T) {
 		sub := s.subject(t)
-		older := sub.central(5, active)
-		sub.mustFence(fenceCall{upTo: 5})
+		_, older := sub.before()
 		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
 		held := at(d, 11)
 		sub.serves(held, "of the cell")
@@ -677,7 +689,7 @@ func cellRows(t *testing.T, s delegationSuite) {
 			"another base grant's":     at(newDelegation(delegatedBase, delegatedEnd), 12).id,
 			"its own of another epoch": held.id,
 			"its base grant":           d.GetBaseAttachmentId(),
-			"central's":                older.id,
+			"an earlier cell's":        older.id,
 			"one with a longer name":   at(d, 12).id + "0",
 		} {
 			c := grantCall{id: id, epoch: 12, mode: active, cell: ref(d)}
@@ -881,13 +893,12 @@ func migrationRows(t *testing.T, s delegationSuite) {
 // centralRows checks central's calls that leave an active delegation active.
 func centralRows(t *testing.T, s delegationSuite) {
 	acq, rel := s.acquireVerb, s.releaseVerb
-	// held is a subject with an older, fenced attachment of central's and a
+	// held is a subject with an older, fenced attachment of an earlier cell and a
 	// delegation whose cell holds it at 11.
 	held := func(t *testing.T) (sub *delegated, older grantCall, d *corev1alpha1.Delegation, holder grantCall) {
 		t.Helper()
 		sub = s.subject(t)
-		older = sub.central(5, active)
-		sub.mustFence(fenceCall{upTo: 5})
+		_, older = sub.before()
 		d = sub.give(newDelegation(delegatedBase, delegatedEnd))
 		holder = at(d, 11)
 		sub.serves(holder, "of the cell")
@@ -961,7 +972,7 @@ func centralRows(t *testing.T, s delegationSuite) {
 // endRows checks central's calls that end a delegation, or name one that is
 // over.
 func endRows(t *testing.T, s delegationSuite) {
-	acq, rel := s.acquireVerb, s.releaseVerb
+	rel := s.releaseVerb
 
 	t.Run("central's Fence at the end or above ends the delegation", func(t *testing.T) {
 		for _, upTo := range []int64{delegatedEnd, delegatedEnd + 3} {
@@ -979,8 +990,14 @@ func endRows(t *testing.T, s delegationSuite) {
 				sub.allRefused(sub.taking(at(d, 11)), eristatus.ReasonDelegationEnded, "of the revoked cell")
 				sub.allRefused(sub.taking(at(d, 12)), eristatus.ReasonDelegationEnded, "of the revoked cell")
 				expectRefused(t, sub.tryGive(d), eristatus.ReasonDelegationEnded, "the delayed Delegate")
-				expectRefused(t, sub.tryAcquire(grantCall{id: unique("att"), epoch: upTo, mode: active}), eristatus.ReasonFenced, "central's "+acq+" at the watermark")
-				sub.serves(sub.central(upTo+1, active), "of central, above the watermark")
+				// The watermark is the Fence's, also where that is above the end.
+				reason := eristatus.ReasonDelegationEnded
+				if upTo > delegatedEnd {
+					reason = eristatus.ReasonFenced
+				}
+				expectRefused(t, sub.tryGive(newDelegation(upTo, upTo+5)), reason, "Delegate from the watermark")
+				next := sub.give(newDelegation(upTo+1, upTo+5))
+				sub.serves(at(next, upTo+2), "of the next cell, above the watermark")
 			}
 		}
 	})
@@ -1000,8 +1017,9 @@ func endRows(t *testing.T, s delegationSuite) {
 			sub.mustRelease(baseRelease(d))
 		}
 		expectRefused(t, sub.tryGive(d), eristatus.ReasonDelegationEnded, "the Delegate its "+rel+" overtook")
-		expectRefused(t, sub.tryAcquire(grantCall{id: unique("att"), epoch: delegatedEnd, mode: active}), eristatus.ReasonFenced, "central's "+acq+" at the end")
-		sub.serves(sub.central(delegatedEnd+1, active), "of central, above the end")
+		expectRefused(t, sub.tryGive(newDelegation(delegatedEnd, 30)), eristatus.ReasonDelegationEnded, "Delegate from the end")
+		next := sub.give(newDelegation(delegatedEnd+1, 30))
+		sub.serves(at(next, delegatedEnd+2), "of the next cell")
 	})
 
 	t.Run(rel+" with ends_delegation ends the delegation and releases its attachments", func(t *testing.T) {
@@ -1018,7 +1036,7 @@ func endRows(t *testing.T, s delegationSuite) {
 			sub.mustRelease(baseRelease(d))
 		}
 		sub.allRefused(sub.taking(held), eristatus.ReasonDelegationEnded, "of the cell")
-		expectRefused(t, sub.tryAcquire(grantCall{id: unique("att"), epoch: delegatedEnd, mode: active}), eristatus.ReasonFenced, "central's "+acq+" at the end")
+		expectRefused(t, sub.tryGive(newDelegation(delegatedEnd, 30)), eristatus.ReasonDelegationEnded, "Delegate from the end")
 		// Nothing holds the subject any more.
 		next := sub.give(newDelegation(delegatedEnd+1, 30))
 		sub.serves(at(next, delegatedEnd+2), "of the next cell")
@@ -1103,7 +1121,7 @@ func requireRestart(t interface {
 }, restart func(*testing.T)) {
 	t.Helper()
 	if restart == nil {
-		t.Fatalf("the backend advertises %s, so the fixture's Restart is required", capability.Delegation)
+		t.Fatalf("the fixture's Restart is required: every backend keeps its delegations over a restart")
 	}
 }
 

@@ -166,9 +166,16 @@ func takeoverRows(t *testing.T, s delegationSuite) {
 		sub.over(b, "after central's Fence at its base epoch")
 		sub.allRefused(sub.taking(at(a, 11)), eristatus.ReasonDelegationEnded, "of the first cell after central's Fence")
 
-		// Central's new run is above both ranges.
-		sub.serves(grantCall{id: unique("att"), epoch: 31, mode: active}, "of central, above both ranges")
-		sub.over(b, "beside central's new run")
+		// The Machine's next delegation is above both ranges.
+		c := sub.give(newDelegation(31, 40))
+		sub.serves(at(c, 32), "of the next cell, above both ranges")
+		for _, v := range sub.taking(at(b, 22)) {
+			if err := v.call(); err == nil {
+				t.Fatalf("%s under the ended one is OK beside the next", v.name)
+			}
+		}
+		sub.mustRelease(at(b, 22))
+		sub.serves(at(c, 32), "after the late calls under the ended one")
 	})
 
 	t.Run("a target that central's Fence cut off stands in the way of no later move", func(t *testing.T) {

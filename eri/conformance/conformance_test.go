@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -79,12 +80,27 @@ func TestSecretsCollectsTheDebugRedactFields(t *testing.T) {
 type recorder struct {
 	cleanups []func()
 	errors   []string
+	fatal    string
 }
 
 func (r *recorder) Helper()          {}
 func (r *recorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
 func (r *recorder) Errorf(f string, args ...any) {
 	r.errors = append(r.errors, fmt.Sprintf(f, args...))
+}
+
+func (r *recorder) Fatalf(f string, args ...any) { r.fatal = fmt.Sprintf(f, args...) }
+
+// TestDelegationIsADuty: the suite of a VolumeRuntime or NetworkRuntime fails at an
+// endpoint that does not report delegation. It skips nothing for it.
+func TestDelegationIsADuty(t *testing.T) {
+	for _, reported := range []bool{true, false} {
+		r := &recorder{}
+		requireDelegation(r, reported)
+		if failed := strings.Contains(r.fatal, capability.Delegation); failed == reported {
+			t.Errorf("reported %v: failed with %q", reported, r.fatal)
+		}
+	}
 }
 
 func TestCleanupReportsAFailedRelease(t *testing.T) {

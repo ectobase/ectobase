@@ -110,10 +110,11 @@ const (
 	// was revoked, or its grant released. It never becomes active again, so
 	// the call is never repeated.
 	// NOT_DELEGATED: a cell's call on a subject no delegation is on record
-	// for. The call is repeated only once Delegate was answered.
+	// for, repeated only once Delegate was answered; or a call that needs a
+	// delegation and names none.
 	// DELEGATED_TO_ANOTHER: an active delegation is on record and the call is
-	// not made under it: another cell's or assignment's, or central's own. It
-	// does not say whose.
+	// not made under it: another cell's or assignment's, or one that names none.
+	// It does not say whose.
 	// DELEGATED_RANGE_NOT_COVERED: central's Fence ends within the active
 	// delegation, at its base_epoch or above but short of its end; nothing was
 	// fenced. DelegatedUpToEpoch is the end a Fence must reach. One that ends
@@ -216,7 +217,7 @@ func DelegationEnded(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonDelegationEnded, format, args...)
 }
 
-// NotDelegated refuses a cell's call on a subject without a delegation.
+// NotDelegated refuses a call that needs a delegation on a subject without one.
 func NotDelegated(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonNotDelegated, format, args...)
 }

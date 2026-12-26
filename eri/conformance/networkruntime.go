@@ -4,7 +4,6 @@
 package conformance
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -35,30 +34,26 @@ type NetworkRuntimeFixture struct {
 	MaxEpoch int64
 	// BindingAt returns the binding the provider's NetworkPlugin would answer
 	// for an attachment of subject on a host whose storage-network address is
-	// address: the same bytes every time. The delegation rows commit with it
-	// in place of SourceBinding and TargetBinding, on hosts assessed with those
-	// addresses, and check that a cell's Commit with another host's binding is
-	// refused. Required of a backend that advertises delegation and
-	// subject-fencing, unless its bindings are empty.
+	// address: the same bytes every time. The suite commits with it in place of
+	// SourceBinding and TargetBinding, on hosts assessed with those addresses,
+	// and checks that a cell's Commit with another host's binding is refused.
+	// Required of a backend that advertises subject-fencing, unless its bindings
+	// are empty.
 	BindingAt func(t *testing.T, subject *corev1alpha1.NetworkSubject, address string) []byte
 	// Restart restarts the backend's process on the same storage and returns
-	// once it serves again; the suite dials again after it. Required of a
-	// backend that advertises delegation or subject-fencing.
+	// once it serves again; the suite dials again after it. Required.
 	Restart func(t *testing.T)
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
 
 // network is a subject with what its attachments commit: their context, and
-// their binding on each host, by the parity of the epoch. hosts are those of
-// the delegation rows.
+// their binding on each of its hosts, by the parity of the epoch.
 type network struct {
 	subject  *corev1alpha1.NetworkSubject
 	context  []byte
 	bindings [2][]byte
-	// bound are the hosts it commits to outside the delegation rows.
-	bound [2]*corev1alpha1.HostIncarnation
-	hosts [2]*corev1alpha1.HostTarget
+	hosts    [2]*corev1alpha1.HostTarget
 }
 
 // commitReq commits attachment id at epoch in mode, with the binding of the
@@ -66,14 +61,14 @@ type network struct {
 func (n network) commitReq(id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
 	return &networkruntimev1alpha1.CommitRequest{
 		AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
-		Binding: n.bindings[epoch%2], Host: n.bound[epoch%2],
+		Binding: n.bindings[epoch%2], Host: n.hosts[epoch%2].GetHost(),
 	}
 }
 
 // NetworkRuntime checks a NetworkRuntime endpoint against ERI spec §3, as
 // revised by §7. It is backend tier: Commit acquires, Withdraw cleans up, and
-// Fence fences. The delegation rows run against a backend that reports the
-// delegation capability; one that does not must refuse Delegate.
+// Fence fences, and all of them are a cell's. A backend that does not report the
+// delegation capability fails.
 func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	required(t, "NetworkRuntimeFixture", "Dial", f.Dial == nil)
 	required(t, "NetworkRuntimeFixture", "NewContext", f.NewContext == nil)
@@ -85,7 +80,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
 	newNetwork := func(t *testing.T) network {
-		n := network{subject: newNetworkSubject(), bound: [2]*corev1alpha1.HostIncarnation{testIncarnation(), testIncarnation()}}
+		n := network{subject: newNetworkSubject()}
 		n.context = f.NewContext(t, n.subject)
 		for i, binding := range []func(*testing.T, *corev1alpha1.NetworkSubject) []byte{f.TargetBinding, f.SourceBinding} {
 			if binding != nil {
@@ -94,46 +89,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		}
 		return n
 	}
-	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
-		t.Helper()
-		c := client(t)
-		cleanup(t, tm, func(ctx context.Context) error {
-			_, err := c.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
-			return err
-		})
-		_, err := c.Commit(t.Context(), req)
-		return err
-	}
-
-	t.Run("Commit with the same binding is idempotent", func(t *testing.T) {
-		req := newNetwork(t).commitReq(unique("att"), 1, active)
-		expectOK(t, commit(t, req), "Commit")
-		expectOK(t, commit(t, req), "repeated Commit")
-	})
-
-	grantRows(t, grants[network]{
-		tier:        backendTier,
-		acquireVerb: "Commit",
-		releaseVerb: "Withdraw",
-		newSubject:  newNetwork,
-		acquire: func(t *testing.T, n network, id string, epoch int64, mode corev1alpha1.GrantMode) error {
-			return commit(t, n.commitReq(id, epoch, mode))
-		},
-		release: func(t *testing.T, n network, id string, epoch int64) error {
-			_, err := client(t).Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
-			return err
-		},
-		promote: func(t *testing.T, n network, id string, epoch int64) error {
-			_, err := client(t).Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
-			return err
-		},
-		fence: func(t *testing.T, n network, upTo int64) error {
-			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
-			return err
-		},
-	})
-
-	subjectFencingRow(t, f, tm, client, newNetwork, commit)
 	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
 }
 
@@ -141,46 +96,35 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 // names no host cuts off the active holder and a live migration's target, for
 // good, and nothing else on their hosts. What the hosts then do with the traffic
 // the suite cannot see: that is the provider's to test.
-func subjectFencingRow(t *testing.T, f NetworkRuntimeFixture, tm timing, client func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient,
-	newNetwork func(t *testing.T) network, commit func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error) {
+func subjectFencingRow(t *testing.T, s delegationSuite, advertised bool, onHostsOf func(t *testing.T, one *delegated) *delegated) {
 	t.Run("a Fence that names no host cuts off the subject's holders for good, and nobody beside them", func(t *testing.T) {
-		if !advertises(t, f.Dial, tm, capability.SubjectFencing) {
+		if !advertised {
 			t.Skipf("the NetworkRuntime does not advertise %s", capability.SubjectFencing)
 		}
-		if f.Restart == nil {
-			t.Fatalf("the endpoint reports %s, so the fixture's Restart is required", capability.SubjectFencing)
-		}
-		n, beside := newNetwork(t), newNetwork(t)
-		beside.bound = n.bound
-		source, to := n.commitReq(unique("att"), 1, active), n.commitReq(unique("att"), 2, target)
-		other := beside.commitReq(unique("att"), 1, active)
-		for _, req := range []*networkruntimev1alpha1.CommitRequest{source, to, other} {
-			expectOK(t, commit(t, req), "Commit")
-		}
-		fence := func(when string) {
-			t.Helper()
-			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: 2, Reason: "HostLost"})
-			expectOK(t, err, "Fence "+when)
-		}
+		sub := s.subject(t)
+		beside := onHostsOf(t, sub)
+		d, theirs := sub.give(newDelegation(delegatedBase, delegatedEnd)), beside.give(newDelegation(delegatedBase, delegatedEnd))
+		source, to := at(d, 11), targetAt(d, 12)
+		sub.serves(source, "of the active holder")
+		sub.serves(to, "of the target")
+		beside.serves(at(theirs, 11), "of another subject on the same host")
 		out := func(when string) {
 			t.Helper()
-			for what, req := range map[string]*networkruntimev1alpha1.CommitRequest{
-				"the active holder's late Commit": source, "the target's late Commit": to, "another Commit at a fenced epoch": n.commitReq(unique("att"), 2, active),
-			} {
-				expectReason(t, commit(t, req), eristatus.ReasonFenced, what+" "+when)
+			for what, c := range map[string]grantCall{"the active holder's late Commit": source, "the target's late Commit": to, "the target's late Commit as ACTIVE": at(d, 12)} {
+				expectRefused(t, sub.tryAcquire(c), eristatus.ReasonFenced, what+" "+when)
 			}
-			_, err := client(t).Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: to.GetAttachmentId(), Subject: n.subject, Epoch: 2})
-			expectReason(t, err, eristatus.ReasonFenced, "the target's Promote "+when)
-			expectOK(t, commit(t, other), "the Commit of another subject on the same host "+when)
+			expectRefused(t, sub.promote(t.Context(), to), eristatus.ReasonFenced, "the target's Promote "+when)
+			beside.serves(at(theirs, 11), "of another subject on the same host "+when)
 		}
-		fence("up to the target's epoch")
+		sub.mustFence(fenceCall{upTo: 12, cell: ref(d)})
 		out("after the Fence")
-		f.Restart(t)
+		sub.restart()
+		beside.delegable = beside.connect(t)
 		out("after a restart")
-		next := n.commitReq(unique("att"), 3, active)
-		expectOK(t, commit(t, next), "the next holder's Commit")
-		fence("again")
+		next := at(d, 13)
+		sub.serves(next, "of the next holder")
+		sub.mustFence(fenceCall{upTo: 12, cell: ref(d)})
 		out("beside the next holder")
-		expectOK(t, commit(t, next), "the next holder's Commit again")
+		sub.serves(next, "of the next holder again")
 	})
 }

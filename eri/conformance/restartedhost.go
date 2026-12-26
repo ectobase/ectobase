@@ -27,8 +27,7 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 	}
 	unpublish := func(t *testing.T, h held, signed []*corev1alpha1.SignedStatement) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 		t.Helper()
-		b := h.binding
-		return s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(), Statements: signed})
+		return s.raw(t).Unpublish(t.Context(), unpublishReq(h.binding, signed...))
 	}
 	authorize := func(t *testing.T, req *volumeruntimev1alpha1.AuthorizeHostRequest) ([]byte, error) {
 		t.Helper()
@@ -53,10 +52,9 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 			if !resp.GetExcluded() || resp.GetFenced() || resp.GetOutcome() != unsure {
 				t.Fatalf("Unpublish answers %v, want excluded, not fenced, and UNSURE", resp)
 			}
-			pub := publishReq(unique("att"), b.GetVolumeId(), b.GetEpoch()+1, active)
-			_, err = s.publish(t, pub)
+			_, err = s.publish(t, h.vol.publishReq(b.GetEpoch()+1, active))
 			expectOK(t, err, "Publish of the next holder")
-			next := onTheSameHost(authorizeReq(pub.GetAttachmentId(), b.GetVolumeId(), pub.GetEpoch(), active, nil), b)
+			next := onTheSameHost(h.vol.authorizeReq(b.GetEpoch()+1, active), b)
 			credential, err := authorize(t, next)
 			expectOK(t, err, "AuthorizeHost of the next holder")
 			return next, credential, nil
@@ -72,7 +70,7 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 		for name, settled := range map[string]bool{"": false, ", settled": true} {
 			t.Run("a host that restarted gets the volume back at "+way+name+", and what it had before stays out", func(t *testing.T) {
 				vol := s.newVolume(t)
-				h := s.hold(t, vol, 1, active)
+				h := s.hold(t, vol, 11, active)
 				var old string
 				if clients {
 					old = f.Connect(t, h.binding, h.credential)
@@ -81,7 +79,7 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 				s.stays(t, h, "before its host said anything")
 
 				if clients && f.HoldExclusion != nil {
-					works := f.HoldExclusion(t, vol)
+					works := f.HoldExclusion(t, vol.id)
 					t.Cleanup(works)
 					for range 2 {
 						if _, _, err := end(t, h, over(t, h.binding, settled)); err == nil {
@@ -111,7 +109,7 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 				}
 				if clients {
 					client := f.Connect(t, next, credential)
-					if out := f.Exclusions(t, vol); len(out) != 1 || out[0] != old || client == old {
+					if out := f.Exclusions(t, vol.id); len(out) != 1 || out[0] != old || client == old {
 						t.Fatalf("the backend keeps %q excluded, want only %q, the client of the boot before; the next one is %q", out, old, client)
 					}
 					st := releaseOf(next, flushed, client)
@@ -123,7 +121,7 @@ func restartedHostRows(t *testing.T, s releaseSuite) {
 	}
 
 	t.Run("the word that a host restarted ends no other binding", func(t *testing.T) {
-		h := s.hold(t, s.newVolume(t), 1, active)
+		h := s.hold(t, s.newVolume(t), 11, active)
 		other := proto.CloneOf(h.binding)
 		other.BindingRevision++
 		_, err := unpublish(t, h, over(t, other, false))

@@ -76,12 +76,12 @@
 // of one call, and a delayed copy of an earlier call, sent after the call
 // that released or superseded what it sets up, never recreates it.
 //
-// The delegation rows run on both backend services, when the endpoint reports
-// eri.ectobase.dev/delegation. They check what the backend answers from its
-// record of the delegation: Delegate, a cell's calls and central's. Such a
-// backend's fixture has a Restart, and a NetworkRuntime's a BindingAt if its
-// bindings are not empty: without them the suite fails. Without the capability
-// one row checks that Delegate is Unimplemented, and the others are skipped.
+// The delegation rows run on both backend services. They check what the backend
+// answers from its record of the delegation: Delegate, a cell's calls and
+// central's. The other rows on a holder of a subject are a cell's calls too. A
+// backend fails the suite without the capability eri.ectobase.dev/delegation, and
+// without a Restart in its fixture; a NetworkRuntime also without a BindingAt, if
+// it is told the hosts' addresses and its bindings are not empty.
 // Two things a backend cannot check are not rows, but the provider process's:
 // that a call comes from the cell it names, and that a cell fences and
 // authorizes only addresses of its own hosts.

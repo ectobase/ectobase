@@ -114,14 +114,29 @@ func (w *releaseWorld) must(what string, call func() error) {
 	w.t.Fatalf("%s stays Unavailable", what)
 }
 
+// cellOf names the delegation every volume of the tests has: of the epochs 11 to 20,
+// to the cell that all the hosts are of.
+func cellOf(volume string) *corev1alpha1.DelegationRef {
+	return &corev1alpha1.DelegationRef{AssignmentUid: "a-" + volume, CellUid: "cell"}
+}
+
+func delegationOf(volume string) *corev1alpha1.Delegation {
+	return &corev1alpha1.Delegation{AssignmentUid: "a-" + volume, CellUid: "cell", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g-" + volume}
+}
+
+// attachmentOf is the name of the cell's attachment of volume at epoch.
+func attachmentOf(volume string, epoch int64) string {
+	return "g-" + volume + "." + strconv.FormatInt(epoch, 10)
+}
+
 func (w *releaseWorld) publish(a attachment) error {
-	_, err := w.runtime.Publish(w.t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode})
+	_, err := w.runtime.Publish(w.t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode, Delegation: cellOf(a.volume)})
 	return err
 }
 
 func (a attachment) binding() *volumeruntimev1alpha1.AuthorizeHostRequest {
 	return &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode,
-		Host: a.incarnation(), Addresses: []string{"192.0.2.1"}, CellUid: "cell", InstanceUid: a.id, MachineEpoch: a.epoch, BindingRevision: a.revision}
+		Host: a.incarnation(), Addresses: []string{"192.0.2.1"}, CellUid: "cell", InstanceUid: a.id, MachineEpoch: a.epoch, BindingRevision: a.revision, Delegation: cellOf(a.volume)}
 }
 
 func incarnation(host string) *corev1alpha1.HostIncarnation {
@@ -148,7 +163,7 @@ func (w *releaseWorld) stage(a attachment, credential []byte) error {
 // then if it is an active one.
 func (w *releaseWorld) attach(volume, host string, epoch int64, mode corev1alpha1.GrantMode) attachment {
 	w.t.Helper()
-	a := attachment{id: volume + "-" + host + "-" + strconv.FormatInt(epoch, 10), volume: volume, host: host, epoch: epoch, mode: mode, revision: 1, generation: w.generations[host]}
+	a := attachment{id: attachmentOf(volume, epoch), volume: volume, host: host, epoch: epoch, mode: mode, revision: 1, generation: w.generations[host]}
 	w.must("Publish", func() error { return w.publish(a) })
 	var credential []byte
 	w.must("AuthorizeHost", func() (err error) { credential, err = w.authorize(a); return err })
@@ -167,6 +182,10 @@ func (w *releaseWorld) volume(id string) {
 	w.t.Helper()
 	w.must("CreateVolume", func() error {
 		_, err := w.runtime.CreateVolume(w.t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: 1 << 30})
+		return err
+	})
+	w.must("Delegate", func() error {
+		_, err := w.runtime.Delegate(w.t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: id, Delegation: delegationOf(id)})
 		return err
 	})
 }
@@ -196,18 +215,18 @@ func statements(signed *corev1alpha1.SignedStatement) []*corev1alpha1.SignedStat
 }
 
 func (w *releaseWorld) unpublish(a attachment, signed *corev1alpha1.SignedStatement) error {
-	_, err := w.runtime.Unpublish(w.t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Statements: statements(signed)})
+	_, err := w.runtime.Unpublish(w.t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Statements: statements(signed), Delegation: cellOf(a.volume)})
 	return err
 }
 
 func (w *releaseWorld) promote(a attachment) error {
 	_, err := w.runtime.Promote(w.t.Context(), &volumeruntimev1alpha1.PromoteRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch,
-		Host: a.incarnation(), BindingRevision: a.revision})
+		Host: a.incarnation(), BindingRevision: a.revision, Delegation: cellOf(a.volume)})
 	return err
 }
 
 func (w *releaseWorld) fence(volume string, upTo int64) error {
-	_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: volume, UpToEpoch: upTo, Reason: "HandoverDeadline"})
+	_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: volume, UpToEpoch: upTo, Reason: "HandoverDeadline", Delegation: cellOf(volume)})
 	return err
 }
 
@@ -271,7 +290,7 @@ func (w *releaseWorld) moved(source, target attachment) {
 func (w *releaseWorld) migrating(volume string) (source, target attachment) {
 	w.t.Helper()
 	w.volume(volume)
-	return w.attach(volume, "a", 1, modeActive), w.attach(volume, "b", 2, modeTarget)
+	return w.attach(volume, "a", 11, modeActive), w.attach(volume, "b", 12, modeTarget)
 }
 
 // TestReleaseLostTarget: the target's host is lost before the commit. The target
@@ -287,7 +306,7 @@ func TestReleaseLostTarget(t *testing.T) {
 		if err := w.promote(lost); err == nil {
 			t.Fatal("the lost target is promoted after its release")
 		}
-		next := w.attach("vol", "c", 3, modeTarget)
+		next := w.attach("vol", "c", 13, modeTarget)
 		if outcome := w.handover(source, next, w.letsGo(source), false, func() {}); outcome != "Released" {
 			t.Fatalf("the source of the next migration ended %q", outcome)
 		}
@@ -302,7 +321,7 @@ func TestReleaseLostTarget(t *testing.T) {
 func TestReleaseLostAnswers(t *testing.T) {
 	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
 		lose := func() {
-			for _, method := range []string{"CreateVolume", "Publish", "AuthorizeHost", "Unpublish", "Promote", "Fence"} {
+			for _, method := range []string{"CreateVolume", "Delegate", "Publish", "AuthorizeHost", "Unpublish", "Promote", "Fence"} {
 				w.backend.DropAnswers(method, 1)
 			}
 		}
@@ -342,7 +361,7 @@ func TestReleaseDelayedCalls(t *testing.T) {
 			w.check()
 		}
 		w.must("the source's delayed Unpublish", func() error { return w.unpublish(source, signed) })
-		w.must("a delayed Fence of the source", func() error { return w.fence("vol", 1) })
+		w.must("a delayed Fence of the source", func() error { return w.fence("vol", 11) })
 		w.moved(source, target)
 		w.excluded("vol", 0)
 	})
@@ -385,7 +404,7 @@ func TestReleaseFailedFlush(t *testing.T) {
 		t.Run("of a disk the backend has cut off", func(t *testing.T) {
 			source, target := w.migrating("fenced")
 			w.plugins["a"].FailFlush(source.id, true)
-			w.must("Fence", func() error { return w.fence("fenced", 1) })
+			w.must("Fence", func() error { return w.fence("fenced", 11) })
 			signed := w.letsGo(source)
 			w.handover(source, target, signed, false, func() {})
 			w.moved(source, target)
@@ -404,7 +423,7 @@ func TestReleaseDoubtOutlivesAReboot(t *testing.T) {
 			t.Skip("no host speaks for its attachments")
 		}
 		w.volume("vol")
-		old := w.attach("vol", "a", 1, modeActive)
+		old := w.attach("vol", "a", 11, modeActive)
 		w.plugins["a"].FailFlush(old.id, true)
 		w.plugins["a"].SetWriteCache(old.id, true) // or the device stays
 		unsure := func(when string) {
@@ -416,12 +435,17 @@ func TestReleaseDoubtOutlivesAReboot(t *testing.T) {
 		unsure("after a failed flush")
 		w.plugins["a"].Reboot()
 		unsure("after a reboot too")
-		next := attachment{id: "next", volume: "vol", host: "b", epoch: 2, mode: modeActive, revision: 1, generation: w.generations["b"]}
-		w.must("Publish", func() error { return w.publish(next) })
-		if _, err := w.authorize(next); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure || !strings.Contains(err.Error(), old.id) {
-			t.Fatalf("AuthorizeHost of the next writer: %v, want %s about %s", err, eristatus.ReasonReleaseUnsure, old.id)
+		next := attachment{id: attachmentOf("vol", 12), volume: "vol", host: "b", epoch: 12, mode: modeActive, revision: 1, generation: w.generations["b"]}
+		if err := w.publish(next); eristatus.Reason(err) != eristatus.ReasonInUse {
+			t.Fatalf("Publish of the next writer: %v, want %s", err, eristatus.ReasonInUse)
 		}
-		w.must("Fence", func() error { return w.fence("vol", 1) })
+		_, err := w.runtime.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g-vol", VolumeId: "vol", Epoch: 10,
+			EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: "a-vol", UpToEpoch: 20}})
+		if eristatus.Reason(err) != eristatus.ReasonReleaseUnsure || !strings.Contains(err.Error(), old.id) {
+			t.Fatalf("the release of the delegation: %v, want %s about %s", err, eristatus.ReasonReleaseUnsure, old.id)
+		}
+		w.must("Fence", func() error { return w.fence("vol", 11) })
+		w.must("Publish", func() error { return w.publish(next) })
 		w.must("AuthorizeHost", func() error { _, err := w.authorize(next); return err })
 	})
 }
@@ -432,13 +456,13 @@ func TestReleaseLostHostComesBack(t *testing.T) {
 	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
 		w.volume("lost")
 		w.volume("kept")
-		lost, kept := w.attach("lost", "a", 1, modeActive), w.attach("kept", "a", 1, modeActive)
-		w.must("Fence", func() error { return w.fence("lost", 1) })
+		lost, kept := w.attach("lost", "a", 11, modeActive), w.attach("kept", "a", 11, modeActive)
+		w.must("Fence", func() error { return w.fence("lost", 11) })
 		if w.writes(lost) || !w.writes(kept) {
 			t.Fatalf("the host's clients write: %v of the fenced volume, %v of the other; want the other alone", w.writes(lost), w.writes(kept))
 		}
 		w.must("Unpublish", func() error { return w.unpublish(lost, w.letsGo(lost)) })
-		w.attach("lost", "a", 2, modeActive)
+		w.attach("lost", "a", 12, modeActive)
 		if !w.writes(kept) {
 			t.Fatal("the host lost the volume that nobody fenced")
 		}
@@ -511,11 +535,11 @@ func TestReleaseStaleStatement(t *testing.T) {
 			t.Skip("the backend takes no statement")
 		}
 		w.volume("vol")
-		first := w.attach("vol", "a", 1, modeActive)
+		first := w.attach("vol", "a", 11, modeActive)
 		old := w.letsGo(first)
 		w.must("Unpublish", func() error { return w.unpublish(first, old) })
 
-		second := w.attach("vol", "b", 2, modeActive)
+		second := w.attach("vol", "b", 12, modeActive)
 		if err := w.unpublish(second, old); eristatus.Reason(err) != eristatus.ReasonReleaseRequired {
 			t.Fatalf("Unpublish with an earlier holder's statement: %v", err)
 		}
@@ -534,7 +558,7 @@ func TestReleaseStaleStatement(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.must("Stage", func() error { return w.stage(third, credential) })
-		w.must("Fence", func() error { return w.fence("vol", 2) })
+		w.must("Fence", func() error { return w.fence("vol", 12) })
 		w.excluded("vol", 1)
 		w.must("Unpublish with the statement of revision 1", func() error { return w.unpublish(third, said) })
 		w.excluded("vol", 1)
@@ -573,7 +597,7 @@ func TestReleaseFenceStops(t *testing.T) {
 		source, target := w.migrating("vol")
 		w.backend.HoldExclusion("vol", true)
 		for range 2 {
-			if err := w.fence("vol", 1); status.Code(err) != codes.Unavailable {
+			if err := w.fence("vol", 11); status.Code(err) != codes.Unavailable {
 				t.Fatalf("Fence = %v, want Unavailable", err)
 			}
 			w.check()
@@ -631,7 +655,7 @@ func TestDoubtBesideALostTarget(t *testing.T) {
 		}
 		for range 2 {
 			_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: target.epoch, Reason: "HostLost",
-				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true})
+				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true, Delegation: cellOf("vol")})
 			if eristatus.Reason(err) != eristatus.ReasonHostAddressesRequired {
 				t.Fatalf("Fence = %v, want %s", err, eristatus.ReasonHostAddressesRequired)
 			}
@@ -656,7 +680,7 @@ func TestReleaseBesideALostTarget(t *testing.T) {
 		source, target := w.migrating("vol")
 		fence := func() error {
 			_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: target.epoch, Reason: "HostLost",
-				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true})
+				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true, Delegation: cellOf("vol")})
 			return err
 		}
 		if err := fence(); eristatus.Reason(err) != eristatus.ReasonHostAddressesRequired {

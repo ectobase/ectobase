@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/conformance"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -129,12 +128,9 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *c
 }
 
 func TestVolumeRuntimeFakeConnection(t *testing.T) {
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, fake.NewVolumeRuntime().Register))
-	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); err != nil {
-		t.Fatal(err)
-	}
+	c := newDelegatedVolume(t, fake.NewVolumeRuntime())
 	resp, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
-		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+		AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +140,7 @@ func TestVolumeRuntimeFakeConnection(t *testing.T) {
 		t.Fatalf("connection %v, want driver fake, handle vol and no credential", conn)
 	}
 
-	_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "x", VolumeId: "vol", Epoch: 2})
+	_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "g.12", VolumeId: "vol", Epoch: 12, Delegation: cellRef})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("Publish with GRANT_MODE_UNSPECIFIED: got %v, want InvalidArgument", err)
 	}
@@ -177,49 +173,46 @@ func TestVolumeRuntimeFakeCreateAfterExpand(t *testing.T) {
 }
 
 // TestVolumeRuntimeUsable pins what the golden path's monitor relies on: an
-// attachment is usable while it is published and neither superseded by a
-// later epoch, nor fenced, nor unpublished.
+// attachment is usable while it is published and neither fenced nor
+// unpublished.
 func TestVolumeRuntimeUsable(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
-	if _, err := c.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 10}); err != nil {
-		t.Fatal(err)
-	}
+	c := newDelegatedVolume(t, f)
 	publish := func(id string, epoch int64) {
 		t.Helper()
 		if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
-			AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef,
 		}); err != nil {
 			t.Fatalf("Publish(%s@%d): %v", id, epoch, err)
 		}
 	}
 
-	if f.Usable("a1") {
+	if f.Usable("g.11") {
 		t.Fatal("an attachment never published is usable")
 	}
-	publish("a1", 1)
-	if !f.Usable("a1") {
+	publish("g.11", 11)
+	if !f.Usable("g.11") {
 		t.Fatal("a published attachment is not usable")
 	}
-	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 11, Reason: "HostLost", Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
-	if f.Usable("a1") {
+	if f.Usable("g.11") {
 		t.Fatal("a fenced attachment is usable")
 	}
-	publish("a2", 2)
-	if !f.Usable("a2") {
+	publish("g.12", 12)
+	if !f.Usable("g.12") {
 		t.Fatal("an attachment above the fence is not usable")
 	}
-	publish("a3", 3)
-	if f.Usable("a2") {
-		t.Fatal("an attachment superseded by a later epoch is usable")
-	}
-	if _, err := c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "a3", VolumeId: "vol", Epoch: 3}); err != nil {
+	if _, err := c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g.12", VolumeId: "vol", Epoch: 12, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
-	if f.Usable("a3") {
+	if f.Usable("g.12") {
 		t.Fatal("an unpublished attachment is usable")
+	}
+	publish("g.13", 13)
+	if f.Usable("g.12") || !f.Usable("g.13") {
+		t.Fatal("not the last attachment alone is usable")
 	}
 }
 
@@ -276,9 +269,12 @@ func TestVolumeRuntimeImportsASource(t *testing.T) {
 	if v := resp.GetVolume(); v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING || !strings.Contains(v.GetMessage(), ref) {
 		t.Fatalf("first CreateVolume answered %v, want PROVISIONING naming %s", v, ref)
 	}
-	publish := &volumeruntimev1alpha1.PublishRequest{AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
+	publish := &volumeruntimev1alpha1.PublishRequest{AttachmentId: "g.11", VolumeId: "vol", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef}
 	if _, err := c.Publish(t.Context(), publish); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("Publish while PROVISIONING: %v, want FailedPrecondition", err)
+	}
+	if _, err := c.Delegate(t.Context(), delegateVol); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Delegate while PROVISIONING: %v, want FailedPrecondition", err)
 	}
 
 	// Rotated credentials are the same source.
@@ -286,6 +282,9 @@ func TestVolumeRuntimeImportsASource(t *testing.T) {
 	rotated.GetSource().GetOci().RegistryAuth = &volumeruntimev1alpha1.RegistryAuth{IdentityToken: "tok"}
 	if v := settled(t, c, rotated); v.GetState() != volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY {
 		t.Fatalf("the import ended %v (%q), want READY", v.GetState(), v.GetMessage())
+	}
+	if _, err := c.Delegate(t.Context(), delegateVol); err != nil {
+		t.Fatalf("Delegate once READY: %v", err)
 	}
 	if _, err := c.Publish(t.Context(), publish); err != nil {
 		t.Fatalf("Publish once READY: %v", err)
@@ -381,16 +380,6 @@ func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
 	expectClean(t, f)
 }
 
-// TestVolumeRuntimeConformanceWithoutDelegation: a provider without the
-// capability refuses Delegate and passes the rest.
-func TestVolumeRuntimeConformanceWithoutDelegation(t *testing.T) {
-	f := fake.NewVolumeRuntime()
-	f.SetCapability(capability.Delegation, "")
-	f.ShowAddressFences()
-	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
-	expectClean(t, f)
-}
-
 // TestVolumeRuntimeConformanceExcludesWithoutAddresses runs the suite against a
 // fake that needs no address of a lost host to exclude its clients.
 func TestVolumeRuntimeConformanceExcludesWithoutAddresses(t *testing.T) {
@@ -407,50 +396,47 @@ func TestVolumeRuntimeConformanceExcludesWithoutAddresses(t *testing.T) {
 // name the other.
 func TestFenceExcludesEveryAddressOfAHost(t *testing.T) {
 	f := fake.NewVolumeRuntime()
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	c := newDelegatedVolume(t, f)
 	ctx := t.Context()
-	if _, err := c.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 1 << 30}); err != nil {
-		t.Fatal(err)
-	}
 	hold := func(epoch int64, addresses ...string) {
 		t.Helper()
-		id := fmt.Sprintf("att-%d", epoch)
-		if _, err := c.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}); err != nil {
+		id := fmt.Sprintf("g.%d", epoch)
+		if _, err := c.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 			Host: &corev1alpha1.HostIncarnation{Name: id, Uid: id}, Addresses: addresses,
-			CellUid: "cell", InstanceUid: id, MachineEpoch: epoch, BindingRevision: 1}); err != nil {
+			CellUid: "c1", InstanceUid: id, MachineEpoch: epoch, BindingRevision: 1, Delegation: cellRef}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	fence := func(epoch int64, required bool, addresses ...string) string {
-		_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: epoch, Reason: "HostLost", HostExclusionRequired: required, HostAddresses: addresses})
+		_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: epoch, Reason: "HostLost", HostExclusionRequired: required, HostAddresses: addresses, Delegation: cellRef})
 		return eristatus.Reason(err)
 	}
-	hold(1, "192.0.2.1", "2001:db8::1")
-	if got := fence(1, true, "192.0.2.1"); got != eristatus.ReasonHostAddressesRequired {
+	hold(11, "192.0.2.1", "2001:db8::1")
+	if got := fence(11, true, "192.0.2.1"); got != eristatus.ReasonHostAddressesRequired {
 		t.Errorf("a Fence with one of the host's two addresses: %q", got)
 	}
-	if got := fence(1, true, "2001:db8::1"); got != "" {
+	if got := fence(11, true, "2001:db8::1"); got != "" {
 		t.Errorf("a Fence with the other one after it: %q", got)
 	}
 
 	// A holder an earlier Fence was OK for is no matter of the next one's.
-	hold(2, "192.0.2.2")
-	if got := fence(2, false); got != "" {
+	hold(12, "192.0.2.2")
+	if got := fence(12, false); got != "" {
 		t.Errorf("a Fence of a live host: %q", got)
 	}
-	hold(3, "192.0.2.3")
-	if got := fence(3, true, "192.0.2.3"); got != "" {
+	hold(13, "192.0.2.3")
+	if got := fence(13, true, "192.0.2.3"); got != "" {
 		t.Errorf("a Fence of the next host, lost: %q", got)
 	}
 }
 
-// TestVolumeRuntimePublishSettlesAnImport pins that Publish, like
+// TestVolumeRuntimeDelegateSettlesAnImport pins that Delegate, like
 // CreateVolume, settles an import that is due: a caller need not poll
-// CreateVolume once more before it publishes.
-func TestVolumeRuntimePublishSettlesAnImport(t *testing.T) {
+// CreateVolume once more before it delegates.
+func TestVolumeRuntimeDelegateSettlesAnImport(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.ImportDelay = 50 * time.Millisecond
 	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
@@ -459,10 +445,8 @@ func TestVolumeRuntimePublishSettlesAnImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(2 * f.ImportDelay)
-	if _, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{
-		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
-	}); err != nil {
-		t.Fatalf("Publish after the import was due, with no CreateVolume in between: %v", err)
+	if _, err := c.Delegate(t.Context(), delegateVol); err != nil {
+		t.Fatalf("Delegate after the import was due, with no CreateVolume in between: %v", err)
 	}
 }
 

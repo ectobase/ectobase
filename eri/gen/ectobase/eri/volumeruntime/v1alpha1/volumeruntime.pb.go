@@ -564,7 +564,7 @@ type PublishRequest struct {
 	Epoch    int64              `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Mode     v1alpha1.GrantMode `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
 	ReadOnly bool               `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
-	// delegation is set on a cell's call only (core.Delegation).
+	// delegation is required: only a cell holds a subject (core.Delegation).
 	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,6,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -691,7 +691,7 @@ func (x *PublishResponse) GetConnection() *v1alpha1.VolumeConnection {
 // part by the identity of its own resource.
 type AuthorizeHostRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// attachment_id is the central VolumeAttachment's UID.
+	// attachment_id is the cell's attachment at epoch (core.Delegation).
 	AttachmentId string `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	// volume_id is the Volume's UID.
 	VolumeId string `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
@@ -700,7 +700,7 @@ type AuthorizeHostRequest struct {
 	// mode is the mode the attachment is held in.
 	Mode     v1alpha1.GrantMode `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
 	ReadOnly bool               `protobuf:"varint,5,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
-	// host is the host incarnation the binding names, from central's record.
+	// host is the host incarnation the binding names, never as the host states it.
 	Host *v1alpha1.HostIncarnation `protobuf:"bytes,6,opt,name=host,proto3" json:"host,omitempty"`
 	// addresses are the host's storage-network addresses (plain IPs, never
 	// CIDRs), for a backend that scopes a credential by network source. They
@@ -708,7 +708,7 @@ type AuthorizeHostRequest struct {
 	Addresses []string `protobuf:"bytes,7,rep,name=addresses,proto3" json:"addresses,omitempty"`
 	// cell_uid is the UID of the ComputeCell the host belongs to.
 	CellUid string `protobuf:"bytes,8,opt,name=cell_uid,json=cellUid,proto3" json:"cell_uid,omitempty"`
-	// instance_uid is the UID of the central MachineInstance that holds the
+	// instance_uid is the UID of the cell's MachineInstance that holds the
 	// attachment.
 	InstanceUid string `protobuf:"bytes,9,opt,name=instance_uid,json=instanceUid,proto3" json:"instance_uid,omitempty"`
 	// machine_epoch is that instance's Machine epoch. It is not a volume
@@ -717,9 +717,8 @@ type AuthorizeHostRequest struct {
 	// binding_revision counts the attachment's committed host bindings: at
 	// least 1, and higher with every other binding.
 	BindingRevision int64 `protobuf:"varint,11,opt,name=binding_revision,json=bindingRevision,proto3" json:"binding_revision,omitempty"`
-	// delegation is set on a cell's call only (core.Delegation). Its cell_uid
-	// equals the request's; instance_uid is then the UID of the cell's own
-	// MachineInstance.
+	// delegation is required: only a cell holds a subject (core.Delegation). Its
+	// cell_uid equals the request's.
 	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,12,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	// statements are those of the hosts of earlier binding revisions, any
 	// number, in any order: the backend takes the one of the binding it has on
@@ -1076,7 +1075,7 @@ type PromoteRequest struct {
 	// another host, STALE_BINDING_REVISION for an older revision.
 	Host            *v1alpha1.HostIncarnation `protobuf:"bytes,4,opt,name=host,proto3" json:"host,omitempty"`
 	BindingRevision int64                     `protobuf:"varint,5,opt,name=binding_revision,json=bindingRevision,proto3" json:"binding_revision,omitempty"`
-	// delegation is set on a cell's call only (core.Delegation).
+	// delegation is required: only a cell holds a subject (core.Delegation).
 	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,6,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

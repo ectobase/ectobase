@@ -16,14 +16,47 @@ import (
 )
 
 // authorizeSuite is what the AuthorizeHost rows take from the VolumeRuntime
-// suite.
+// suite. Their calls are those of a volume's cell, at the epochs of its
+// delegation: 11 is the first.
 type authorizeSuite struct {
-	f         VolumeRuntimeFixture
-	client    func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient
-	hosts     *hosts
-	publish   func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error)
-	unpublish func(t *testing.T, vol, id string, epoch int64) error
-	newVolume func(t *testing.T) string
+	f       VolumeRuntimeFixture
+	client  func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient
+	hosts   *hosts
+	publish func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error)
+	// newVolume returns a new volume that is delegated.
+	newVolume func(t *testing.T) *cellVolume
+}
+
+// cellVolume is a volume with its delegation.
+type cellVolume struct {
+	id        string
+	d         *corev1alpha1.Delegation
+	addresses []string
+}
+
+// publishReq is the cell's Publish of its attachment at epoch.
+func (v *cellVolume) publishReq(epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.PublishRequest {
+	req := publishReq(at(v.d, epoch).id, v.id, epoch, mode)
+	req.Delegation = ref(v.d)
+	return req
+}
+
+// authorizeReq is the first binding of the cell's attachment at epoch.
+func (v *cellVolume) authorizeReq(epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.AuthorizeHostRequest {
+	req := authorizeReq(at(v.d, epoch).id, v.id, epoch, mode, v.addresses)
+	req.CellUid, req.Delegation = v.d.GetCellUid(), ref(v.d)
+	return req
+}
+
+// fenceReq is the cell's Fence.
+func (v *cellVolume) fenceReq(upTo int64) *volumeruntimev1alpha1.FenceRequest {
+	return &volumeruntimev1alpha1.FenceRequest{VolumeId: v.id, UpToEpoch: upTo, Reason: "conformance", Delegation: ref(v.d)}
+}
+
+// unpublishReq is the Unpublish of the attachment of b by its cell.
+func unpublishReq(b *volumeruntimev1alpha1.AuthorizeHostRequest, signed ...*corev1alpha1.SignedStatement) *volumeruntimev1alpha1.UnpublishRequest {
+	return &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(),
+		Delegation: b.GetDelegation(), Statements: signed}
 }
 
 // authorizeReq is attachment id's first binding, to a host of its own. Its
@@ -43,7 +76,7 @@ func authorizeReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode,
 // promoteBound promotes the attachment of a on the binding a names.
 func promoteBound(a *volumeruntimev1alpha1.AuthorizeHostRequest) *volumeruntimev1alpha1.PromoteRequest {
 	return &volumeruntimev1alpha1.PromoteRequest{AttachmentId: a.GetAttachmentId(), VolumeId: a.GetVolumeId(), Epoch: a.GetEpoch(),
-		Host: proto.CloneOf(a.GetHost()), BindingRevision: a.GetBindingRevision()}
+		Host: proto.CloneOf(a.GetHost()), BindingRevision: a.GetBindingRevision(), Delegation: a.GetDelegation()}
 }
 
 // rebound is a, bound again at the next revision to another host.
@@ -57,13 +90,13 @@ func rebound(a *volumeruntimev1alpha1.AuthorizeHostRequest) *volumeruntimev1alph
 // authorizeRows checks AuthorizeHost, and Promote's binding, as
 // volumeruntime.proto states them.
 func authorizeRows(t *testing.T, s authorizeSuite) {
-	// published publishes a new volume at epoch and returns its first binding.
-	published := func(t *testing.T, epoch int64) *volumeruntimev1alpha1.AuthorizeHostRequest {
+	// published publishes a new volume at epoch 11 and returns the first binding.
+	published := func(t *testing.T) (*cellVolume, *volumeruntimev1alpha1.AuthorizeHostRequest) {
 		t.Helper()
-		req := publishReq(unique("att"), s.newVolume(t), epoch, active)
-		_, err := s.publish(t, req)
+		v := s.newVolume(t)
+		_, err := s.publish(t, v.publishReq(11, active))
 		expectOK(t, err, "Publish")
-		return authorizeReq(req.GetAttachmentId(), req.GetVolumeId(), epoch, active, s.f.HostAddresses)
+		return v, v.authorizeReq(11, active)
 	}
 	authorize := func(t *testing.T, req *volumeruntimev1alpha1.AuthorizeHostRequest, what string) []byte {
 		t.Helper()
@@ -91,7 +124,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	}
 
 	t.Run("AuthorizeHost is idempotent for the same binding", func(t *testing.T) {
-		req := published(t, 1)
+		_, req := published(t)
 		first := authorize(t, req, "AuthorizeHost")
 		works(t, req, first, true, "after AuthorizeHost")
 		if again := authorize(t, req, "repeated AuthorizeHost"); !bytes.Equal(first, again) {
@@ -101,24 +134,23 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("AuthorizeHost of an attachment that is not published is NotFound", func(t *testing.T) {
-		_, err := s.client(t).AuthorizeHost(t.Context(), authorizeReq(unique("att"), s.newVolume(t), 1, active, s.f.HostAddresses))
+		_, err := s.client(t).AuthorizeHost(t.Context(), s.newVolume(t).authorizeReq(11, active))
 		expectCode(t, err, codes.NotFound, "AuthorizeHost without a Publish")
 	})
 
 	t.Run("AuthorizeHost compares no machine epoch with a volume epoch", func(t *testing.T) {
 		for _, machineEpoch := range []int64{5, 40} {
-			req := published(t, 12)
+			_, req := published(t)
 			req.MachineEpoch = machineEpoch
-			authorize(t, req, "AuthorizeHost at volume epoch 12")
+			authorize(t, req, "AuthorizeHost at volume epoch 11")
 		}
 	})
 
 	t.Run("each attachment gets its own credential", func(t *testing.T) {
-		src := published(t, 1)
-		pub := publishReq(unique("att"), src.GetVolumeId(), 2, target)
-		_, err := s.publish(t, pub)
+		v, src := published(t)
+		_, err := s.publish(t, v.publishReq(12, target))
 		expectOK(t, err, "Publish target")
-		dst := authorizeReq(pub.GetAttachmentId(), pub.GetVolumeId(), 2, target, s.f.HostAddresses)
+		dst := v.authorizeReq(12, target)
 		a, b := authorize(t, src, "AuthorizeHost of the holder"), authorize(t, dst, "AuthorizeHost of the target")
 		if len(a) > 0 && bytes.Equal(a, b) {
 			t.Fatalf("two attachments of volume %s got the same credential", src.GetVolumeId())
@@ -128,7 +160,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("a newer binding_revision replaces the credential and revokes the earlier one", func(t *testing.T) {
-		req := published(t, 1)
+		_, req := published(t)
 		old := authorize(t, req, "AuthorizeHost at revision 1")
 		// The host replaced by another of its name and addresses.
 		next := rebound(req)
@@ -143,7 +175,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("an earlier binding_revision is STALE_BINDING_REVISION and changes nothing", func(t *testing.T) {
-		req := published(t, 1)
+		_, req := published(t)
 		req.BindingRevision = 2
 		credential := authorize(t, req, "AuthorizeHost at revision 2")
 		stale := proto.CloneOf(req)
@@ -157,12 +189,11 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("the same binding_revision with another binding is BINDING_REVISION_CONFLICT", func(t *testing.T) {
-		req := published(t, 1)
+		_, req := published(t)
 		credential := authorize(t, req, "AuthorizeHost")
 		for what, change := range map[string]func(*volumeruntimev1alpha1.AuthorizeHostRequest){
 			"another host":          func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.Host = rebound(r).GetHost() },
 			"another incarnation":   func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.Host.Uid = unique("host-uid") },
-			"another cell":          func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.CellUid = unique("cell-uid") },
 			"another instance":      func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.InstanceUid = unique("instance") },
 			"another machine_epoch": func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.MachineEpoch++ },
 			"another read_only":     func(r *volumeruntimev1alpha1.AuthorizeHostRequest) { r.ReadOnly = !r.ReadOnly },
@@ -180,7 +211,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		if s.f.HoldRevocation == nil {
 			t.Skip("VolumeRuntimeFixture.HoldRevocation is not set")
 		}
-		req := published(t, 1)
+		_, req := published(t)
 		authorize(t, req, "AuthorizeHost at revision 1")
 		release := s.f.HoldRevocation(t, req.GetAttachmentId())
 		next := rebound(req)
@@ -199,7 +230,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 			t.Skip("VolumeRuntimeFixture.OpenIncident is not set")
 		}
 		for _, scope := range IncidentScopes {
-			req := published(t, 1)
+			_, req := published(t)
 			end := s.f.OpenIncident(t, scope, req.GetVolumeId(), req.GetHost())
 			refused(t, req, eristatus.ReasonIntegrityIncident, "AuthorizeHost under an incident of scope "+scope)
 			end()
@@ -208,19 +239,20 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("AuthorizeHost at a fenced epoch is FENCED", func(t *testing.T) {
-		req := published(t, 1)
+		v, req := published(t)
 		authorize(t, req, "AuthorizeHost")
-		_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: req.GetVolumeId(), UpToEpoch: 1, Reason: "conformance"})
+		_, err := s.client(t).Fence(t.Context(), v.fenceReq(11))
 		expectOK(t, err, "Fence")
 		refused(t, req, eristatus.ReasonFenced, "AuthorizeHost at the fenced epoch")
-		_, err = s.client(t).Unfence(t.Context(), &volumeruntimev1alpha1.UnfenceRequest{VolumeId: req.GetVolumeId()})
+		_, err = s.client(t).Unfence(t.Context(), &volumeruntimev1alpha1.UnfenceRequest{VolumeId: v.id, Delegation: ref(v.d)})
 		expectOK(t, err, "Unfence")
 	})
 
 	t.Run("Unpublish revokes the credential", func(t *testing.T) {
-		req := published(t, 1)
+		_, req := published(t)
 		credential := authorize(t, req, "AuthorizeHost")
-		expectOK(t, s.unpublish(t, req.GetVolumeId(), req.GetAttachmentId(), 1), "Unpublish")
+		_, err := s.client(t).Unpublish(t.Context(), unpublishReq(req))
+		expectOK(t, err, "Unpublish")
 		works(t, req, credential, false, "after Unpublish")
 		if _, err := s.client(t).AuthorizeHost(t.Context(), req); err == nil {
 			t.Fatal("AuthorizeHost of an unpublished attachment succeeded")
@@ -228,12 +260,11 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 	})
 
 	t.Run("Promote names the authorized binding", func(t *testing.T) {
-		src := published(t, 1)
+		v, src := published(t)
 		authorize(t, src, "AuthorizeHost of the holder")
-		pub := publishReq(unique("att"), src.GetVolumeId(), 2, target)
-		_, err := s.publish(t, pub)
+		_, err := s.publish(t, v.publishReq(12, target))
 		expectOK(t, err, "Publish target")
-		dst := authorizeReq(pub.GetAttachmentId(), pub.GetVolumeId(), 2, target, s.f.HostAddresses)
+		dst := v.authorizeReq(12, target)
 		dst.BindingRevision = 2
 		promote := func(req *volumeruntimev1alpha1.PromoteRequest) error {
 			_, err := s.client(t).Promote(t.Context(), req)
@@ -252,7 +283,8 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		stale.BindingRevision = 1
 		expectReason(t, promote(stale), eristatus.ReasonStaleBindingRevision, "Promote at an earlier binding_revision")
 
-		expectOK(t, s.unpublish(t, src.GetVolumeId(), src.GetAttachmentId(), 1), "Unpublish of the holder")
+		_, err = s.client(t).Unpublish(t.Context(), unpublishReq(src))
+		expectOK(t, err, "Unpublish of the holder")
 		expectOK(t, promote(promoteBound(dst)), "Promote")
 		if again := authorize(t, asActive, "AuthorizeHost as ACTIVE after Promote"); !bytes.Equal(credential, again) {
 			t.Fatal("Promote changed the credential")

@@ -128,23 +128,24 @@ type releaseSuite struct {
 	authorizeSuite
 	// raw is the client that adds no statement.
 	raw func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient
-	// create creates volume id, and deletes it when the row ends.
-	create func(t *testing.T, id string)
+	// create creates a volume that is delegated with d, and deletes it when the
+	// row ends.
+	create func(t *testing.T, id string, d *corev1alpha1.Delegation) *cellVolume
 }
 
 // held is an attachment authorized on a host.
 type held struct {
+	vol        *cellVolume
 	binding    *volumeruntimev1alpha1.AuthorizeHostRequest
 	credential []byte
 }
 
 // hold publishes an attachment of vol at epoch in mode and authorizes it.
-func (s releaseSuite) hold(t *testing.T, vol string, epoch int64, mode corev1alpha1.GrantMode) held {
+func (s releaseSuite) hold(t *testing.T, vol *cellVolume, epoch int64, mode corev1alpha1.GrantMode) held {
 	t.Helper()
-	pub := publishReq(unique("att"), vol, epoch, mode)
-	_, err := s.publish(t, pub)
+	_, err := s.publish(t, vol.publishReq(epoch, mode))
 	expectOK(t, err, "Publish")
-	h := held{binding: authorizeReq(pub.GetAttachmentId(), vol, epoch, mode, s.f.HostAddresses)}
+	h := held{vol: vol, binding: vol.authorizeReq(epoch, mode)}
 	resp, err := s.client(t).AuthorizeHost(t.Context(), h.binding)
 	expectOK(t, err, "AuthorizeHost")
 	h.credential = resp.GetCredential()
@@ -153,16 +154,14 @@ func (s releaseSuite) hold(t *testing.T, vol string, epoch int64, mode corev1alp
 
 func (s releaseSuite) unpublishWith(t *testing.T, h held, signed []*corev1alpha1.SignedStatement) error {
 	t.Helper()
-	b := h.binding
-	_, err := s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(), Statements: signed})
+	_, err := s.raw(t).Unpublish(t.Context(), unpublishReq(h.binding, signed...))
 	return err
 }
 
 // ends unpublishes h with signed and checks how the backend says it ended.
 func (s releaseSuite) ends(t *testing.T, h held, signed []*corev1alpha1.SignedStatement, fenced bool, outcome corev1alpha1.ReleaseOutcome, when string) {
 	t.Helper()
-	b := h.binding
-	resp, err := s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(), Statements: signed})
+	resp, err := s.raw(t).Unpublish(t.Context(), unpublishReq(h.binding, signed...))
 	expectOK(t, err, "Unpublish "+when)
 	if resp.GetFenced() != fenced || resp.GetOutcome() != outcome {
 		t.Fatalf("Unpublish %s answers fenced %v and %v, want %v and %v", when, resp.GetFenced(), resp.GetOutcome(), fenced, outcome)
@@ -190,9 +189,9 @@ func (s releaseSuite) names(t *testing.T, dst, before held, fenced bool, outcome
 	}
 }
 
-func (s releaseSuite) fence(t *testing.T, vol string, upTo int64) {
+func (s releaseSuite) fence(t *testing.T, vol *cellVolume, upTo int64) {
 	t.Helper()
-	_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: upTo, Reason: "conformance"})
+	_, err := s.client(t).Fence(t.Context(), vol.fenceReq(upTo))
 	expectOK(t, err, "Fence")
 }
 
@@ -231,7 +230,7 @@ func releaseRows(t *testing.T, s releaseSuite) {
 		backAgainRow(t, s)
 		if s.f.Release == nil {
 			t.Run("Unpublish needs no statement", func(t *testing.T) {
-				h := s.hold(t, s.newVolume(t), 1, active)
+				h := s.hold(t, s.newVolume(t), 11, active)
 				for range 2 {
 					expectOK(t, s.unpublishWith(t, h, nil), "Unpublish")
 				}
@@ -257,11 +256,12 @@ func besideALostTargetRows(t *testing.T, s releaseSuite) {
 			t.Skip("VolumeRuntimeFixture.Release is not set: the backend needs no statement")
 		}
 		vol, h := s.newVolume(t), testHost()
-		source = s.hold(t, vol, 1, active)
-		s.hold(t, vol, 2, target)
+		source = s.hold(t, vol, 11, active)
+		s.hold(t, vol, 12, target)
 		return source, func() error {
-			_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 2, Reason: "conformance",
-				HostAddresses: h.GetAddresses(), HostExclusionRequired: true})
+			req := vol.fenceReq(12)
+			req.HostAddresses, req.HostExclusionRequired = h.GetAddresses(), true
+			_, err := s.client(t).Fence(t.Context(), req)
 			return err
 		}
 	}
@@ -307,10 +307,11 @@ func backAgainRow(t *testing.T, s releaseSuite) {
 			t.Skip("VolumeRuntimeFixture.Release is not set: the backend needs no statement")
 		}
 		vol, h := s.newVolume(t), testHost()
-		lost := s.hold(t, vol, 1, active)
+		lost := s.hold(t, vol, 11, active)
 		fence := func() error {
-			_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 1, Reason: "conformance",
-				HostAddresses: h.GetAddresses(), HostExclusionRequired: true})
+			req := vol.fenceReq(11)
+			req.HostAddresses, req.HostExclusionRequired = h.GetAddresses(), true
+			_, err := s.client(t).Fence(t.Context(), req)
 			return err
 		}
 		if err := fence(); err != nil { // a backend that cuts off each attachment by itself is done
@@ -319,7 +320,7 @@ func backAgainRow(t *testing.T, s releaseSuite) {
 		s.restart(t)
 		s.ends(t, lost, s.hosts.says(t, lost.binding, flushed), true, flushed, "of the lost host's attachment with its own word")
 		expectOK(t, fence(), "the Fence, repeated once the attachment is released")
-		next := s.hold(t, vol, 2, active)
+		next := s.hold(t, vol, 12, active)
 		if s.f.CredentialWorks != nil && len(next.credential) > 0 && !s.f.CredentialWorks(t, next.binding.GetAttachmentId(), next.credential) {
 			t.Fatal("the credential of the next holder does not work")
 		}
@@ -328,10 +329,10 @@ func backAgainRow(t *testing.T, s releaseSuite) {
 
 func handoverRows(t *testing.T, s releaseSuite) {
 	// pair is a live migration of a new volume: its source, and its target.
-	pair := func(t *testing.T) (source, dst held) {
+	pair := func(t *testing.T) (vol *cellVolume, source, dst held) {
 		t.Helper()
-		vol := s.newVolume(t)
-		return s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		vol = s.newVolume(t)
+		return vol, s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 	}
 	released := func(t *testing.T, h held) {
 		t.Helper()
@@ -339,7 +340,7 @@ func handoverRows(t *testing.T, s releaseSuite) {
 	}
 
 	t.Run("Promote is RELEASE_REQUIRED beside the source, and changes nothing", func(t *testing.T) {
-		source, dst := pair(t)
+		_, source, dst := pair(t)
 		for range 2 {
 			expectRequired(t, s.promote(t, dst), "Promote beside the source")
 		}
@@ -350,8 +351,8 @@ func handoverRows(t *testing.T, s releaseSuite) {
 	})
 
 	t.Run("Promote takes over once the source is fenced", func(t *testing.T) {
-		source, dst := pair(t)
-		s.fence(t, source.binding.GetVolumeId(), 1)
+		vol, _, dst := pair(t)
+		s.fence(t, vol, 11)
 		for range 2 {
 			expectOK(t, s.promote(t, dst), "Promote")
 		}
@@ -359,7 +360,7 @@ func handoverRows(t *testing.T, s releaseSuite) {
 
 	t.Run("RELEASE_REQUIRED is the last check of Promote", func(t *testing.T) {
 		// Whoever gets it ends the source: not for a Promote that fails anyway.
-		_, dst := pair(t)
+		_, _, dst := pair(t)
 		other := promoteBound(dst.binding)
 		other.Host.Uid = unique("host-uid")
 		_, err := s.client(t).Promote(t.Context(), other)
@@ -367,8 +368,7 @@ func handoverRows(t *testing.T, s releaseSuite) {
 	})
 
 	t.Run("a handover goes on after a restart and a lost answer", func(t *testing.T) {
-		source, dst := pair(t)
-		vol := source.binding.GetVolumeId()
+		vol, source, dst := pair(t)
 		expectRequired(t, s.promote(t, dst), "Promote beside the source")
 		s.restart(t)
 		expectRequired(t, s.promote(t, dst), "Promote after a restart")
@@ -377,14 +377,14 @@ func handoverRows(t *testing.T, s releaseSuite) {
 		released(t, source)
 		// Between the release and the Promote the volume has no writer, and
 		// gets none but the target.
-		if _, err := s.publish(t, publishReq(source.binding.GetAttachmentId(), vol, 1, active)); err == nil {
+		if _, err := s.publish(t, vol.publishReq(11, active)); err == nil {
 			t.Fatal("a delayed Publish brought the source back")
 		}
 		if _, err := s.client(t).AuthorizeHost(t.Context(), source.binding); err == nil {
 			t.Fatal("a delayed AuthorizeHost brought the source back")
 		}
-		_, err := s.publish(t, publishReq(unique("att"), vol, 3, target))
-		expectReason(t, err, eristatus.ReasonModeConflict, "Publish of a second target without an active holder")
+		_, err := s.publish(t, vol.publishReq(13, target))
+		expectReason(t, err, eristatus.ReasonInUse, "Publish of a second target beside the first")
 		for range 2 {
 			expectOK(t, s.promote(t, dst), "Promote")
 			s.restart(t)
@@ -394,7 +394,7 @@ func handoverRows(t *testing.T, s releaseSuite) {
 	})
 
 	t.Run("Promote names the last writer before the target", func(t *testing.T) {
-		source, dst := pair(t)
+		_, source, dst := pair(t)
 		released(t, source)
 		for range 2 {
 			s.names(t, dst, source, false, flushed, "after a clean handover")
@@ -403,37 +403,37 @@ func handoverRows(t *testing.T, s releaseSuite) {
 
 		// The caller may not know of the holder in between.
 		vol := s.newVolume(t)
-		older := s.hold(t, vol, 1, active)
+		older := s.hold(t, vol, 11, active)
 		released(t, older)
-		between := s.hold(t, vol, 2, active)
-		dst = s.hold(t, vol, 3, target)
-		s.fence(t, vol, 2)
+		between := s.hold(t, vol, 12, active)
+		dst = s.hold(t, vol, 13, target)
+		s.fence(t, vol, 12)
 		s.names(t, dst, between, true, unspecified, "after a holder between the source and the target")
 
 		// How an older one ended does not count any more.
 		vol = s.newVolume(t)
-		older = s.hold(t, vol, 1, active)
-		s.fence(t, vol, 1)
+		older = s.hold(t, vol, 11, active)
+		s.fence(t, vol, 11)
 		expectOK(t, s.unpublishWith(t, older, s.hosts.says(t, older.binding, unsure)), "Unpublish of the older holder")
-		source, dst = s.hold(t, vol, 2, active), s.hold(t, vol, 3, target)
+		source, dst = s.hold(t, vol, 12, active), s.hold(t, vol, 13, target)
 		released(t, source)
 		s.names(t, dst, source, false, flushed, "after an older holder that was fenced")
 	})
 
 	t.Run("Promote names nobody who was never allowed to write", func(t *testing.T) {
 		vol := s.newVolume(t)
-		source, dropped := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		source, dropped := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 		expectOK(t, s.unpublishWith(t, dropped, s.hosts.says(t, dropped.binding, neverStaged)), "Unpublish of the first target")
-		dst := s.hold(t, vol, 3, target)
+		dst := s.hold(t, vol, 13, target)
 		released(t, source)
 		s.names(t, dst, source, false, flushed, "after a target that was dropped")
 
 		vol = s.newVolume(t)
-		pub := publishReq(unique("att"), vol, 1, active)
+		pub := vol.publishReq(11, active)
 		_, err := s.publish(t, pub)
 		expectOK(t, err, "Publish")
-		dst = s.hold(t, vol, 2, target)
-		expectOK(t, s.unpublishWith(t, held{binding: authorizeReq(pub.GetAttachmentId(), vol, 1, active, s.f.HostAddresses)}, nil), "Unpublish of a holder authorized on no host")
+		dst = s.hold(t, vol, 12, target)
+		expectOK(t, s.unpublishWith(t, held{binding: vol.authorizeReq(11, active)}, nil), "Unpublish of a holder authorized on no host")
 		resp, err := s.client(t).Promote(t.Context(), promoteBound(dst.binding))
 		expectOK(t, err, "Promote")
 		if w := resp.GetPreviousWriter(); w != nil {
@@ -443,59 +443,64 @@ func handoverRows(t *testing.T, s releaseSuite) {
 
 	t.Run("nobody gets write access below the last writer", func(t *testing.T) {
 		vol := s.newVolume(t)
-		first := s.hold(t, vol, 1, active)
-		s.fence(t, vol, 1)
-		last := s.hold(t, vol, 2, active)
+		first := s.hold(t, vol, 11, active)
+		s.fence(t, vol, 11)
+		last := s.hold(t, vol, 12, active)
 		if _, err := s.client(t).AuthorizeHost(t.Context(), first.binding); err == nil {
 			t.Fatal("AuthorizeHost of an active holder below the last writer is OK")
 		}
 		s.stays(t, last, "after the refused AuthorizeHost")
-		dst := s.hold(t, vol, 3, target)
+		dst := s.hold(t, vol, 13, target)
 		released(t, last)
 		s.names(t, dst, last, false, flushed, "after the refused AuthorizeHost")
 	})
 
 	t.Run("one volume's handover says nothing of another's", func(t *testing.T) {
-		firstSource, first := pair(t)
-		secondSource, second := pair(t)
+		_, firstSource, first := pair(t)
+		_, secondSource, second := pair(t)
 		released(t, firstSource)
 		expectOK(t, s.promote(t, first), "Promote of the first volume")
 		expectRequired(t, s.promote(t, second), "Promote of the second volume")
 		if s.f.Release != nil {
 			expectRequired(t, s.unpublishWith(t, secondSource, s.hosts.says(t, firstSource.binding, flushed)), "Unpublish of the second source with the statement about the first")
 		}
-		s.fence(t, secondSource.binding.GetVolumeId(), 1)
+		s.fence(t, secondSource.vol, 11)
 		expectOK(t, s.promote(t, second), "Promote of the second volume once its source is fenced")
 	})
 
-	t.Run("a superseded holder keeps AuthorizeHost RELEASE_REQUIRED until it ended", func(t *testing.T) {
+	t.Run("nobody comes after a holder until it ended, also one authorized on no host", func(t *testing.T) {
 		vol := s.newVolume(t)
-		first := s.hold(t, vol, 1, active)
-		var next []*volumeruntimev1alpha1.AuthorizeHostRequest
-		for epoch := int64(2); epoch <= 3; epoch++ {
-			pub := publishReq(unique("att"), vol, epoch, active)
-			_, err := s.publish(t, pub)
-			expectOK(t, err, "Publish that supersedes")
-			next = append(next, authorizeReq(pub.GetAttachmentId(), vol, epoch, active, s.f.HostAddresses))
+		first := s.hold(t, vol, 11, active)
+		next := func(epoch int64) error {
+			_, err := s.publish(t, vol.publishReq(epoch, active))
+			return err
 		}
-		last := next[1]
-		authorize := func() error { _, err := s.client(t).AuthorizeHost(t.Context(), last); return err }
-		expectRequired(t, authorize(), "AuthorizeHost beside two superseded holders")
+		inUse := func(epoch int64, what string) {
+			t.Helper()
+			expectReason(t, next(epoch), eristatus.ReasonInUse, what)
+			if _, err := s.client(t).AuthorizeHost(t.Context(), vol.authorizeReq(epoch, active)); err == nil {
+				t.Fatalf("%s: refused, and AuthorizeHost is OK", what)
+			}
+		}
+		inUse(12, "Publish beside the first holder")
 		s.restart(t)
-		expectRequired(t, authorize(), "AuthorizeHost after a restart")
-		expectOK(t, s.unpublishWith(t, held{binding: next[0]}, nil), "Unpublish of a holder authorized on no host")
-		expectRequired(t, authorize(), "AuthorizeHost beside the first holder")
+		inUse(13, "a later Publish after a restart")
 		released(t, first)
-		expectOK(t, authorize(), "AuthorizeHost once every earlier holder is released")
+		expectOK(t, next(12), "Publish once the first holder is released")
+		inUse(13, "Publish beside a holder authorized on no host")
+		s.restart(t)
+		inUse(13, "Publish after another restart")
+		expectOK(t, s.unpublishWith(t, held{binding: vol.authorizeReq(12, active)}, nil), "Unpublish of a holder authorized on no host")
+		s.hold(t, vol, 13, active)
 	})
 
 	t.Run("an Unpublish that overtook the Publish stands, also on a volume the backend does not know", func(t *testing.T) {
-		vol := unique("vol")
-		h := held{binding: authorizeReq(unique("att"), vol, 1, active, s.f.HostAddresses)}
-		expectOK(t, s.unpublishWith(t, h, nil), "Unpublish of an unknown volume")
+		id, d := unique("vol"), newDelegation(delegatedBase, delegatedEnd)
+		_, err := s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: at(d, 11).id, VolumeId: id, Epoch: 11})
+		expectOK(t, err, "Unpublish of an unknown volume")
 		s.restart(t)
-		s.create(t, vol)
-		_, err := s.publish(t, publishReq(h.binding.GetAttachmentId(), vol, 1, active))
+		vol := s.create(t, id, d)
+		_, err = s.publish(t, vol.publishReq(11, active))
 		expectReason(t, err, eristatus.ReasonConflict, "the Publish that the Unpublish overtook")
 	})
 }
@@ -505,7 +510,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 	sign := s.f.Release.Sign
 
 	t.Run("Unpublish without a valid statement is RELEASE_REQUIRED and changes nothing", func(t *testing.T) {
-		h := s.hold(t, s.newVolume(t), 2, active)
+		h := s.hold(t, s.newVolume(t), 12, active)
 		cell := h.binding.GetCellUid()
 		about := func(change func(*corev1alpha1.ReleaseStatement)) *corev1alpha1.SignedStatement {
 			st := releaseOf(h.binding, flushed)
@@ -541,7 +546,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 	restartedHostRows(t, s)
 
 	t.Run("a host that never staged releases too", func(t *testing.T) {
-		h := s.hold(t, s.newVolume(t), 1, active)
+		h := s.hold(t, s.newVolume(t), 11, active)
 		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, neverStaged)), "Unpublish")
 	})
 
@@ -553,7 +558,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 			"UNSURE":       func(h held) []*corev1alpha1.SignedStatement { return s.hosts.says(t, h.binding, unsure) },
 		} {
 			vol := s.newVolume(t)
-			source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+			source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 			// Refused, so it began nothing.
 			expectRequired(t, s.promote(t, dst), "Promote beside the source")
 			for range 2 {
@@ -566,7 +571,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 			s.stays(t, source, "after the Unpublish of the target with "+what)
 
 			// Nothing brings it back, also once the source is out of the way.
-			next := s.hold(t, vol, 3, target)
+			next := s.hold(t, vol, 13, target)
 			expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
 			if err := s.promote(t, dst); err == nil {
 				t.Fatalf("Promote after the Unpublish with %s", what)
@@ -580,7 +585,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a promoted target needs its host's word", func(t *testing.T) {
 		vol := s.newVolume(t)
-		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
 		expectOK(t, s.promote(t, dst), "Promote")
 		expectRequired(t, s.unpublishWith(t, dst, nil), "Unpublish of the promoted target")
@@ -595,7 +600,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 				expectOK(t, s.unpublishWith(t, dst, s.hosts.says(t, dst.binding, flushed)), "Unpublish with the host's word")
 			},
 			"and ends by a Fence": func(t *testing.T, dst held, _ func()) {
-				s.fence(t, dst.binding.GetVolumeId(), dst.binding.GetEpoch())
+				s.fence(t, dst.vol, dst.binding.GetEpoch())
 				expectOK(t, s.unpublishWith(t, dst, nil), "Unpublish of the fenced target")
 			},
 			"and may still be promoted": func(t *testing.T, dst held, works func()) {
@@ -606,7 +611,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 		} {
 			t.Run(what, func(t *testing.T) {
 				vol := s.newVolume(t)
-				source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+				source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 				expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
 				works := s.f.Release.HoldPromotion(t, dst.binding.GetAttachmentId())
 				t.Cleanup(works)
@@ -625,7 +630,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 	t.Run("a Promote and the Unpublish of its target never both succeed", func(t *testing.T) {
 		for range 20 {
 			vol := s.newVolume(t)
-			source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+			source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 			expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
 			client, raw := s.client(t), s.raw(t)
 			b := dst.binding
@@ -633,7 +638,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 			var wg sync.WaitGroup
 			wg.Go(func() { _, promoted = client.Promote(t.Context(), promoteBound(b)) })
 			wg.Go(func() {
-				_, ended = raw.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: vol, Epoch: b.GetEpoch()})
+				_, ended = raw.Unpublish(t.Context(), unpublishReq(b))
 			})
 			wg.Wait()
 			if promoted == nil && ended == nil {
@@ -648,15 +653,15 @@ func statementRows(t *testing.T, s releaseSuite) {
 	})
 
 	t.Run("Unpublish says how the holder ended", func(t *testing.T) {
-		h := s.hold(t, s.newVolume(t), 1, active)
+		h := s.hold(t, s.newVolume(t), 11, active)
 		said := s.hosts.says(t, h.binding, flushed)
 		for range 2 {
 			s.ends(t, h, said, false, flushed, "with FLUSHED")
 			s.restart(t)
 		}
 
-		late := s.hold(t, s.newVolume(t), 1, active)
-		s.fence(t, late.binding.GetVolumeId(), 1)
+		late := s.hold(t, s.newVolume(t), 11, active)
+		s.fence(t, late.vol, 11)
 		s.ends(t, late, nil, true, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, "of a fenced holder")
 		s.restart(t)
 		// The host had flushed: its word only came after the Fence.
@@ -665,15 +670,15 @@ func statementRows(t *testing.T, s releaseSuite) {
 			s.ends(t, late, said, true, flushed, "with FLUSHED after the Fence")
 		}
 
-		lost := s.hold(t, s.newVolume(t), 1, active)
-		s.fence(t, lost.binding.GetVolumeId(), 1)
+		lost := s.hold(t, s.newVolume(t), 11, active)
+		s.fence(t, lost.vol, 11)
 		s.ends(t, lost, s.hosts.says(t, lost.binding, unsure), true, unsure, "with UNSURE after the Fence")
 	})
 
 	t.Run("a repeated Promote says what the host of the source said since", func(t *testing.T) {
 		vol := s.newVolume(t)
-		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
-		s.fence(t, vol, 1)
+		source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
+		s.fence(t, vol, 11)
 		s.names(t, dst, source, true, unspecified, "after a Fence")
 		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "the late Unpublish of the source")
 		s.restart(t)
@@ -682,7 +687,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a host's word ends with its binding", func(t *testing.T) {
 		vol := s.newVolume(t)
-		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		source, dst := s.hold(t, vol, 11, active), s.hold(t, vol, 12, target)
 		said := s.hosts.says(t, source.binding, flushed)
 		next := held{binding: rebound(source.binding)}
 		req := proto.CloneOf(next.binding)
@@ -690,7 +695,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 		_, err := s.client(t).AuthorizeHost(t.Context(), req)
 		expectOK(t, err, "AuthorizeHost on another host")
 		// The second host wrote, and said nothing before the Fence.
-		s.fence(t, vol, 1)
+		s.fence(t, vol, 11)
 		s.names(t, dst, next, true, unspecified, "after the first host's FLUSHED and a Fence of the second")
 		expectOK(t, s.unpublishWith(t, next, said), "Unpublish with the first host's statement")
 		s.restart(t)
@@ -700,7 +705,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 	})
 
 	t.Run("UNSURE is RELEASE_UNSURE until a Fence", func(t *testing.T) {
-		h := s.hold(t, s.newVolume(t), 1, active)
+		h := s.hold(t, s.newVolume(t), 11, active)
 		doubt := s.hosts.says(t, h.binding, unsure)
 		settled := releaseOf(h.binding, unsure)
 		settled.Settled = true
@@ -711,13 +716,13 @@ func statementRows(t *testing.T, s releaseSuite) {
 			expectCode(t, err, codes.FailedPrecondition, "Unpublish with UNSURE")
 		}
 		s.stays(t, h, "after UNSURE")
-		s.fence(t, h.binding.GetVolumeId(), 1)
+		s.fence(t, h.vol, 11)
 		expectOK(t, s.unpublishWith(t, h, doubt), "Unpublish of the fenced holder")
 	})
 
 	t.Run("a newer binding needs the statement of the host before", func(t *testing.T) {
 		// The host had no room: the same attachment goes to another.
-		h := s.hold(t, s.newVolume(t), 1, active)
+		h := s.hold(t, s.newVolume(t), 11, active)
 		next := rebound(h.binding)
 		authorize := func(b *volumeruntimev1alpha1.AuthorizeHostRequest, signed []*corev1alpha1.SignedStatement) ([]byte, error) {
 			req := proto.CloneOf(b)
@@ -730,11 +735,11 @@ func statementRows(t *testing.T, s releaseSuite) {
 		_, err = authorize(next, s.hosts.says(t, next, neverStaged))
 		expectRequired(t, err, "AuthorizeHost at revision 2 with the statement of its own host")
 		// On an attachment of its own: a backend may keep the doubt for good.
-		doubted := s.hold(t, s.newVolume(t), 1, active)
+		doubted := s.hold(t, s.newVolume(t), 11, active)
 		_, err = authorize(rebound(doubted.binding), s.hosts.says(t, doubted.binding, unsure))
 		expectReason(t, err, eristatus.ReasonReleaseUnsure, "AuthorizeHost at revision 2 with UNSURE")
 		s.stays(t, doubted, "after the rebind refused for UNSURE")
-		s.fence(t, doubted.binding.GetVolumeId(), 1)
+		s.fence(t, doubted.vol, 11)
 		s.stays(t, h, "after the refused rebind")
 
 		said := s.hosts.says(t, h.binding, flushed)
@@ -762,7 +767,7 @@ func statementRows(t *testing.T, s releaseSuite) {
 // clientRows check the exclusions a backend keeps.
 func clientRows(t *testing.T, s releaseSuite) {
 	f := s.f.Release
-	connected := func(t *testing.T, vol string, epoch int64, mode corev1alpha1.GrantMode) (held, string) {
+	connected := func(t *testing.T, vol *cellVolume, epoch int64, mode corev1alpha1.GrantMode) (held, string) {
 		t.Helper()
 		h := s.hold(t, vol, epoch, mode)
 		return h, f.Connect(t, h.binding, h.credential)
@@ -782,16 +787,16 @@ func clientRows(t *testing.T, s releaseSuite) {
 		}
 		return rest
 	}
-	excluded := func(t *testing.T, vol string, want ...string) {
+	excluded := func(t *testing.T, vol *cellVolume, want ...string) {
 		t.Helper()
-		if got := f.Exclusions(t, vol); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		if got := f.Exclusions(t, vol.id); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 			t.Fatalf("the backend keeps %q excluded, want %q", got, want)
 		}
 	}
 
 	t.Run("no planned end leaves an exclusion", func(t *testing.T) {
 		vol := s.newVolume(t)
-		h, client := connected(t, vol, 1, active)
+		h, client := connected(t, vol, 11, active)
 		expectRequired(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, flushed)), "Unpublish with a statement that leaves out the client")
 		expectRequired(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, neverStaged)), "Unpublish with NEVER_STAGED of a host whose client the backend saw")
 		excluded(t, vol)
@@ -803,7 +808,7 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 		source := held{binding: next, credential: resp.GetCredential()}
 		sourceClient := f.Connect(t, source.binding, source.credential)
-		dst := s.hold(t, vol, 2, target)
+		dst := s.hold(t, vol, 12, target)
 		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed, sourceClient)), "Unpublish of the source")
 		expectOK(t, s.promote(t, dst), "Promote")
 		excluded(t, vol)
@@ -811,8 +816,8 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 	t.Run("the client of a lost target needs no exclusion", func(t *testing.T) {
 		vol := s.newVolume(t)
-		source := s.hold(t, vol, 1, active)
-		dst, _ := connected(t, vol, 2, target)
+		source := s.hold(t, vol, 11, active)
+		dst, _ := connected(t, vol, 12, target)
 		expectOK(t, s.unpublishWith(t, dst, nil), "Unpublish of the target")
 		excluded(t, vol)
 		s.stays(t, source, "after the Unpublish of the target")
@@ -820,9 +825,9 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a fenced client stays excluded until a statement says that it is gone", func(t *testing.T) {
 		vol := s.newVolume(t)
-		h, first := connected(t, vol, 1, active)
+		h, first := connected(t, vol, 11, active)
 		second := f.Connect(t, h.binding, h.credential)
-		s.fence(t, vol, 1)
+		s.fence(t, vol, 11)
 		excluded(t, vol, first, second)
 		expectOK(t, s.unpublishWith(t, h, nil), "Unpublish of the fenced holder")
 		s.restart(t)
@@ -848,9 +853,9 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a statement ends nothing of another host's client", func(t *testing.T) {
 		volA, volB := s.newVolume(t), s.newVolume(t)
-		a, clientA := connected(t, volA, 1, active)
-		b := held{binding: rebound(authorizeReq(unique("att"), volB, 1, active, s.f.HostAddresses))}
-		_, err := s.publish(t, publishReq(b.binding.GetAttachmentId(), volB, 1, active))
+		a, clientA := connected(t, volA, 11, active)
+		b := held{binding: rebound(volB.authorizeReq(11, active))}
+		_, err := s.publish(t, volB.publishReq(11, active))
 		expectOK(t, err, "Publish")
 		resp, err := s.client(t).AuthorizeHost(t.Context(), b.binding)
 		expectOK(t, err, "AuthorizeHost on host B")
@@ -859,8 +864,8 @@ func clientRows(t *testing.T, s releaseSuite) {
 			t.Fatal("both attachments are on one host: the row shows nothing")
 		}
 		clientB := f.Connect(t, b.binding, b.credential)
-		s.fence(t, volA, 1)
-		s.fence(t, volB, 1)
+		s.fence(t, volA, 11)
+		s.fence(t, volB, 11)
 		expectOK(t, s.unpublishWith(t, a, letGo(t, a, clientA, clientB)), "Unpublish with host A's statement that names host B's client")
 		excluded(t, volA)
 		excluded(t, volB, clientB)
@@ -870,9 +875,9 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a late FLUSHED ends the exclusion of those it names, and vouches for the writes only if it names all", func(t *testing.T) {
 		vol := s.newVolume(t)
-		h, first := connected(t, vol, 1, active)
+		h, first := connected(t, vol, 11, active)
 		second := f.Connect(t, h.binding, h.credential)
-		s.fence(t, vol, 1)
+		s.fence(t, vol, 11)
 		s.ends(t, h, s.hosts.says(t, h.binding, flushed, first), true, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, "with FLUSHED that leaves out a client")
 		excluded(t, vol, left([]string{first, second}, second)...)
 		s.ends(t, h, letGo(t, h, first, second), true, flushed, "with FLUSHED that names both")
@@ -887,23 +892,26 @@ func clientRows(t *testing.T, s releaseSuite) {
 		for name, mode := range map[string]corev1alpha1.GrantMode{"Promote": target, "AuthorizeHost": active} {
 			t.Run(name, func(t *testing.T) {
 				vol := s.newVolume(t)
-				old, client := connected(t, vol, 1, active)
+				old, client := connected(t, vol, 11, active)
 				var takeOver func() error
 				if mode == target {
-					dst := s.hold(t, vol, 2, target)
+					dst := s.hold(t, vol, 12, target)
 					takeOver = func() error { return s.promote(t, dst) }
 				} else {
-					pub := publishReq(unique("att"), vol, 2, active)
-					_, err := s.publish(t, pub)
-					expectOK(t, err, "Publish")
-					next := authorizeReq(pub.GetAttachmentId(), vol, 2, active, s.f.HostAddresses)
-					takeOver = func() error { _, err := s.client(t).AuthorizeHost(t.Context(), next); return err }
+					next := vol.authorizeReq(12, active)
+					takeOver = func() error {
+						if _, err := s.publish(t, vol.publishReq(12, active)); err != nil {
+							return err
+						}
+						_, err := s.client(t).AuthorizeHost(t.Context(), next)
+						return err
+					}
 				}
 				fence := func() error {
-					_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 1, Reason: "conformance"})
+					_, err := s.client(t).Fence(t.Context(), vol.fenceReq(11))
 					return err
 				}
-				works := f.HoldExclusion(t, vol)
+				works := f.HoldExclusion(t, vol.id)
 				t.Cleanup(works) // more than once is fine
 				for range 2 {
 					if fence() == nil {
@@ -929,10 +937,10 @@ func clientRows(t *testing.T, s releaseSuite) {
 
 	t.Run("a late statement ends no newer exclusion", func(t *testing.T) {
 		vol := s.newVolume(t)
-		old, oldClient := connected(t, vol, 1, active)
-		s.fence(t, vol, 1)
-		cur, curClient := connected(t, vol, 2, active)
-		s.fence(t, vol, 2)
+		old, oldClient := connected(t, vol, 11, active)
+		s.fence(t, vol, 11)
+		cur, curClient := connected(t, vol, 12, active)
+		s.fence(t, vol, 12)
 		excluded(t, vol, oldClient, curClient)
 		// The old host names the newer holder's client: that is not its to say.
 		expectOK(t, s.unpublishWith(t, old, letGo(t, old, oldClient, curClient)), "the late Unpublish of the old holder")

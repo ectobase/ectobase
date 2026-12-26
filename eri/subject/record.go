@@ -436,7 +436,7 @@ func (r *Record) CheckDelegation(req GrantRequest) error {
 		if r.delegation().active() || r.prepared().active() {
 			return r.delegatedToAnother()
 		}
-		return nil
+		return eristatus.NotDelegated("subject %s is not delegated, and nobody holds it without a delegation", r.name)
 	}
 	d, err := r.delegated(ref)
 	if err != nil {
@@ -454,9 +454,9 @@ func (r *Record) CheckDelegation(req GrantRequest) error {
 	return nil
 }
 
-// alone refuses a cell's call in mode at epoch while a holder at a lower one is
-// neither released nor fenced. A higher epoch supersedes a holder of central's,
-// which knows them all; a cell may have forgotten one (restored from a backup).
+// alone refuses a call in mode at epoch while a holder at a lower one is neither
+// released nor fenced. A higher epoch supersedes nobody: the cell may have
+// forgotten that holder (restored from a backup).
 //
 // A migration target comes beside the active holder, its source, and beside no
 // other. It was admitted that way, so neither its source stands in the way of its
@@ -492,10 +492,8 @@ func (r *Record) Acquire(req AcquireRequest) error {
 	default:
 		return status.Errorf(codes.InvalidArgument, "grant mode %v is not allowed", req.GetMode())
 	}
-	if req.GetDelegation() != nil {
-		if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
-			return err
-		}
+	if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
+		return err
 	}
 	if err := r.t.Acquire(r.name, req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
 		return err
@@ -514,13 +512,11 @@ func (r *Record) Authorize(req AuthorizeRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
 	}
-	if ref := req.GetDelegation(); ref != nil {
-		if req.GetCellUid() != ref.GetCellUid() {
-			return status.Errorf(codes.InvalidArgument, "a cell's AuthorizeHost names cell_uid %q, and its delegation %q", req.GetCellUid(), ref.GetCellUid())
-		}
-		if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), Active); err != nil {
-			return err
-		}
+	if cell := req.GetDelegation().GetCellUid(); req.GetCellUid() != cell {
+		return status.Errorf(codes.InvalidArgument, "a cell's AuthorizeHost names cell_uid %q, and its delegation %q", req.GetCellUid(), cell)
+	}
+	if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), Active); err != nil {
+		return err
 	}
 	if err := r.t.Use(r.name, req.GetAttachmentId(), req.GetEpoch()); err != nil {
 		return err

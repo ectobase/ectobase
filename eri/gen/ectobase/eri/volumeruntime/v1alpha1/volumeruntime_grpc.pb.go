@@ -115,13 +115,12 @@ type VolumeRuntimeClient interface {
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
-	// refused with FailedPrecondition. A cell's call is IN_USE while
-	// a holder at a lower epoch is neither released nor fenced
-	// (core.Delegation).
+	// refused with FailedPrecondition. IN_USE while a holder at a
+	// lower epoch is neither released nor fenced (core.Delegation).
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
-	// called once central recorded the binding, and again at every resync, so
+	// called once the binding is recorded, and again at every resync, so
 	// it checks again each time.
 	//
 	// Domains. Each identity and epoch of the request is compared with its
@@ -179,13 +178,12 @@ type VolumeRuntimeClient interface {
 	// interrupts no running workload: what a workload that already uses its
 	// credential meets is the provider's incident and fence handling.
 	//
-	// What a host scope means. The caller, central, vouches for the binding:
-	// it trusts the cell's authenticated broker for it and checked that the
-	// host is one of the cell's. A backend that scopes a credential by
-	// network address scopes a source, not a Host UID, and cannot tell two
-	// incarnations at one address apart: that is why a credential belongs to
-	// one attachment and binding_revision, and is never issued again for
-	// another.
+	// What a host scope means. The caller vouches for the binding: it read
+	// it from the cell the delegation is of. A backend that scopes a
+	// credential by network address scopes a source, not a Host UID, and
+	// cannot tell two incarnations at one address apart: that is why a
+	// credential belongs to one attachment and binding_revision, and is never
+	// issued again for another.
 	AuthorizeHost(ctx context.Context, in *AuthorizeHostRequest, opts ...grpc.CallOption) (*AuthorizeHostResponse, error)
 	// Unpublish releases an attachment for good: its credential is deleted, and
 	// no delayed Publish brings it back, also on a volume the backend does not
@@ -506,13 +504,12 @@ type VolumeRuntimeServer interface {
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
-	// refused with FailedPrecondition. A cell's call is IN_USE while
-	// a holder at a lower epoch is neither released nor fenced
-	// (core.Delegation).
+	// refused with FailedPrecondition. IN_USE while a holder at a
+	// lower epoch is neither released nor fenced (core.Delegation).
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
-	// called once central recorded the binding, and again at every resync, so
+	// called once the binding is recorded, and again at every resync, so
 	// it checks again each time.
 	//
 	// Domains. Each identity and epoch of the request is compared with its
@@ -570,13 +567,12 @@ type VolumeRuntimeServer interface {
 	// interrupts no running workload: what a workload that already uses its
 	// credential meets is the provider's incident and fence handling.
 	//
-	// What a host scope means. The caller, central, vouches for the binding:
-	// it trusts the cell's authenticated broker for it and checked that the
-	// host is one of the cell's. A backend that scopes a credential by
-	// network address scopes a source, not a Host UID, and cannot tell two
-	// incarnations at one address apart: that is why a credential belongs to
-	// one attachment and binding_revision, and is never issued again for
-	// another.
+	// What a host scope means. The caller vouches for the binding: it read
+	// it from the cell the delegation is of. A backend that scopes a
+	// credential by network address scopes a source, not a Host UID, and
+	// cannot tell two incarnations at one address apart: that is why a
+	// credential belongs to one attachment and binding_revision, and is never
+	// issued again for another.
 	AuthorizeHost(context.Context, *AuthorizeHostRequest) (*AuthorizeHostResponse, error)
 	// Unpublish releases an attachment for good: its credential is deleted, and
 	// no delayed Publish brings it back, also on a volume the backend does not

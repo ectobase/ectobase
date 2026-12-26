@@ -10,7 +10,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/ectobase/ectobase/eri/capability"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
@@ -145,15 +144,6 @@ func (b *backendFaults) forgetDrops() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	clear(b.drop)
-}
-
-// supportsDelegation is Unimplemented unless the fake reports the delegation
-// capability.
-func (i *Identity) supportsDelegation() error {
-	if i.capability(capability.Delegation) == "true" {
-		return nil
-	}
-	return status.Errorf(codes.Unimplemented, "the fake does not report %s", capability.Delegation)
 }
 
 // serve runs one call of method on id through the faults asked for.

@@ -119,18 +119,17 @@ type CommitRequest struct {
 	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
 	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Mode         v1alpha1.GrantMode       `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
-	// context is what the provider prepared for the grant. A cell's call carries
-	// the one its delegation was given with (core.Delegation).
+	// context is what the provider prepared for the subject: the one the
+	// delegation was given with (core.Delegation).
 	Context []byte `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
 	// binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
 	// Attach answered none. Commit follows the host-side Attach.
 	Binding []byte `protobuf:"bytes,8,opt,name=binding,proto3" json:"binding,omitempty"`
-	// host is the host incarnation the cell committed the attachment to, as
-	// central recorded it from the cell's broker (status.hostBinding of the
-	// grant), never as the host states it. A provider may check binding
-	// against it.
+	// host is the host incarnation the attachment is bound to
+	// (status.hostBinding of the grant), never as the host states it. A provider
+	// may check binding against it.
 	Host *v1alpha1.HostIncarnation `protobuf:"bytes,9,opt,name=host,proto3" json:"host,omitempty"`
-	// delegation is set on a cell's call only (core.Delegation).
+	// delegation is required: only a cell holds a subject (core.Delegation).
 	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,10,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -380,7 +379,7 @@ type PromoteRequest struct {
 	AttachmentId string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
 	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	// delegation is set on a cell's call only (core.Delegation).
+	// delegation is required: only a cell holds a subject (core.Delegation).
 	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,4,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

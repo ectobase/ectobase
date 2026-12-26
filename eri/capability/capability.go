@@ -53,11 +53,10 @@ const (
 	// write authority per volume, and a previous holder never regains it.
 	// Any other value, or none, is false: its volumes never migrate live.
 	VolumeWriterHandoff = "eri.ectobase.dev/volume-writer-handoff"
-	// Delegation is "true" when a VolumeRuntime or NetworkRuntime implements
-	// Delegate and every rule of core.Delegation; of a VolumeRuntime it also
-	// says that a fenced or released attachment is excluded. Any
-	// other value, or none, is false: no Machine with a volume or network of
-	// it is delegated to a cell.
+	// Delegation is a duty of every VolumeRuntime and NetworkRuntime: "true"
+	// says that it implements Delegate and every rule of core.Delegation, and of
+	// a VolumeRuntime also that a fenced or released attachment is excluded. With
+	// any other value, or none, nobody uses the endpoint.
 	Delegation = "eri.ectobase.dev/delegation"
 	// ExclusionGuarantee is "true" when the endpoint's provider gives an
 	// exclusion guarantee for the holders it serves (a MachineRuntime with

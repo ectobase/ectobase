@@ -27,8 +27,7 @@ import (
 // Every verb takes the faults of a backend: HoldCall, FailCall and DropAnswers.
 //
 // It takes delegations (core.Delegation), from its durable records, which
-// Restart keeps. Without the delegation capability (SetCapability with an
-// empty value) Delegate is Unimplemented, as of a provider from before it.
+// Restart keeps.
 type NetworkRuntime struct {
 	networkruntimev1alpha1.UnimplementedNetworkRuntimeServer
 	Identity
@@ -104,9 +103,6 @@ func (f *NetworkRuntime) Delegate(_ context.Context, req *networkruntimev1alpha1
 }
 
 func (f *NetworkRuntime) delegate(req *networkruntimev1alpha1.DelegateRequest) (*networkruntimev1alpha1.DelegateResponse, error) {
-	if err := f.supportsDelegation(); err != nil {
-		return nil, err
-	}
 	subj, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err

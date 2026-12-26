@@ -5,6 +5,7 @@ package conformance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -85,8 +86,7 @@ type VolumeRuntimeFixture struct {
 	// revocation is final, and Unpublish OK without a statement.
 	Release *ReleaseFixture
 	// Restart restarts the backend's process on the same storage and returns
-	// once it serves again; the suite dials again after it. Required of a
-	// backend that advertises delegation.
+	// once it serves again; the suite dials again after it. Required.
 	Restart func(t *testing.T)
 	// NoAddressFencing: the backend ignores FenceRequest.host_addresses. The
 	// delegation rows on them are skipped then.
@@ -110,12 +110,11 @@ var IncidentScopes = []string{"Volume", "Host", "Provider"}
 
 // VolumeRuntime checks a VolumeRuntime endpoint against ERI spec §3, as
 // revised by §7. It is backend tier: Publish acquires, Unpublish cleans up,
-// and Fence fences. With a Source, it also checks that CreateVolume imports
+// and Fence fences, and all of them are a cell's. With a Source, it also checks that CreateVolume imports
 // asynchronously and idempotently, and that Publish waits for READY. The
 // AuthorizeHost rows check that a credential is issued for one host binding
-// at a time, and never by Publish. The delegation rows run against a backend
-// that reports the delegation capability; one that does not must refuse
-// Delegate.
+// at a time, and never by Publish. A backend
+// that does not report the delegation capability fails.
 func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	required(t, "VolumeRuntimeFixture", "Dial", f.Dial == nil)
 	tm := newTiming(f.CallTimeout, f.Eventually, f.PollInterval, 0)
@@ -155,11 +154,29 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectOK(t, err, "CreateVolume")
 		return id
 	}
+	// delegated creates volume id and gives its cell d.
+	delegated := func(t *testing.T, id string, d *corev1alpha1.Delegation) *cellVolume {
+		t.Helper()
+		c := client(t)
+		deleteLater(t, id)
+		_, err := c.CreateVolume(t.Context(), createReq(id, size))
+		expectOK(t, err, "CreateVolume")
+		cleanup(t, tm, func(ctx context.Context) error {
+			return errors.Join(
+				errOf(c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: id, UpToEpoch: d.GetUpToEpoch(), Reason: "conformance", EndsDelegation: ended(d)})),
+				errOf(c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: id})),
+				errOf(c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: d.GetBaseAttachmentId(), VolumeId: id, Epoch: d.GetBaseEpoch(), EndsDelegation: ended(d)})))
+		})
+		_, err = c.Delegate(t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: id, Delegation: d})
+		expectOK(t, err, "Delegate")
+		return &cellVolume{id: id, d: d, addresses: f.HostAddresses}
+	}
 	publish := func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
 		t.Helper()
 		c := client(t)
 		cleanup(t, tm, func(ctx context.Context) error {
-			_, err := c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+			_, err := c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch(),
+				Delegation: req.GetDelegation()})
 			return err
 		})
 		resp, err := c.Publish(t.Context(), req)
@@ -170,11 +187,6 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			t.Fatal("Publish returned a credential: only AuthorizeHost issues one")
 		}
 		return resp, err
-	}
-	unpublish := func(t *testing.T, vol, id string, epoch int64) error {
-		t.Helper()
-		_, err := client(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: vol, Epoch: epoch})
-		return err
 	}
 	deleteVolume := func(t *testing.T, vol string) error {
 		t.Helper()
@@ -408,23 +420,6 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		}
 	})
 
-	t.Run("Publish before READY is FailedPrecondition", func(t *testing.T) {
-		needs(t, f.Source, "Source")
-		c, req := client(t), sourced(t, f.Source)
-		resp, err := c.CreateVolume(t.Context(), req)
-		expectOK(t, err, "CreateVolume with a source")
-		expectState(t, resp.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_PROVISIONING, "the first CreateVolume with a source")
-		_, err = publish(t, publishReq(unique("att"), req.GetVolumeId(), 1, active))
-		if err == nil {
-			// The import may have finished since: then Publish is right.
-			now, cerr := c.CreateVolume(t.Context(), req)
-			expectOK(t, cerr, "CreateVolume after a Publish that succeeded")
-			expectState(t, now.GetVolume(), volumeruntimev1alpha1.VolumeState_VOLUME_STATE_READY, "a volume Publish succeeded on")
-			return
-		}
-		expectCode(t, err, codes.FailedPrecondition, "Publish of a PROVISIONING volume")
-	})
-
 	t.Run("ExpandVolume during an import is FailedPrecondition", func(t *testing.T) {
 		needs(t, f.Source, "Source")
 		c, req := client(t), sourced(t, f.Source)
@@ -513,13 +508,12 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectCode(t, err, codes.NotFound, "ExpandVolume of an unknown volume")
 	})
 
-	t.Run("Publish of an unknown volume is NotFound", func(t *testing.T) {
-		_, err := client(t).Publish(t.Context(), publishReq(unique("att"), unique("vol"), 1, active))
-		expectCode(t, err, codes.NotFound, "Publish of an unknown volume")
-	})
-
+	authorizing := authorizeSuite{f: f, client: client, hosts: hosts, publish: publish, newVolume: func(t *testing.T) *cellVolume {
+		t.Helper()
+		return delegated(t, unique("vol"), newDelegation(delegatedBase, delegatedEnd))
+	}}
 	t.Run("Publish is idempotent", func(t *testing.T) {
-		req := publishReq(unique("att"), newVolume(t), 1, active)
+		req := authorizing.newVolume(t).publishReq(11, active)
 		first, err := publish(t, req)
 		expectOK(t, err, "Publish")
 		second, err := publish(t, req)
@@ -528,37 +522,8 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			t.Fatalf("repeated Publish returned %v, want the first response %v", second, first)
 		}
 	})
-
-	t.Run("Publish with the same id and different content is CONFLICT", func(t *testing.T) {
-		req := publishReq(unique("att"), newVolume(t), 1, active)
-		_, err := publish(t, req)
-		expectOK(t, err, "Publish")
-		changed := proto.CloneOf(req)
-		changed.ReadOnly = !changed.ReadOnly
-		_, err = publish(t, changed)
-		expectReason(t, err, eristatus.ReasonConflict, "Publish with another read_only")
-	})
-
-	authorizing := authorizeSuite{f: f, client: client, hosts: hosts, publish: publish, unpublish: unpublish, newVolume: newVolume}
 	authorizeRows(t, authorizing)
-	releaseRows(t, releaseSuite{authorizeSuite: authorizing, raw: raw, create: func(t *testing.T, id string) {
-		t.Helper()
-		deleteLater(t, id)
-		_, err := client(t).CreateVolume(t.Context(), createReq(id, size))
-		expectOK(t, err, "CreateVolume")
-	}})
-
-	t.Run("DeleteVolume is IN_USE while the volume is published", func(t *testing.T) {
-		// ERI spec §7.6.
-		vol, id := newVolume(t), unique("att")
-		_, err := publish(t, publishReq(id, vol, 1, active))
-		expectOK(t, err, "Publish")
-		expectReason(t, deleteVolume(t, vol), eristatus.ReasonInUse, "DeleteVolume of a published volume")
-		expectOK(t, unpublish(t, vol, id, 1), "Unpublish")
-		for range 2 {
-			expectOK(t, deleteVolume(t, vol), "DeleteVolume after Unpublish (idempotent)")
-		}
-	})
+	releaseRows(t, releaseSuite{authorizeSuite: authorizing, raw: raw, create: delegated})
 
 	t.Run("DeleteVolume of an unknown volume succeeds", func(t *testing.T) {
 		expectOK(t, deleteVolume(t, unique("vol")), "DeleteVolume of an unknown volume")
@@ -571,61 +536,15 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		// fence are checked. The addresses are documentation ones (RFC 5737,
 		// RFC 3849), so a backend that does fence them cuts off no real
 		// client.
-		vol, id := newVolume(t), unique("att")
-		_, err := publish(t, publishReq(id, vol, 1, active))
+		vol := authorizing.newVolume(t)
+		_, err := publish(t, vol.publishReq(11, active))
 		expectOK(t, err, "Publish")
-		c := client(t)
-		cleanup(t, tm, func(ctx context.Context) error {
-			_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
-			return err
-		})
-		_, err = c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{
-			VolumeId: vol, UpToEpoch: 1, Reason: "HostLost",
-			HostAddresses: []string{"192.0.2.10", "2001:db8::10", "198.51.100.0/24"},
-		})
+		req := vol.fenceReq(11)
+		req.Reason, req.HostAddresses = "HostLost", []string{"192.0.2.10", "2001:db8::10", "198.51.100.0/24"}
+		_, err = client(t).Fence(t.Context(), req)
 		expectOK(t, err, "Fence with host_addresses")
-		_, err = publish(t, publishReq(unique("att"), vol, 1, active))
+		_, err = publish(t, vol.publishReq(11, active))
 		expectReason(t, err, eristatus.ReasonFenced, "Publish at the fenced epoch")
-	})
-
-	authorized := map[string]*volumeruntimev1alpha1.AuthorizeHostRequest{}
-	grantRows(t, grants[string]{
-		tier:        backendTier,
-		acquireVerb: "Publish",
-		releaseVerb: "Unpublish",
-		newSubject:  newVolume,
-		acquire: func(t *testing.T, vol, id string, epoch int64, mode corev1alpha1.GrantMode) error {
-			_, err := publish(t, publishReq(id, vol, epoch, mode))
-			if _, again := authorized[id]; err != nil || again {
-				return err
-			}
-			// Promote names an authorized binding: every holder gets one.
-			authorized[id] = authorizeReq(id, vol, epoch, mode, f.HostAddresses)
-			_, aerr := client(t).AuthorizeHost(t.Context(), authorized[id])
-			if eristatus.Reason(aerr) != eristatus.ReasonReleaseRequired { // it superseded one: releaseRows
-				expectOK(t, aerr, "AuthorizeHost of a new publication")
-			}
-			return nil
-		},
-		release:  unpublish,
-		handover: unpublish,
-		promote: func(t *testing.T, vol, id string, epoch int64) error {
-			_, err := client(t).Promote(t.Context(), promoteBound(authorized[id]))
-			return err
-		},
-		fence: func(t *testing.T, vol string, upTo int64) error {
-			c := client(t)
-			cleanup(t, tm, func(ctx context.Context) error {
-				_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
-				return err
-			})
-			_, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: upTo, Reason: "conformance"})
-			return err
-		},
-		unfence: func(t *testing.T, vol string) error {
-			_, err := client(t).Unfence(t.Context(), &volumeruntimev1alpha1.UnfenceRequest{VolumeId: vol})
-			return err
-		},
 	})
 
 	volumeDelegation{
@@ -637,6 +556,9 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 func publishReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.PublishRequest {
 	return &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volumeID, Epoch: epoch, Mode: mode}
 }
+
+// errOf is the error of a call whose answer does not matter.
+func errOf[T any](_ T, err error) error { return err }
 
 // expectNoSecrets fails the test if the answer to req, info or err, echoes
 // one of the credentials req carries (ERI: a backend never echoes

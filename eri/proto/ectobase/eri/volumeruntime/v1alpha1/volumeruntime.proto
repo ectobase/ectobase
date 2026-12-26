@@ -83,13 +83,12 @@ service VolumeRuntime {
   // Publish makes an attachment a holder of the volume and returns its
   // per-attachment connection, without a credential: no host can use the
   // volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
-  // refused with FailedPrecondition. A cell's call is IN_USE while
-  // a holder at a lower epoch is neither released nor fenced
-  // (core.Delegation).
+  // refused with FailedPrecondition. IN_USE while a holder at a
+  // lower epoch is neither released nor fenced (core.Delegation).
   rpc Publish(PublishRequest) returns (PublishResponse);
   // AuthorizeHost permits a published attachment on the one host its cell
   // committed it to, and answers the credential for that binding. It is
-  // called once central recorded the binding, and again at every resync, so
+  // called once the binding is recorded, and again at every resync, so
   // it checks again each time.
   //
   // Domains. Each identity and epoch of the request is compared with its
@@ -147,13 +146,12 @@ service VolumeRuntime {
   // interrupts no running workload: what a workload that already uses its
   // credential meets is the provider's incident and fence handling.
   //
-  // What a host scope means. The caller, central, vouches for the binding:
-  // it trusts the cell's authenticated broker for it and checked that the
-  // host is one of the cell's. A backend that scopes a credential by
-  // network address scopes a source, not a Host UID, and cannot tell two
-  // incarnations at one address apart: that is why a credential belongs to
-  // one attachment and binding_revision, and is never issued again for
-  // another.
+  // What a host scope means. The caller vouches for the binding: it read
+  // it from the cell the delegation is of. A backend that scopes a
+  // credential by network address scopes a source, not a Host UID, and
+  // cannot tell two incarnations at one address apart: that is why a
+  // credential belongs to one attachment and binding_revision, and is never
+  // issued again for another.
   rpc AuthorizeHost(AuthorizeHostRequest) returns (AuthorizeHostResponse);
   // Unpublish releases an attachment for good: its credential is deleted, and
   // no delayed Publish brings it back, also on a volume the backend does not
@@ -347,7 +345,7 @@ message PublishRequest {
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bool read_only = 5;
-  // delegation is set on a cell's call only (core.Delegation).
+  // delegation is required: only a cell holds a subject (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 6;
 }
 message PublishResponse {
@@ -358,7 +356,7 @@ message PublishResponse {
 // AuthorizeHostRequest names one committed binding of an attachment, each
 // part by the identity of its own resource.
 message AuthorizeHostRequest {
-  // attachment_id is the central VolumeAttachment's UID.
+  // attachment_id is the cell's attachment at epoch (core.Delegation).
   string attachment_id = 1;
   // volume_id is the Volume's UID.
   string volume_id = 2;
@@ -367,7 +365,7 @@ message AuthorizeHostRequest {
   // mode is the mode the attachment is held in.
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bool read_only = 5;
-  // host is the host incarnation the binding names, from central's record.
+  // host is the host incarnation the binding names, never as the host states it.
   ectobase.eri.core.v1alpha1.HostIncarnation host = 6;
   // addresses are the host's storage-network addresses (plain IPs, never
   // CIDRs), for a backend that scopes a credential by network source. They
@@ -375,7 +373,7 @@ message AuthorizeHostRequest {
   repeated string addresses = 7;
   // cell_uid is the UID of the ComputeCell the host belongs to.
   string cell_uid = 8;
-  // instance_uid is the UID of the central MachineInstance that holds the
+  // instance_uid is the UID of the cell's MachineInstance that holds the
   // attachment.
   string instance_uid = 9;
   // machine_epoch is that instance's Machine epoch. It is not a volume
@@ -384,9 +382,8 @@ message AuthorizeHostRequest {
   // binding_revision counts the attachment's committed host bindings: at
   // least 1, and higher with every other binding.
   int64 binding_revision = 11;
-  // delegation is set on a cell's call only (core.Delegation). Its cell_uid
-  // equals the request's; instance_uid is then the UID of the cell's own
-  // MachineInstance.
+  // delegation is required: only a cell holds a subject (core.Delegation). Its
+  // cell_uid equals the request's.
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 12;
   // statements are those of the hosts of earlier binding revisions, any
   // number, in any order: the backend takes the one of the binding it has on
@@ -450,7 +447,7 @@ message PromoteRequest {
   // another host, STALE_BINDING_REVISION for an older revision.
   ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
   int64 binding_revision = 5;
-  // delegation is set on a cell's call only (core.Delegation).
+  // delegation is required: only a cell holds a subject (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 6;
 }
 message PromoteResponse {

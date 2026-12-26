@@ -59,12 +59,12 @@ message GetInfoResponse {
   //     may reach it there until it is detached. It gets the hosts' addresses
   //     (core.HostTarget.addresses), to hold a Commit's binding against. Any other
   //     value, or no key, is false.
-  //   eri.ectobase.dev/delegation: on a VolumeRuntime or NetworkRuntime,
-  //     "true" when it implements Delegate and every rule of
-  //     core.Delegation. A VolumeRuntime that declares it also promises that
-  //     a fenced or released attachment is excluded as VolumeRuntime.Fence
-  //     defines it, so a volume of it can carry a Machine's exclusion. Any other value, or no key, is
-  //     false: a Machine with such a volume or network is never delegated.
+  //   eri.ectobase.dev/delegation: a duty of every VolumeRuntime and
+  //     NetworkRuntime: "true" says that it implements Delegate and every rule
+  //     of core.Delegation. A VolumeRuntime promises with it also that a fenced
+  //     or released attachment is excluded as VolumeRuntime.Fence defines it, so
+  //     a volume of it can carry a Machine's exclusion. With any other value, or
+  //     no key, nobody uses the endpoint.
   //   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
   //     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
   //     together implement the writer handoff of a live migration (cell

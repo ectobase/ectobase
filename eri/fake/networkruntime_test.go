@@ -40,16 +40,6 @@ func TestNetworkRuntimeConformance(t *testing.T) {
 	expectClean(t, f)
 }
 
-// TestNetworkRuntimeConformanceWithoutDelegation: a provider without the
-// capability refuses Delegate and passes the rest.
-func TestNetworkRuntimeConformanceWithoutDelegation(t *testing.T) {
-	f := fake.NewNetworkRuntime()
-	f.SetCapability(capability.Delegation, "")
-	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
-		Restart: func(*testing.T) { f.Restart() }})
-	expectClean(t, f)
-}
-
 // TestNetworkRuntimeConformanceWithoutBindings: a provider whose
 // NetworkPlugin answers no binding passes the suite as it is.
 func TestNetworkRuntimeConformanceWithoutBindings(t *testing.T) {
@@ -69,17 +59,31 @@ func TestNetworkRuntimeConformanceWithoutHostFencing(t *testing.T) {
 	expectClean(t, f)
 }
 
+// newDelegatedNIC serves f, with cellRange of nic given to its cell and host h of that
+// cell assessed.
+func newDelegatedNIC(t *testing.T, f *fake.NetworkRuntime) networkruntimev1alpha1.NetworkRuntimeClient {
+	t.Helper()
+	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
+	if _, err := c.Delegate(t.Context(), delegateNIC); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AssessHosts(t.Context(), &networkruntimev1alpha1.AssessHostsRequest{CellUid: "c1", Hosts: []*corev1alpha1.HostTarget{{Host: incarnation("h")}}}); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	f := fake.NewNetworkRuntime()
-	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
-	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	c := newDelegatedNIC(t, f)
+	subj := nic
 	route := func(id string) fake.Route {
 		return fake.Route{AttachmentID: id, Binding: "binding-" + id}
 	}
 	commit := func(id string, epoch int64, mode corev1alpha1.GrantMode) {
 		t.Helper()
 		r := route(id)
-		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode, Binding: []byte(r.Binding)}); err != nil {
+		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode, Binding: []byte(r.Binding), Host: incarnation("h"), Delegation: cellRef}); err != nil {
 			t.Fatalf("Commit %s@%d: %v", id, epoch, err)
 		}
 	}
@@ -95,31 +99,31 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	}
 
 	expect("", "before any Commit")
-	commit("src", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
-	expect("src", "after an ACTIVE Commit")
-	commit("dst", 2, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET)
-	expect("src", "a MIGRATION_TARGET leaves the traffic with the active holder")
-	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "dst", Subject: subj, Epoch: 2}); err != nil {
+	commit("g.11", 11, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
+	expect("g.11", "after an ACTIVE Commit")
+	commit("g.12", 12, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET)
+	expect("g.11", "a MIGRATION_TARGET leaves the traffic with the active holder")
+	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "g.12", Subject: subj, Epoch: 12, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
-	expect("dst", "after Promote")
-	if _, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: "src", Subject: subj, Epoch: 1}); err != nil {
+	expect("g.12", "after Promote")
+	if _, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: "g.11", Subject: subj, Epoch: 11, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
-	expect("dst", "after withdrawing the superseded holder")
-	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 2}); err != nil {
+	expect("g.12", "after withdrawing the source")
+	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 12, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
 	expect("", "after fencing the preferred holder")
-	commit("next", 3, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
-	expect("next", "after recovery above the watermark")
-	if _, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: "next", Subject: subj, Epoch: 3}); err != nil {
+	commit("g.13", 13, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
+	expect("g.13", "after recovery above the watermark")
+	if _, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: "g.13", Subject: subj, Epoch: 13, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
 	expect("", "after withdrawing the preferred holder")
 	// A repeated Promote of the withdrawn holder at the active epoch is a
 	// no-op, and leaves the fabric's preference alone.
-	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "next", Subject: subj, Epoch: 3}); err != nil {
+	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "g.13", Subject: subj, Epoch: 13, Delegation: cellRef}); err != nil {
 		t.Fatal(err)
 	}
 	expect("", "after a repeated Promote of the withdrawn holder")
@@ -128,11 +132,11 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 // TestNetworkRuntimeFakeBinding: an empty binding is committed, and the
 // fake keeps the binding it committed.
 func TestNetworkRuntimeFakeBinding(t *testing.T) {
-	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, fake.NewNetworkRuntime().Register))
+	c := newDelegatedNIC(t, fake.NewNetworkRuntime())
 	commit := func(id string, binding []byte) error {
 		_, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{
-			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}, Epoch: 1,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: binding,
+			AttachmentId: id, Subject: nic, Epoch: 11,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: binding, Host: incarnation("h"), Delegation: cellRef,
 		})
 		return err
 	}
@@ -140,11 +144,11 @@ func TestNetworkRuntimeFakeBinding(t *testing.T) {
 		t.Fatalf("Commit without an id: %v, want InvalidArgument", err)
 	}
 	for range 2 {
-		if err := commit("a", nil); err != nil {
+		if err := commit("g.11", nil); err != nil {
 			t.Fatalf("Commit with an empty binding: %v", err)
 		}
 	}
-	if err := commit("a", []byte("elsewhere")); eristatus.Reason(err) != eristatus.ReasonConflict {
+	if err := commit("g.11", []byte("elsewhere")); eristatus.Reason(err) != eristatus.ReasonConflict {
 		t.Fatalf("Commit with another binding: %v, want CONFLICT", err)
 	}
 }

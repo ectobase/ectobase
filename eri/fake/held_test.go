@@ -27,20 +27,20 @@ func TestHeld(t *testing.T) {
 		}
 		w.volume("vol")
 		held("nothing attached", 0, 0, 0)
-		first := w.attach("vol", "a", 1, modeActive)
+		first := w.attach("vol", "a", 11, modeActive)
 		held("attached", 1, 0, 0)
 		if err := w.unpublish(first, w.letsGo(first)); err != nil {
 			t.Fatal(err)
 		}
 		held("released", 0, 0, 0)
 
-		lost := w.attach("vol", "b", 2, modeActive)
-		w.must("Fence", func() error { return w.fence("vol", 2) })
+		lost := w.attach("vol", "b", 12, modeActive)
+		w.must("Fence", func() error { return w.fence("vol", 12) })
 		if !needsStatements {
 			held("fenced, by a backend that keeps nothing against a client", 1, 0, 0)
 		} else {
 			held("fenced", 1, 1, 1)
-			w.must("a repeated Fence", func() error { return w.fence("vol", 2) })
+			w.must("a repeated Fence", func() error { return w.fence("vol", 12) })
 			held("fenced twice", 1, 1, 1)
 			if err := w.unpublish(lost, w.letsGo(lost)); err != nil {
 				t.Fatal(err)
@@ -51,7 +51,7 @@ func TestHeld(t *testing.T) {
 		// The addresses of a Fence are blocks as well, until Unfence.
 		w.volume("addressed")
 		before := w.backend.Held()
-		if _, err := w.runtime.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "addressed", UpToEpoch: 1, Reason: "HostLost", HostAddresses: []string{"192.0.2.1"}}); err != nil {
+		if _, err := w.runtime.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "addressed", UpToEpoch: 11, Reason: "HostLost", HostAddresses: []string{"192.0.2.1"}, Delegation: cellOf("addressed")}); err != nil {
 			t.Fatal(err)
 		}
 		held("an address", len(before.Attachments), len(before.Blocks)+1, before.Blocked+1)
@@ -104,6 +104,7 @@ func TestHeldAfterAFailedHandover(t *testing.T) {
 	first := &corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g1"}
 	second := &corev1alpha1.Delegation{AssignmentUid: "a2", CellUid: "c2", BaseEpoch: 22, UpToEpoch: 30, BaseAttachmentId: "g2", HandoverFromAssignmentUid: "a1"}
 	toSecond := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
+	third := &corev1alpha1.Delegation{AssignmentUid: "a3", CellUid: "c2", BaseEpoch: 31, UpToEpoch: 40, BaseAttachmentId: "g3"}
 	for what, end := range map[string]func(ctx context.Context, c volumeruntimev1alpha1.VolumeRuntimeClient) error{
 		"a Fence at its base epoch": func(ctx context.Context, c volumeruntimev1alpha1.VolumeRuntimeClient) error {
 			_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 22, Reason: "HostLost"})
@@ -170,7 +171,9 @@ func TestHeldAfterAFailedHandover(t *testing.T) {
 				must("its cell's Unpublish", err)
 				_, err = c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 30, Reason: "HostLost"})
 				must("central's Fence of both", err)
-				attach("g3", "next", 31, modeActive, nil)
+				_, err = c.Delegate(t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: "vol", Delegation: third})
+				must("Delegate to the next cell", err)
+				attach("g3.32", "next", 32, modeActive, &corev1alpha1.DelegationRef{AssignmentUid: "a3", CellUid: "c2"})
 				if promote() == nil {
 					t.Fatal("the old target is promoted beside the next holder")
 				}

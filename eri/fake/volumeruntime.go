@@ -52,8 +52,7 @@ const (
 // refuses every source with UNSUPPORTED.
 //
 // It takes delegations (core.Delegation), from its durable records, which
-// Restart keeps. Without the delegation capability (SetCapability with an
-// empty value) Delegate is Unimplemented, as of a provider from before it.
+// Restart keeps.
 type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
@@ -96,8 +95,7 @@ type VolumeRuntime struct {
 	heldPromotions, raising map[string]bool
 	// outcomes is what the hosts said of the attachments that ended.
 	outcomes map[string]corev1alpha1.ReleaseOutcome
-	// unpublished says whether an Unpublish call carried a statement, by attachment:
-	// true once any call carried it.
+	// unpublished are the attachments an Unpublish call named.
 	unpublished map[string]bool
 	// roots is NeedStatements; nil without. clients are those that connected,
 	// by name, and disconnected those that ended. fencedOn are the bindings of
@@ -311,9 +309,6 @@ func (f *VolumeRuntime) Delegate(_ context.Context, req *volumeruntimev1alpha1.D
 }
 
 func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*volumeruntimev1alpha1.DelegateResponse, error) {
-	if err := f.supportsDelegation(); err != nil {
-		return nil, err
-	}
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Delegate needs a volume_id")
 	}
@@ -467,7 +462,7 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 		return nil, err
 	}
 	for _, id := range gone {
-		f.unpublished[id] = f.unpublished[id] || len(req.GetStatements()) > 0
+		f.unpublished[id] = true
 		if vol, epoch, ok := f.live(id); ok && vol == volumeID {
 			delete(f.publications, id)
 			delete(f.authorizations, id)
@@ -867,14 +862,6 @@ func (f *VolumeRuntime) ShowAddressFences() {
 
 // Unpublished reports whether attachment id was unpublished.
 func (f *VolumeRuntime) Unpublished(id string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	_, ok := f.unpublished[id]
-	return ok
-}
-
-// Stated reports whether an Unpublish of attachment id carried a statement.
-func (f *VolumeRuntime) Stated(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.unpublished[id]

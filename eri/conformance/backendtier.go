@@ -41,9 +41,6 @@ func fenceRows[S any](t *testing.T, g grants[S]) {
 	})
 
 	t.Run("Unfence never lowers the watermark", func(t *testing.T) {
-		if g.unfence == nil {
-			t.Skip("the backend has no Unfence")
-		}
 		s, a := fenced(t)
 		expectOK(t, g.unfence(t, s), "Unfence")
 		expectReason(t, g.acquire(t, s, a, 1, active), eristatus.ReasonFenced, "re-"+acq+" of the fenced a@1 after Unfence")
@@ -54,9 +51,7 @@ func fenceRows[S any](t *testing.T, g grants[S]) {
 	t.Run("Fence: the watermark never lowers", func(t *testing.T) {
 		s, _ := fenced(t)
 		expectOK(t, g.acquire(t, s, unique("b"), 2, active), acq+" b@2 ACTIVE")
-		if g.unfence != nil {
-			expectOK(t, g.unfence(t, s), "Unfence")
-		}
+		expectOK(t, g.unfence(t, s), "Unfence")
 		expectOK(t, g.fence(t, s, 3), "Fence(3)")
 		expectOK(t, g.fence(t, s, 1), "Fence(1) after Fence(3)")
 		expectReason(t, g.acquire(t, s, unique("d"), 3, active), eristatus.ReasonFenced, acq+" d@3")

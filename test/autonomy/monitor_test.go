@@ -22,8 +22,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
-	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
@@ -392,22 +390,13 @@ func (t *timeline) print(title string) {
 	}
 }
 
-// violate breaks both rules for backends, on a storage backend of its own: an
-// attachment of a later epoch is published beside one that nobody fenced, and
-// the backend comes back with an older record.
-func violate(ctx context.Context, m *monitor) {
-	GinkgoHelper()
-	backend := fake.NewVolumeRuntime()
-	backend.Observe(m.backend(storageBackend))
-	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(GinkgoT(), backend.Register))
-	_, err := c.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v", SizeBytes: 1})
-	Expect(err).NotTo(HaveOccurred())
-	for epoch := range int64(2) {
-		_, err := c.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{VolumeId: "v", AttachmentId: fmt.Sprintf("a.%d", epoch+1), Epoch: epoch + 1,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
-		Expect(err).NotTo(HaveOccurred())
-	}
+// violate tells m of a storage backend that breaks both rules for backends: it has an
+// attachment of a later epoch beside one that nobody fenced, and comes back with an
+// older record. No call to a backend brings the first about.
+func violate(m *monitor) {
 	delegation := &subject.DelegationState{UpToEpoch: 10}
+	m.backend(storageBackend)("v", subject.SubjectState{Delegation: delegation, Active: 2, ActiveID: "a.2", Holders: map[string]subject.HolderState{
+		"a.1": {Epoch: 1, Mode: subject.Active}, "a.2": {Epoch: 2, Mode: subject.Active}}})
 	m.backend(storageBackend)("v", subject.SubjectState{Delegation: delegation, FencedUpTo: 5})
 	m.backend(storageBackend)("v", subject.SubjectState{Delegation: delegation, FencedUpTo: 3})
 }

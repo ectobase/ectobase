@@ -281,6 +281,10 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // from its own connection to that cell, never from what the cell states, but
 // for assignment_uid, which the backend compares with its record.
 //
+// Only a cell holds a subject: a Publish, AuthorizeHost, Commit or Promote
+// without a DelegationRef is DELEGATED_TO_ANOTHER while the subject is
+// delegated, and NOT_DELEGATED otherwise.
+//
 // A cell's call (Publish, AuthorizeHost, Commit, Promote, Unpublish, Withdraw, Fence,
 // a VolumeRuntime's Unfence) is answered by the subject's record, before any other rule:
 //   - no delegation on record: NOT_DELEGATED;
@@ -307,11 +311,10 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // the cell may have forgotten it (restored from a backup), and has to fence it
 // first.
 //
-// Inside its range a cell migrates its Machine live, as central does without a
-// delegation: a GRANT_MODE_MIGRATION_TARGET comes beside the subject's active
-// holder at a lower epoch. IN_USE is the answer beside any other one. The calls
-// of an attachment that was admitted this way are not refused for its source, and
-// Promote answers what it answers central.
+// Inside its range a cell migrates its Machine live: a
+// GRANT_MODE_MIGRATION_TARGET comes beside the subject's active holder at a lower
+// epoch. IN_USE is the answer beside any other one. The calls of an attachment
+// that was admitted this way are not refused for its source.
 //
 // A cell's Unpublish or Withdraw under its active delegation always leaves the
 // attachment released for good, also one the backend never saw: a Publish or
@@ -323,9 +326,7 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // and Commit of a committed attachment with another binding is CONFLICT; what
 // is on record stands.
 //
-// Central's call, while a delegation is active:
-//   - Publish, AuthorizeHost, Commit, Promote: DELEGATED_TO_ANOTHER, at
-//     whatever epoch;
+// Central's Fence, Unpublish and Withdraw, while a delegation is active:
 //   - Fence with up_to_epoch below base_epoch: as if there were no
 //     delegation, host_addresses included, and the delegation stays as it is.
 //     It is of what came before the range;

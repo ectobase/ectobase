@@ -30,9 +30,8 @@ service NetworkRuntime {
   // active holder until it is promoted is the provider's; the active holder
   // keeps the subject's traffic. A provider that cannot take another binding
   // for an attachment_id it has committed answers CONFLICT; core commits an
-  // attachment again with the same bytes only. A cell's call is IN_USE while
-  // a holder at a lower epoch is neither released nor fenced
-  // (core.Delegation).
+  // attachment again with the same bytes only. IN_USE while a holder at a
+  // lower epoch is neither released nor fenced (core.Delegation).
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
@@ -63,18 +62,17 @@ message CommitRequest {
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
-  // context is what the provider prepared for the grant. A cell's call carries
-  // the one its delegation was given with (core.Delegation).
+  // context is what the provider prepared for the subject: the one the
+  // delegation was given with (core.Delegation).
   bytes context = 5;
   // binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
   // Attach answered none. Commit follows the host-side Attach.
   bytes binding = 8;
-  // host is the host incarnation the cell committed the attachment to, as
-  // central recorded it from the cell's broker (status.hostBinding of the
-  // grant), never as the host states it. A provider may check binding
-  // against it.
+  // host is the host incarnation the attachment is bound to
+  // (status.hostBinding of the grant), never as the host states it. A provider
+  // may check binding against it.
   ectobase.eri.core.v1alpha1.HostIncarnation host = 9;
-  // delegation is set on a cell's call only (core.Delegation).
+  // delegation is required: only a cell holds a subject (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 10;
 }
 message CommitResponse {}
@@ -97,7 +95,7 @@ message PromoteRequest {
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
-  // delegation is set on a cell's call only (core.Delegation).
+  // delegation is required: only a cell holds a subject (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 4;
 }
 message PromoteResponse {}

@@ -19,8 +19,10 @@ type lostHolder struct {
 	reason string
 	// ended is the delegation the Fence ends; nil if it ends none.
 	ended *corev1alpha1.Delegation
-	// next is the next holder's call.
+	// next is the next holder's call. After the end of a delegation that is one under
+	// then, given first.
 	next grantCall
+	then *corev1alpha1.Delegation
 }
 
 // excludable is a subject for a row whose Fence names a lost host's address; it
@@ -93,6 +95,9 @@ func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, 
 			}
 			sub.mustFence(l.fence)
 			fenced(t, sub, l, "whose host is excluded")
+			if l.then != nil {
+				l.next = at(sub.give(l.then), l.then.GetBaseEpoch()+1)
+			}
 			sub.serves(l.next, "after the Fence")
 		})
 	}

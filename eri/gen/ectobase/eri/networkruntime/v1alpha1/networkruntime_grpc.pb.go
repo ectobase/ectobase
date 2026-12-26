@@ -57,9 +57,8 @@ type NetworkRuntimeClient interface {
 	// active holder until it is promoted is the provider's; the active holder
 	// keeps the subject's traffic. A provider that cannot take another binding
 	// for an attachment_id it has committed answers CONFLICT; core commits an
-	// attachment again with the same bytes only. A cell's call is IN_USE while
-	// a holder at a lower epoch is neither released nor fenced
-	// (core.Delegation).
+	// attachment again with the same bytes only. IN_USE while a holder at a
+	// lower epoch is neither released nor fenced (core.Delegation).
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -171,9 +170,8 @@ type NetworkRuntimeServer interface {
 	// active holder until it is promoted is the provider's; the active holder
 	// keeps the subject's traffic. A provider that cannot take another binding
 	// for an attachment_id it has committed answers CONFLICT; core commits an
-	// attachment again with the same bytes only. A cell's call is IN_USE while
-	// a holder at a lower epoch is neither released nor fenced
-	// (core.Delegation).
+	// attachment again with the same bytes only. IN_USE while a holder at a
+	// lower epoch is neither released nor fenced (core.Delegation).
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
