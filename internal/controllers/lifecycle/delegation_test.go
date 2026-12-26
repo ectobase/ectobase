@@ -184,13 +184,13 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 				g.Expect(runtimev1alpha1.EnforcerStatus(f, "dnet")).NotTo(BeNil())
 			}).Should(Succeed())
-			hold(testenv.StepFence("dnet"))
+			hold(testenv.StepFence(poolEnforcer), testenv.StepFence("dnet")) // with either let go, the Fence may be over first
 			lists(cc, 1, true)
 			waits := func(g Gomega) {
 				f := fenceOf(g, "web.e1")
 				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 				missing, _ := lifecycle.Unenforced(f)
-				g.Expect(missing).To(ConsistOf("dnet"), "its word was about the Fence as it was")
+				g.Expect(missing).To(ConsistOf("dnet", poolEnforcer), "dnet's word was about the Fence as it was")
 				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 			}
 			Eventually(waits).Should(Succeed())

@@ -409,8 +409,8 @@ func sorted(set sets.Set[string]) []string {
 // complete marks f Complete, guarded by its UID: every enforcer it requires
 // reported Enforced. It holds f with FinalizerRelease first, so no Complete
 // Fence goes before what it covers is released (see releaseFence). A Fence
-// gone, or replaced under its name, is done: the replacement is evaluated in
-// a pass of its own. A Fence being deleted, which can no longer be held, is
+// gone is done. One replaced under its name refuses the write, and is evaluated
+// in a pass of its own. A Fence being deleted, which can no longer be held, is
 // not completed: once it is gone, the epoch is fenced anew.
 func (r *Reconciler) complete(ctx context.Context, f *runtimev1alpha1.Fence) error {
 	if held, err := r.holdFence(ctx, f); err != nil || !held {

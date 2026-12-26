@@ -236,12 +236,28 @@ func (f *fixture) advance(m *computev1alpha1.Machine, epoch int64) {
 }
 
 // letGo takes the finalizers of obj once it is being deleted, for those that do not run
-// in this suite, and returns once it is gone.
+// in this suite, and returns once it is gone. The delegation of an assignment is ended
+// first, as the lifecycle controller does: that finalizer goes only then. One that was
+// read before is gone also once another one has its name.
 func (f *fixture) letGo(obj client.Object) {
 	GinkgoHelper()
+	uid := obj.GetUID()
 	Eventually(func(g Gomega) {
 		err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(obj), obj)
+		if err == nil && uid != "" && obj.GetUID() != uid {
+			return
+		}
 		if err == nil && !obj.GetDeletionTimestamp().IsZero() {
+			if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Status.Delegation != nil {
+				if !instance.DelegationEnding(a) {
+					a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+					g.Expect(k8sClient.Status().Update(context.Background(), a)).To(Succeed())
+				}
+				if a.Status.Delegation.Phase != runtimev1alpha1.DelegationPhaseRevoked {
+					a.Status.Delegation.Phase, a.Status.Delegation.Subjects = runtimev1alpha1.DelegationPhaseRevoked, nil // each was released
+					g.Expect(k8sClient.Status().Update(context.Background(), a)).To(Succeed())
+				}
+			}
 			obj.SetFinalizers(nil)
 			g.Expect(client.IgnoreNotFound(k8sClient.Update(context.Background(), obj))).To(Succeed())
 		}

@@ -377,7 +377,8 @@ func (w *world) check(ctx context.Context) {
 	if m == nil {
 		return
 	}
-	if a != nil && w.started && lifecycle.RecoveryHeld(a) != nil && w.phase != runtimev1alpha1.DelegationPhaseActive {
+	// At its next epoch it is over, with what it was for.
+	if m.Status.Epoch == 1 && a != nil && w.started && lifecycle.RecoveryHeld(a) != nil && w.phase != runtimev1alpha1.DelegationPhaseActive {
 		Expect(m.Status.Reschedule).To(HaveValue(HaveField("WhileHeld", BeTrue())), "the go-ahead is recorded before it is acted on")
 	}
 	if m.Status.Epoch > 1 {

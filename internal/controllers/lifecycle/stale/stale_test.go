@@ -109,9 +109,9 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		r = &lifecycle.Reconciler{Client: reader, APIReader: unlimited}
 	})
 
-	// another puts an assignment under the first one's name that is not web's, as change
-	// makes it.
-	another := func(change func(*runtimev1alpha1.MachineInstance)) {
+	// another puts an assignment under the first one's name that is another Machine's. One of
+	// another epoch has another name: the apiserver sees to that.
+	another := func() {
 		GinkgoHelper()
 		was := first()
 		for _, g := range w.grants(ctx, true) {
@@ -119,6 +119,11 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			Expect(unlimited.Update(ctx, g)).To(Succeed())
 			Expect(client.IgnoreNotFound(unlimited.Delete(ctx, g))).To(Succeed())
 		}
+		// Its finalizer goes only once its delegation is over.
+		was.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+		Expect(unlimited.Status().Update(ctx, was)).To(Succeed())
+		was.Status.Delegation.Phase, was.Status.Delegation.Subjects = runtimev1alpha1.DelegationPhaseRevoked, nil
+		Expect(unlimited.Status().Update(ctx, was)).To(Succeed())
 		was.Finalizers = nil
 		Expect(unlimited.Update(ctx, was)).To(Succeed())
 		Expect(unlimited.Delete(ctx, was)).To(Succeed())
@@ -127,12 +132,17 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: was.Spec.MachineRef, Epoch: was.Spec.Epoch, Role: was.Spec.Role,
 				Class: was.Spec.Class, Delegation: was.Spec.Delegation, CellRef: was.Spec.CellRef},
 		}
-		change(a)
+		later := a.DeepCopy()
+		later.Spec.Epoch, later.Spec.Delegation = 2, &runtimev1alpha1.EpochDelegation{UpToEpoch: 2 + runtimev1alpha1.DelegatedEpochs}
+		err := unlimited.Create(ctx, later)
+		Expect(err).To(Satisfy(apierrors.IsInvalid))
+		Expect(err).To(MatchError(ContainSubstring("metadata.name")))
+		a.Spec.MachineRef.UID = "someone-else"
 		Expect(unlimited.Create(ctx, a)).To(Succeed())
 	}
 
-	DescribeTable("trusts nothing under the name of the epoch's assignment that is not that", func(change func(*runtimev1alpha1.MachineInstance)) {
-		another(change)
+	It("trusts no assignment of another Machine under the name of the epoch's", func() {
+		another()
 		recoverIt()
 		reconcile()
 		noFence()
@@ -140,12 +150,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		for _, a := range w.instances(ctx) {
 			Expect(a.Status.Delegation).To(BeNil())
 		}
-	},
-		Entry("one of another Machine", func(a *runtimev1alpha1.MachineInstance) { a.Spec.MachineRef.UID = "someone-else" }),
-		Entry("one of another epoch", func(a *runtimev1alpha1.MachineInstance) {
-			a.Spec.Epoch, a.Spec.Delegation = 2, &runtimev1alpha1.EpochDelegation{UpToEpoch: 2 + runtimev1alpha1.DelegatedEpochs}
-		}),
-	)
+	})
 
 	It("ends no range once more that the cache still shows as the Machine's", func() {
 		recoverIt()
@@ -276,10 +281,23 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			again := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: was.Name, Labels: was.Labels, Finalizers: was.Finalizers}, Spec: was.Spec}
 			Expect(unlimited.Create(ctx, again)).To(Succeed())
 		}}
-		reconcile()
-		f := w.fence(ctx)
-		Expect(f.UID).NotTo(Equal(was.UID))
-		Expect(lifecycle.Complete(f)).To(BeFalse(), "the Complete meant for the Fence that was read landed on its replacement")
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
+		Expect(err).To(Satisfy(apierrors.IsInvalid), "the replacement refuses it")
+		Expect(err).To(MatchError(ContainSubstring("metadata.uid")))
+		stands := func() {
+			GinkgoHelper()
+			f := w.fence(ctx)
+			Expect(f.UID).NotTo(Equal(was.UID))
+			Expect(lifecycle.Complete(f)).To(BeFalse(), "the Complete meant for the Fence that was read landed on its replacement")
+			Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+		}
+		stands()
+		By("the next passes, which go by the replacement")
+		settle(2)
+		stands()
+		enforce()
+		settle(2)
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
 	})
 
 	// fencedAndWaiting has the first range cut off, and web wait an hour before it leaves
@@ -328,7 +346,12 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(na.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
 
 		Expect(unlimited.Delete(ctx, na)).To(Succeed())
-		gone(na)
+		for range 5 { // its provider, once the broker lets go
+			w.play(ctx)
+			reconcile()
+		}
+		Expect(unlimited.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		Expect(na.GetFinalizers()).To(ConsistOf(runtimev1alpha1.FinalizerDelegation), "it is on its assignment's record, and goes with that")
 	})
 
 	It("releases what a Complete Fence covers when the Machine is deleted in the foreground, its Fence gone first", func() {
@@ -355,10 +378,10 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		settle(3)
 		f, na := w.fence(ctx), grant()
 		Expect(lifecycle.Complete(f)).To(BeFalse())
-		By("completing it on the server, and ending the range by it, while the cache shows it as it was")
-		reader.FreezeFence(f)
+		By("completing it on the server, and ending the range by it, and the cache showing it as it was")
 		enforce()
 		settle(2)
+		reader.FreezeFence(f)
 		Expect(lifecycle.Complete(w.fence(ctx))).To(BeTrue())
 		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
 

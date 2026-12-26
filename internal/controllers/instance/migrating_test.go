@@ -134,8 +134,7 @@ var _ = Describe("instance controller and a move", func() {
 		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseRollingBack})
 		f.goes(&runtimev1alpha1.NetworkAttachment{}, "web.e1003.eth0")
 		f.goes(&runtimev1alpha1.VolumeAttachment{}, "web.e1003.root")
-		// The lifecycle controller, which does not run here, ends its delegation and lets it go.
-		Eventually(func(g Gomega) { g.Expect(f.instanceAt(g, next).DeletionTimestamp).NotTo(BeNil()) }).Should(Succeed())
+		f.goes(&runtimev1alpha1.MachineInstance{}, "web.e1003")
 		f.stays(&runtimev1alpha1.MachineInstance{}, "web.e1")
 		f.stays(&runtimev1alpha1.VolumeAttachment{}, "web.e1.root")
 	})
