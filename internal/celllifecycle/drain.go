@@ -346,8 +346,10 @@ func (r *Reconciler) roomless(held bool) bool {
 // turn says what the move of s's Machine waits for, "" if nothing: enough other
 // Machines are on their way.
 func (r *Reconciler) turn(ctx context.Context, c client.Reader, s *state) (string, error) {
+	// Every instance, but no copy of each if c is the cache: they are its own then, and
+	// are only read here.
 	all := &runtimev1alpha1.MachineInstanceList{}
-	if err := c.List(ctx, all); err != nil {
+	if err := c.List(ctx, all, client.UnsafeDisableDeepCopy); err != nil {
 		return "", fmt.Errorf("listing the instances: %w", err)
 	}
 	limit := cmp.Or(r.DrainConcurrency, lifecycle.DefaultDrainConcurrency)
