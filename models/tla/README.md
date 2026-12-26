@@ -1603,18 +1603,23 @@ or central's Reserve/Commit (Stage 3).
 
 ### Migration.tla
 
+What the module calls central is the cell now, which moves a VM between its hosts by
+itself (`internal/celllifecycle`, `CellLive.tla` for its epochs and the backend). It
+still goes by `lifecycle/migration.go` for what ends an attempt. A move between cells is
+`Handover.tla`.
+
 | Model action | Code or design |
 |---|---|
-| `HandOff` | `lifecycle/migrate.go` `driveLive` (handedOff recorded with the move to Migrating); new: needs `MigrationTargetReady=True` (B7.4b.13 step 3c) |
-| `DeliverHandOff` | `handOff`, `handOffAgain`; with `FixM3` it carries the attempt ID |
-| `StartRollback`, `CauseRollback`, `RealCause` | `startRollback`, `lifecycle/migration.go` `RollbackCause`; new cause `TargetRefused` |
-| `SwitchOver`, `Advance` | `switchOver`, `advanceTo`; `awaitOutcome` OutcomeSucceeded |
-| `RoleActive`, `PruneSource` | the instance controller after the advance |
-| `EndSucceeded` | `switchedOver` (`Reached`) |
-| `WithdrawPlain`, `DeleteTarget`, `EndRolledBack` | `finishRollback` without hand-off, `withdraw(source, "")`, `epochLeft` |
-| `WithdrawNamed`, `OutcomeNone` | `awaitOutcome`, `withdraw(source, handedOff)`, `HandOffOutcome` (with `FixM3`: positive evidence only, [af] §4.22.1) |
-| `Retry` | a new attempt (a new attempt ID) after a rollback |
-| `FenceBeforeEnd`, `EndByRecovery`, `Recovery*`, `OperatorRecover` | `fenceBeforeEnd`; recovery; `docs/operations.md` resolution of a stranded Complete (widened, M5) |
+| `HandOff` | `celllifecycle/live.go` `live`: `handedOff` on the record, once the target said where it receives (`lifecycle.Endpoint`, which needs `MigrationTargetReady=True`, B7.4b.13 step 3c) |
+| `DeliverHandOff` | `tell`; with `FixM3` it carries the attempt ID |
+| `StartRollback`, `CauseRollback`, `RealCause` | `live`: `rollingBack` on the record; `lifecycle/migration.go` `RollbackCause` |
+| `SwitchOver`, `Advance` | `arrive`, one write of the record, on `HandOffOutcome` = OutcomeSucceeded |
+| `RoleActive`, `PruneSource` | `project` (the target's role becomes `Execution`) and `activate`; `clear` deletes the old execution and its grants |
+| `EndSucceeded` | no step of its own: the write of `arrive` ends the attempt |
+| `WithdrawPlain`, `DeleteTarget`, `EndRolledBack` | `back` without a hand-off takes the attempt off the record; `clear` deletes the target |
+| `WithdrawNamed`, `OutcomeNone` | `back`: `tell` with `withdrawn`, then `HandOffOutcome` (with `FixM3`: positive evidence only, [af] §4.22.1) |
+| `Retry` | a new attempt (a new attempt ID, and the next epoch) after a rollback |
+| `FenceBeforeEnd`, `EndByRecovery`, `Recovery*`, `OperatorRecover` | `lose` and `freeze` close the record, `recover` and `cutOff` have the Fence before the next epoch; `docs/operations.md` resolution of a stranded Complete (widened, M5) |
 | `SrcCallMigrate`, `SrcTimeout`, `SrcTimeoutEarly` | `pkg/computelet/migration.go` `migrateSource` (Migrate, Transient retry, deadline) |
 | `SrcWithdraw` | `answerWithdrawn` (pre-fix: NotStarted from GetMachine; `FixM3`: `CancelMigration(attempt, endpoint)` and its durable answer) |
 | `SrcReport`, `SrcRecv`, `LoseResp` | `MigrationOf`, the call's answer, a lost answer |
@@ -1708,7 +1713,7 @@ computelet; `ColdStart` central's recovery.
 | `Start`, `Place` | central makes the next instance, with `spec.reservation`; the schedulers give it a cell and a host |
 | `Proceed` | the move from `Preparing` to `Stopping` (offline) or `Migrating` (live: the reservation goes, a target's grants come) |
 | `GiveUp`, `DropNext`, `RolledBack` | the rollback: the next instance goes, then the attempt ends |
-| `Stop`, `Release`, `LetGo` | the guest stops; `status.release`; the old host lets go, or its epoch is fenced |
+| `Stop`, `Release`, `LetGo` | the guest stops; the cell's record says that the epoch is released; the old host lets go, or its epoch is fenced |
 | `Advance`, `Grant`, `Run` | `status.epoch` becomes the next instance's, which loses its reservation and gets its grants |
 | `Transfer` | the live migration |
 | `Recover` | the recovery of a lost host, unchanged |
