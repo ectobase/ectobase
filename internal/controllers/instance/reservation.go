@@ -107,8 +107,18 @@ func (r *Reconciler) expandPlace(ctx context.Context, m *computev1alpha1.Machine
 			return nil, err
 		}
 	}
-	_, stop, err := r.expand(ctx, m, target, existing, found, opts)
-	return stop, err
+	class, err := r.resolveClass(ctx, m, target, existing, found)
+	if err != nil {
+		return nil, err
+	}
+	inst := ExpandInstance(m, target, class, opts).WithFinalizers(runtimev1alpha1.FinalizerGrants)
+	if err := reserve(inst, m, target, opts.Reservation); err != nil {
+		return nil, err
+	}
+	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("applying machine instance %s: %w", *inst.Name, err)
+	}
+	return nil, nil
 }
 
 // ReservedInterface is what the next run's grant of the interface name will ask for, as

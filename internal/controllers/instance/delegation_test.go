@@ -6,13 +6,10 @@ package instance_test
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,7 +20,6 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -31,112 +27,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const w = int64(runtimev1alpha1.DelegatedEpochs)
-
-var delegatedSpecs int
-
 var _ = Describe("a delegated Machine", func() {
 	ctx := context.Background()
-
-	var (
-		ns           *corev1.Namespace
-		d            *testenv.Delegates
-		pool, plugin string // of this spec
-	)
-
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-
-	BeforeEach(func() {
-		delegatedSpecs++
-		pool, plugin = fmt.Sprintf("dpool-%d", delegatedSpecs), fmt.Sprintf("dnet-%d", delegatedSpecs)
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "delegated"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
-			},
-		}
-		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, class))).To(Succeed())
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "delegated-"}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		d = testenv.StartDelegates(ctx, k8sClient, testenv.CentralConfig(), fmt.Sprintf("delegates-%d", delegatedSpecs))
-		d.Pool(ctx, pool)
-		d.Plugin(ctx, plugin)
-	})
-
-	setCounter := func(name string, epoch int64) {
-		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(epoch)),
-			client.FieldOwner("test-counter"), client.ForceOwnership)).To(Succeed())
-	}
-
-	place := func(name, pool string) {
-		vol := &storagev1alpha1.Volume{}
-		Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
-		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().
-			WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
-	}
-
-	newVolume := func(name, pool string) *storagev1alpha1.Volume {
-		vol := &storagev1alpha1.Volume{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec:       storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")},
-		}
-		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
-		if pool != "" {
-			place(name, pool)
-		}
-		return vol
-	}
-
-	ref := func(name, volume string) computev1alpha1.MachineVolume {
-		return computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}}
-	}
-	nic := func(name, class string) computev1alpha1.MachineInterface {
-		return computev1alpha1.MachineInterface{Name: name, Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class}}
-	}
-
-	// machine creates Machine web with the volume root and the interface eth0.
-	machine := func(mutate ...func(*computev1alpha1.Machine)) *computev1alpha1.Machine {
-		m := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "delegated"},
-				Volumes:         []computev1alpha1.MachineVolume{ref("root", "web-root")},
-				Interfaces:      []computev1alpha1.MachineInterface{nic("eth0", plugin)},
-			},
-		}
-		for _, f := range mutate {
-			f(m)
-		}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		return m
-	}
-
-	update := func(m *computev1alpha1.Machine, mutate func(*computev1alpha1.Machine)) {
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			mutate(m)
-			g.Expect(k8sClient.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
-	}
-
-	condition := func(g Gomega, m *computev1alpha1.Machine, t string) *metav1.Condition {
-		got := &computev1alpha1.Machine{}
-		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-		c := meta.FindStatusCondition(got.Status.Conditions, t)
-		g.Expect(c).NotTo(BeNil(), t)
-		return c
-	}
-
-	shows := func(m *computev1alpha1.Machine, reason, message string) {
-		GinkgoHelper()
-		Eventually(func(g Gomega) {
-			c := condition(g, m, computev1alpha1.ConditionDelegationReady)
-			g.Expect(c.Reason).To(Equal(reason), c.Message)
-			g.Expect(c.Message).To(ContainSubstring(message))
-			g.Expect(c.Status == metav1.ConditionTrue).To(Equal(reason == computev1alpha1.ReasonDelegated))
-		}).Should(Succeed())
-	}
+	f := newFixture()
+	key, newVolume, setCounter, place, counter := f.key, f.newVolume, f.setCounter, f.place, f.counter
+	machine, update, condition, shows, holdStep := f.machine, f.update, f.condition, f.shows, f.holdStep
 
 	// notStarted checks that m took no epoch, no range and no instance.
 	notStarted := func(m *computev1alpha1.Machine) {
@@ -146,29 +41,19 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(got.Status.Epoch).To(BeZero())
 		Expect(got.Status.DelegatedUpToEpoch).To(BeZero())
 		insts := &runtimev1alpha1.MachineInstanceList{}
-		Expect(k8sClient.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
+		Expect(k8sClient.List(ctx, insts, client.InNamespace(f.ns.Name))).To(Succeed())
 		Expect(insts.Items).To(BeEmpty())
 		vols := &storagev1alpha1.VolumeList{}
-		Expect(k8sClient.List(ctx, vols, client.InNamespace(ns.Name))).To(Succeed())
+		Expect(k8sClient.List(ctx, vols, client.InNamespace(f.ns.Name))).To(Succeed())
 		for _, v := range vols.Items {
 			Expect(v.Status.AttachmentEpoch).To(Or(BeZero(), BeNumerically(">=", runtimev1alpha1.MaxDelegatedVolumeEpoch-w)), v.Name)
 		}
 	}
 
-	assignment := func(g Gomega) *runtimev1alpha1.MachineInstance {
-		a := &runtimev1alpha1.MachineInstance{}
-		g.Expect(k8sClient.Get(ctx, key("web.e1"), a)).To(Succeed())
-		return a
-	}
-
+	assignment := func(g Gomega) *runtimev1alpha1.MachineInstance { return f.instanceAt(g, 1) }
 	active := func() *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		var a *runtimev1alpha1.MachineInstance
-		Eventually(func(g Gomega) {
-			a = assignment(g)
-			g.Expect(instance.DelegationPhaseOf(a)).To(Equal(runtimev1alpha1.DelegationPhaseActive))
-		}).Should(Succeed())
-		return a
+		return f.activeAt(1)
 	}
 
 	entries := func(g Gomega) []string {
@@ -183,37 +68,25 @@ var _ = Describe("a delegated Machine", func() {
 		return out
 	}
 	entry := func(vol *storagev1alpha1.Volume, epoch int64) string {
-		return fmt.Sprintf("%s@%s<=%d", vol.UID, pool, epoch+w)
-	}
-
-	counter := func(name string) int64 {
-		vol := &storagev1alpha1.Volume{}
-		Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
-		return vol.Status.AttachmentEpoch
-	}
-
-	holdStep := func(step testenv.DelegateStep, name string) {
-		d.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
-			return s == step && obj.GetNamespace() == ns.Name && strings.HasSuffix(obj.GetName(), name)
-		})
+		return fmt.Sprintf("%s@%s<=%d", vol.UID, f.pool, epoch+w)
 	}
 
 	Describe("eligibility", func() {
 		It("starts once its provider supports delegation, and never undelegated", func() {
-			newVolume("web-root", pool)
-			d.Says(ctx, pool, false, true)
+			newVolume("web-root", f.pool)
+			f.d.Says(ctx, f.pool, false, true)
 			m := machine()
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "volume root: pool "+pool)
+			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "volume root: pool "+f.pool)
 			Consistently(func(Gomega) { notStarted(m) }).WithTimeout(time.Second).Should(Succeed())
-			d.Says(ctx, pool, true, true)
+			f.d.Says(ctx, f.pool, true, true)
 			shows(m, computev1alpha1.ReasonDelegated, "epochs 2 to 1001")
 		})
 
 		It("needs the plugin's support too", func() {
-			newVolume("web-root", pool)
-			d.Says(ctx, plugin, false, true)
+			newVolume("web-root", f.pool)
+			f.d.Says(ctx, f.plugin, false, true)
 			m := machine()
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "interface eth0: network plugin "+plugin)
+			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "interface eth0: network plugin "+f.plugin)
 			notStarted(m)
 		})
 
@@ -225,49 +98,51 @@ var _ = Describe("a delegated Machine", func() {
 			notStarted(m)
 		})
 
-		It("waits for a Volume to be placed, and for its provider to run", func() {
-			newVolume("web-root", "")
+		It("waits for a Volume to be there, and placed, and for its provider to run", func() {
 			m := machine()
+			shows(m, computev1alpha1.ReasonNoProvider, "Volume web-root does not exist")
+			notStarted(m)
+			newVolume("web-root", "")
 			shows(m, computev1alpha1.ReasonNoProvider, "is on no pool yet")
 			notStarted(m)
 
 			By("placed on a pool that is Ready by its last word, but whose provider holds no Lease")
-			dead := pool + "-dead"
-			d.Runs(dead, false)
-			d.Pool(ctx, dead)
+			dead := f.pool + "-dead"
+			f.d.Runs(dead, false)
+			f.d.Pool(ctx, dead)
 			place("web-root", dead)
 			shows(m, computev1alpha1.ReasonNoProvider, runtimev1alpha1.VolumeProviderLeaseName(dead))
 			notStarted(m)
 		})
 
 		It("waits for a provider that is not registered", func() {
-			newVolume("web-root", "absent-"+pool)
+			newVolume("web-root", "absent-"+f.pool)
 			m := machine()
 			shows(m, computev1alpha1.ReasonNoProvider, "is not registered")
-			testenv.RegisterVolumePool(ctx, k8sClient, testenv.CentralConfig(), "absent-"+pool, "nobody-runs")
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "absent-"+pool)
+			testenv.RegisterVolumePool(ctx, k8sClient, testenv.CentralConfig(), "absent-"+f.pool, "nobody-runs")
+			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "absent-"+f.pool)
 			notStarted(m)
 		})
 
 		It("waits for a provider that is not ready", func() {
-			newVolume("web-root", pool)
-			d.Says(ctx, pool, true, false)
+			newVolume("web-root", f.pool)
+			f.d.Says(ctx, f.pool, true, false)
 			m := machine()
 			shows(m, computev1alpha1.ReasonProviderUnavailable, "told to be unavailable")
 			notStarted(m)
-			d.Says(ctx, pool, true, true)
+			f.d.Says(ctx, f.pool, true, true)
 			shows(m, computev1alpha1.ReasonDelegated, "")
 		})
 
 		It("waits while a volume, or a provider as a whole, has an open integrity incident", func() {
-			newVolume("web-root", pool)
+			newVolume("web-root", f.pool)
 			vol := &storagev1alpha1.Volume{}
 			incident := func(status metav1.ConditionStatus) {
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, key("web-root"), vol)).To(Succeed())
 					meta.SetStatusCondition(&vol.Status.Conditions, metav1.Condition{Type: storagev1alpha1.ConditionFenceIntegrity,
 						Status: status, Reason: storagev1alpha1.ReasonIncident, Message: "incident i-1"})
-					g.Expect(d.Provider().Status().Update(ctx, vol)).To(Succeed())
+					g.Expect(f.d.Provider().Status().Update(ctx, vol)).To(Succeed())
 				}).Should(Succeed())
 			}
 			incident(metav1.ConditionFalse)
@@ -277,8 +152,8 @@ var _ = Describe("a delegated Machine", func() {
 
 			By("the volume's resolved, the pool's own open")
 			p := &storagev1alpha1.VolumePool{}
-			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: pool}, p)).To(Succeed())
-			provider := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: pool, UID: p.UID}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: f.pool}, p)).To(Succeed())
+			provider := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: f.pool, UID: p.UID}
 			report := &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "host-uid", provider.Kind, provider.UID)},
 				Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h", UID: "host-uid", Generation: "x"}, ProviderRef: provider},
@@ -287,14 +162,14 @@ var _ = Describe("a delegated Machine", func() {
 			DeferCleanup(func() error { return k8sClient.Delete(ctx, report) })
 			report.Status.ObservedHostUID, report.Status.ObservedGeneration = "host-uid", report.Generation
 			report.Status.Incidents = []runtimev1alpha1.ProviderIncident{{ID: "i-2", Scope: runtimev1alpha1.IncidentScopeProvider}}
-			Expect(d.Provider().Status().Update(ctx, report)).To(Succeed())
+			Expect(f.d.Provider().Status().Update(ctx, report)).To(Succeed())
 			incident(metav1.ConditionTrue)
 			shows(m, computev1alpha1.ReasonIntegrityIncident, "i-2")
 			notStarted(m)
 		})
 
 		It("refuses a volume whose range does not fit", func() {
-			newVolume("web-root", pool)
+			newVolume("web-root", f.pool)
 			setCounter("web-root", runtimev1alpha1.MaxDelegatedVolumeEpoch-w)
 			m := machine()
 			shows(m, computev1alpha1.ReasonEpochsExhausted, "volume root")
@@ -303,38 +178,17 @@ var _ = Describe("a delegated Machine", func() {
 		})
 
 		It("takes the last range that fits", func() {
-			newVolume("web-root", pool)
+			newVolume("web-root", f.pool)
 			setCounter("web-root", runtimev1alpha1.MaxDelegatedVolumeEpoch-w-1)
 			m := machine()
 			shows(m, computev1alpha1.ReasonDelegated, "")
 			Expect(counter("web-root")).To(Equal(int64(runtimev1alpha1.MaxDelegatedVolumeEpoch)))
 		})
 
-		It("leaves a Machine whose class does not ask for it as it was", func() {
-			newVolume("web-root", pool)
-			small := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "small"}, Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
-			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, small))).To(Succeed())
-			m := machine(func(m *computev1alpha1.Machine) { m.Spec.MachineClassRef.Name = "small" })
-			va := &runtimev1alpha1.VolumeAttachment{}
-			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.root"), va).Should(Succeed())
-			Expect(va.Spec.Delegation).To(BeNil())
-			Expect(va.Finalizers).To(BeEmpty())
-			Expect(counter("web-root")).To(Equal(int64(1)))
-			a := &runtimev1alpha1.MachineInstance{}
-			Expect(k8sClient.Get(ctx, key("web.e1"), a)).To(Succeed())
-			Expect(a.Spec.Role).NotTo(Equal(runtimev1alpha1.RoleAssignment))
-			Expect(a.Spec.Delegation).To(BeNil())
-			Expect(a.Status.Delegation).To(BeNil())
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			Expect(m.Status.DelegatedUpToEpoch).To(BeZero())
-			Expect(m.Finalizers).To(ConsistOf(instance.FinalizerRelease))
-			Expect(meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionDelegationReady)).To(BeNil())
-		})
 	})
 
 	It("becomes an assignment with a range per subject, recorded before each grant", func() {
-		vol := newVolume("web-root", pool)
+		vol := newVolume("web-root", f.pool)
 		setCounter("web-root", 7)
 		holdStep(testenv.StepDelegate, ".eth0")
 		m := machine()
@@ -346,7 +200,7 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(a.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 		Expect(a.Spec.HostRef).To(BeNil())
 		Expect(instance.DelegationPhaseOf(a)).To(Equal(runtimev1alpha1.DelegationPhasePreparing), "partly delegated")
-		Expect(entries(Default)).To(ConsistOf(entry(vol, 8), "eth0@"+plugin))
+		Expect(entries(Default)).To(ConsistOf(entry(vol, 8), "eth0@"+f.plugin))
 		Expect(counter("web-root")).To(Equal(8 + w))
 
 		va := &runtimev1alpha1.VolumeAttachment{}
@@ -366,24 +220,24 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(m.Status.DelegatedUpToEpoch).To(Equal(1 + w))
 		Expect(m.Finalizers).To(ContainElement(instance.FinalizerRelease))
 
-		d.Hold(nil)
+		f.d.Hold(nil)
 		active()
 		shows(m, computev1alpha1.ReasonDelegated, "epochs 2 to 1001")
 		Consistently(func() int64 { return counter("web-root") }).WithTimeout(time.Second).Should(Equal(8+w), "a recorded volume takes no new range")
 	})
 
 	It("adds and removes volumes and interfaces while Active", func() {
-		root := newVolume("web-root", pool)
-		data := newVolume("data", pool)
+		root := newVolume("web-root", f.pool)
+		data := newVolume("data", f.pool)
 		m := machine()
 		active()
 
 		By("a volume and an interface added")
 		update(m, func(m *computev1alpha1.Machine) {
 			m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data"))
-			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", plugin))
+			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin))
 		})
-		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+plugin, "eth1@"+plugin))
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+f.plugin, "eth1@"+f.plugin))
 		Eventually(func(g Gomega) {
 			a := assignment(g)
 			g.Expect(a.Spec.Volumes).To(HaveLen(2))
@@ -395,7 +249,7 @@ var _ = Describe("a delegated Machine", func() {
 		}).Should(Succeed())
 
 		By("both removed: the entries stay until the provider released them")
-		d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+		f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
 		update(m, func(m *computev1alpha1.Machine) {
 			m.Spec.Volumes, m.Spec.Interfaces = m.Spec.Volumes[:1], m.Spec.Interfaces[:1]
 		})
@@ -406,23 +260,23 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(assignment(g).Spec.Volumes).To(HaveLen(1))
 		}).Should(Succeed())
 		Consistently(entries).WithTimeout(time.Second).Should(HaveLen(4))
-		d.Hold(nil)
-		Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+plugin))
+		f.d.Hold(nil)
+		Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.data"), va).Should(Satisfy(apierrors.IsNotFound))
 
 		By("the volume added again: it gets a new range")
 		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
-		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+plugin))
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+f.plugin))
 		shows(m, computev1alpha1.ReasonDelegated, "")
 	})
 
 	It("leaves out of the spec what is still being released", func() {
-		root := newVolume("web-root", pool)
-		data := newVolume("data", pool)
+		root := newVolume("web-root", f.pool)
+		data := newVolume("data", f.pool)
 		m := machine(func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
 		active()
-		other := plugin + "-b"
-		d.Plugin(ctx, other)
+		other := f.plugin + "-b"
+		f.d.Plugin(ctx, other)
 		names := func(g Gomega) []string {
 			var out []string
 			for _, v := range assignment(g).Spec.Volumes {
@@ -435,7 +289,7 @@ var _ = Describe("a delegated Machine", func() {
 		}
 
 		By("both removed and added again before their release, the interface on another plugin")
-		d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+		f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
 		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes, m.Spec.Interfaces = m.Spec.Volumes[:1], nil })
 		Eventually(func(g Gomega) {
 			va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
@@ -453,21 +307,21 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing), "the change was seen")
 		}).Should(Succeed())
 		Consistently(names).WithTimeout(time.Second).Should(ConsistOf("root"), "the cell lets go of what the spec no longer names")
-		Expect(entries(Default)).To(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+plugin))
+		Expect(entries(Default)).To(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+f.plugin))
 
 		By("both released: they come back, the volume with a new range")
-		d.Hold(nil)
+		f.d.Hold(nil)
 		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+other))
 		Eventually(names).Should(ConsistOf("root", "data", "eth0"))
 	})
 
 	It("refuses a volume whose pool does not support delegation, and goes on", func() {
-		newVolume("web-root", pool)
+		newVolume("web-root", f.pool)
 		m := machine()
 		active()
-		other := pool + "-plain"
-		d.Pool(ctx, other)
-		d.Says(ctx, other, false, true)
+		other := f.pool + "-plain"
+		f.d.Pool(ctx, other)
+		f.d.Says(ctx, other, false, true)
 		newVolume("data", other)
 		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
 		Eventually(func(g Gomega) {
@@ -483,12 +337,12 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1.data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
 
 		By("its pool gaining the capability")
-		d.Says(ctx, other, true, true)
+		f.d.Says(ctx, other, true, true)
 		Eventually(entries).Should(HaveLen(3))
 	})
 
 	It("shows an interface whose delegation the backend ended", func() {
-		newVolume("web-root", pool)
+		newVolume("web-root", f.pool)
 		m := machine()
 		active()
 		na := &runtimev1alpha1.NetworkAttachment{}
@@ -507,7 +361,7 @@ var _ = Describe("a delegated Machine", func() {
 	})
 
 	It("reflects LocalEpochsAvailable from its assignment", func() {
-		newVolume("web-root", pool)
+		newVolume("web-root", f.pool)
 		m := machine()
 		a := active()
 		Expect(k8sClient.Status().Apply(ctx, runtimeac.MachineInstance(a.Name, a.Namespace).WithUID(a.UID).WithStatus(runtimeac.MachineInstanceStatus().
@@ -523,7 +377,7 @@ var _ = Describe("a delegated Machine", func() {
 	})
 
 	It("shows a volume that is refused in its cell, and that it no longer is", func() {
-		newVolume("web-root", pool)
+		newVolume("web-root", f.pool)
 		m := machine()
 		a := active()
 		says := func(conditions ...*metav1ac.ConditionApplyConfiguration) {
@@ -553,15 +407,15 @@ var _ = Describe("a delegated Machine", func() {
 		}
 
 		It("creates an entry's missing grant to release it, and drops the entry only then", func() {
-			root, data := newVolume("web-root", pool), newVolume("data", pool)
+			root, data := newVolume("web-root", f.pool), newVolume("data", f.pool)
 			m := machine()
 			active()
-			d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+			f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
 			By("a crash between the record and the grant, and a volume the Machine does not name")
 			Eventually(func() error {
 				a := assignment(Default)
 				return records().Update(ctx, a, func(s *runtimev1alpha1.InstanceDelegationStatus) {
-					s.Subjects.Volumes = append(s.Subjects.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: data.UID, Pool: pool, UpToEpoch: 5 + w})
+					s.Subjects.Volumes = append(s.Subjects.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: data.UID, Pool: f.pool, UpToEpoch: 5 + w})
 				})
 			}).Should(Succeed())
 			va := &runtimev1alpha1.VolumeAttachment{}
@@ -572,20 +426,20 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(va.Spec.Epoch).To(Equal(int64(5)))
 			Expect(va.Spec.VolumeRef.Name).To(Equal("data"))
 			Expect(entries(Default)).To(ContainElement(entry(data, 5)))
-			d.Hold(nil)
-			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+plugin))
+			f.d.Hold(nil)
+			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
 			Eventually(k8sClient.Get).WithArguments(ctx, key(va.Name), va).Should(Satisfy(apierrors.IsNotFound))
 			shows(m, computev1alpha1.ReasonDelegated, "")
 		})
 
 		It("deletes a base grant that no entry stands for", func() {
-			root, data := newVolume("web-root", pool), newVolume("data", pool)
+			root, data := newVolume("web-root", f.pool), newVolume("data", f.pool)
 			machine()
 			a := active()
 			va := &runtimev1alpha1.VolumeAttachment{}
 			Expect(k8sClient.Get(ctx, key("web.e1.root"), va)).To(Succeed())
 			late := &runtimev1alpha1.VolumeAttachment{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.late", Labels: map[string]string{}, OwnerReferences: va.OwnerReferences,
+				ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: "web.e1.late", Labels: map[string]string{}, OwnerReferences: va.OwnerReferences,
 					Finalizers: va.Finalizers},
 				Spec: *va.Spec.DeepCopy(),
 			}
@@ -600,9 +454,9 @@ var _ = Describe("a delegated Machine", func() {
 					return records().Update(ctx, assignment(Default), func(s *runtimev1alpha1.InstanceDelegationStatus) { change(s.Subjects) })
 				}).Should(Succeed())
 			}
-			d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+			f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
 			by(func(s *runtimev1alpha1.DelegatedSubjects) {
-				s.Volumes = append(s.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: data.UID, Pool: pool, UpToEpoch: 3 + w})
+				s.Volumes = append(s.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: data.UID, Pool: f.pool, UpToEpoch: 3 + w})
 			})
 			Expect(k8sClient.Create(ctx, late)).To(Succeed())
 			by(func(s *runtimev1alpha1.DelegatedSubjects) { s.Volumes = s.Volumes[:1] })
@@ -610,14 +464,14 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(k8sClient.Get(ctx, key("web.e1.late"), late)).To(Succeed())
 				g.Expect(late.DeletionTimestamp).NotTo(BeNil())
 			}).Should(Succeed())
-			d.Hold(nil)
+			f.d.Hold(nil)
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.late"), late).Should(Satisfy(apierrors.IsNotFound))
-			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+plugin))
+			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
 			Expect(assignment(Default).UID).To(Equal(a.UID))
 		})
 
 		It("refuses a late write of a controller that read the record before", func() {
-			newVolume("web-root", pool)
+			newVolume("web-root", f.pool)
 			machine()
 			active()
 			deposed := assignment(Default)
@@ -632,8 +486,8 @@ var _ = Describe("a delegated Machine", func() {
 		})
 
 		It("grants nothing once the delegation is being ended", func() {
-			newVolume("web-root", pool)
-			newVolume("data", pool)
+			newVolume("web-root", f.pool)
+			newVolume("data", f.pool)
 			m := machine()
 			active()
 			Eventually(func() error {
@@ -655,8 +509,8 @@ var _ = Describe("a delegated Machine", func() {
 		// Each entry is the state a crash leaves, made by hand before the
 		// controller sees the Machine's class.
 		It("goes on after the epoch, the range of a volume, and the record", func() {
-			vol := newVolume("web-root", pool)
-			m := machine(func(m *computev1alpha1.Machine) { m.Spec.MachineClassRef.Name = "later-" + ns.Name })
+			vol := newVolume("web-root", f.pool)
+			m := machine(func(m *computev1alpha1.Machine) { m.Spec.MachineClassRef.Name = "later-" + f.ns.Name })
 			By("the epoch written, and nothing else")
 			upTo := 1 + w
 			obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).WithFinalizers(instance.FinalizerRelease)
@@ -665,15 +519,9 @@ var _ = Describe("a delegated Machine", func() {
 				WithStatus(computeac.MachineStatus().WithEpoch(1).WithDelegatedUpToEpoch(upTo)), client.FieldOwner(instance.EpochFieldManager), client.ForceOwnership)).To(Succeed())
 			By("a range taken that never got into a record: a gap")
 			setCounter("web-root", 1+w)
-			Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
-				ObjectMeta: metav1.ObjectMeta{Name: "later-" + ns.Name},
-				Spec: computev1alpha1.MachineClassSpec{
-					Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-					Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
-				},
-			})).To(Succeed())
+			f.class("later-"+f.ns.Name, nil)
 			active()
-			Expect(entries(Default)).To(ConsistOf(entry(vol, 2+w), "eth0@"+plugin))
+			Expect(entries(Default)).To(ConsistOf(entry(vol, 2+w), "eth0@"+f.plugin))
 			Expect(counter("web-root")).To(Equal(2 + 2*w))
 
 			By("a grant that vanished although its entry is there")

@@ -9,19 +9,15 @@ package stale_test
 
 import (
 	"context"
-	"reflect"
-	"sync"
+	"errors"
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,75 +36,11 @@ func TestStale(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	k8sClient, _ = testenv.Start(testenv.Scheme())
-	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 })
 
-// staleClient reads through to the apiserver, except that:
-//   - objects frozen with Freeze read as that snapshot, even after they have
-//     changed or been deleted on the server
-//   - while HideVolumeAttachments is on, no VolumeAttachment is found or
-//     listed, as in a cache that has not seen them yet
-//
-// Writes always go to the server.
-type staleClient struct {
-	client.Client
+// watchless is a client.Client where a client.WithWatch is asked for.
+type watchless struct{ client.Client }
 
-	mu        sync.Mutex
-	frozen    map[frozenKey]client.Object
-	hideGrant bool
-}
-
-type frozenKey struct {
-	kind string
-	key  client.ObjectKey
-}
-
-func keyOf(obj client.Object, key client.ObjectKey) frozenKey {
-	return frozenKey{reflect.TypeOf(obj).String(), key}
-}
-
-func newStaleClient(c client.Client) *staleClient {
-	return &staleClient{Client: c, frozen: map[frozenKey]client.Object{}}
-}
-
-// Freeze makes reads of obj return this snapshot of it.
-func (c *staleClient) Freeze(obj client.Object) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.frozen[keyOf(obj, client.ObjectKeyFromObject(obj))] = obj.DeepCopyObject().(client.Object)
-}
-
-// HideVolumeAttachments makes every VolumeAttachment read as absent.
-func (c *staleClient) HideVolumeAttachments() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.hideGrant = true
-}
-
-func (c *staleClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	c.mu.Lock()
-	f, frozen := c.frozen[keyOf(obj, key)]
-	_, isGrant := obj.(*runtimev1alpha1.VolumeAttachment)
-	hidden := isGrant && c.hideGrant
-	c.mu.Unlock()
-	switch {
-	case frozen:
-		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(f.DeepCopyObject()).Elem())
-		return nil
-	case hidden:
-		return apierrors.NewNotFound(runtimev1alpha1.SchemeGroupVersion.WithResource("volumeattachments").GroupResource(), key.Name)
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
-}
-
-func (c *staleClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if err := c.Client.List(ctx, list, opts...); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := list.(*runtimev1alpha1.VolumeAttachmentList); ok && c.hideGrant {
-		return meta.SetList(list, nil)
-	}
-	return nil
+func (watchless) Watch(context.Context, client.ObjectList, ...client.ListOption) (watch.Interface, error) {
+	return nil, errors.New("no watch in this suite")
 }

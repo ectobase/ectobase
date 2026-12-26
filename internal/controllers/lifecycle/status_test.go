@@ -103,10 +103,6 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	if c := Fencing(f, "host-1"); c.Reason != computev1alpha1.ReasonFencing || !strings.Contains(c.Message, "waiting for: evpn, volumepool/a") {
 		t.Fatalf("condition = %+v, want Fencing waiting for both", c)
 	}
-	if c := AwaitingOperator(3, EndingHostLost); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
-		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=3") {
-		t.Fatalf("condition = %+v, want AwaitingOperator naming the annotation", c)
-	}
 }
 
 // TestFencingNamesTheMissingExclusion: a recovery that waits for an operator's
@@ -183,78 +179,31 @@ func TestAdvancingTo(t *testing.T) {
 	if got := AdvancingTo(fencedBy(f), 5).Message; got != "epoch 2 is fenced (HostLost); the Machine moved to epoch 5" {
 		t.Errorf("fenced: %q", got)
 	}
-	rel := &computev1alpha1.MachineRelease{Epoch: 2, Reason: computev1alpha1.ReleaseReasonTerminated}
-	if got := AdvancingTo(releasedBy(rel), 3).Message; got != "epoch 2 is released (Terminated); the Machine moved to epoch 3" {
+	if got := AdvancingTo(Ended{Epoch: 2, How: "released (NoRoom)"}, 3).Message; got != "epoch 2 is released (NoRoom); the Machine moved to epoch 3" {
 		t.Errorf("released: %q", got)
 	}
 }
 
-// TestReleaseIsKeptUntilTheNextEpoch: every write of the lifecycle's own status
-// keeps the release of the epoch and the record of the last recovery, as an
-// apply without them would remove them; the one that takes the next epoch
-// removes the release.
-func TestReleaseIsKeptUntilTheNextEpoch(t *testing.T) {
+// TestLastRecoveryIsKept: every write of the lifecycle's own status keeps the record of the
+// last recovery, as an apply without it would remove it.
+func TestLastRecoveryIsKept(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
 	m := testMachine()
 	m.Status.Epoch = 2
 	last := &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.NewTime(now.Add(-time.Hour)), AdvancedAt: metav1.NewTime(now.Add(-time.Minute))}
 	m.Status.LastRecovery = last
-
-	got := ReleaseStatus(m, computev1alpha1.ReleaseReasonMigration, now).Status
-	if got.Release == nil || *got.Release.Epoch != 2 || *got.Release.Reason != computev1alpha1.ReleaseReasonMigration || !got.Release.Since.Equal(&now) {
-		t.Fatalf("release = %+v, want epoch 2 for Migration at now", got.Release)
-	}
-	if len(got.Conditions) != 0 {
-		t.Errorf("a move reports a recovery: %+v", got.Conditions)
-	}
-	if c := ReleaseStatus(m, computev1alpha1.ReleaseReasonTerminated, now).Status.Conditions; len(c) != 1 || *c[0].Reason != computev1alpha1.ReasonReleasing {
-		t.Errorf("conditions = %+v, want Recovery=False/Releasing", c)
-	}
-
-	m.Status.Release = &computev1alpha1.MachineRelease{Epoch: 2, Reason: computev1alpha1.ReleaseReasonTerminated, Since: now}
-	ended := releasedBy(m.Status.Release)
 	for name, tc := range map[string]struct {
-		got      *computeac.MachineApplyConfiguration
-		released bool
-		ended    metav1.Time
+		got   *computeac.MachineApplyConfiguration
+		ended metav1.Time
 	}{
-		"a condition":                    {RecoveryStatus(m, 2, Recovered(2), now), true, last.EndedAt},
-		"a migration's advance":          {EpochStatus(m, 3), false, last.EndedAt},
-		"a recovery's advance":           {RecoveredStatus(m, ended, 3, now), false, now},
-		"the epoch, written as it stays": {EpochStatus(m, 2), true, last.EndedAt},
+		"a condition":                    {RecoveryStatus(m, 2, Recovered(2), now), last.EndedAt},
+		"a migration's advance":          {EpochStatus(m, 3), last.EndedAt},
+		"a recovery's advance":           {RecoveredStatus(m, Ended{Epoch: 2, How: "fenced (Manual)", At: now}, 3, now), now},
+		"the epoch, written as it stays": {EpochStatus(m, 2), last.EndedAt},
 	} {
-		if released := tc.got.Status.Release != nil; released != tc.released {
-			t.Errorf("%s: release %v, want %v", name, released, tc.released)
-		}
 		if r := tc.got.Status.LastRecovery; r == nil || !r.EndedAt.Equal(&tc.ended) {
 			t.Errorf("%s: last recovery %+v, want the epoch's end at %s", name, r, tc.ended)
 		}
-	}
-}
-
-// TestNoHostFits: a copy every host of its cell rejected for want of room is
-// the operator's, and the Recovery condition says what to do.
-func TestNoHostFits(t *testing.T) {
-	c := NoHostFits(2, "cell-a", "hosts h-a, h-b rejected it for want of room")
-	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
-		!strings.Contains(c.Message, "no host of cell cell-a can fit epoch 2") || !strings.Contains(c.Message, "h-a, h-b") ||
-		!strings.Contains(c.Message, "add capacity") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=2") {
-		t.Errorf("%+v", c)
-	}
-}
-
-func TestRejectedEverywhere(t *testing.T) {
-	inst := &runtimev1alpha1.MachineInstance{}
-	if RejectedEverywhere(inst) {
-		t.Error("no condition")
-	}
-	inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit}}
-	if RejectedEverywhere(inst) {
-		t.Error("a plain NoFit waits for room, as before")
-	}
-	inst.Status.Conditions[0].Reason = runtimev1alpha1.ReasonRejected
-	if !RejectedEverywhere(inst) {
-		t.Error("every host rejected it")
 	}
 }
 

@@ -9,12 +9,10 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -29,14 +27,6 @@ import (
 // waits until no Machine whose current epoch is on the cell has a Fence in
 // progress.
 var _ = Describe("a Lost cell", func() {
-	// place commits the Machine's instance name to cc, as the scheduler does.
-	place := func(name string, cc *computev1alpha1.ComputeCell) {
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-		placement := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
-			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID)))
-		Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
-	}
 	awaitingExclusion := func(m *computev1alpha1.Machine, loss string) func(g Gomega) {
 		return func(g Gomega) {
 			c := recoveryOf(g, m)
@@ -55,9 +45,9 @@ var _ = Describe("a Lost cell", func() {
 		cc := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, nil, hostRange())
 		testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+ns.Name)
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
-		m := newMachine("small")
-		place("web.e1", cc)
-		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		m := newMachine()
+		placeOn("web.e1", cc)
+		asBroker("web.e1", onHost(2, 1))
 
 		By("stopping the cell's renewals")
 		stop()
@@ -85,50 +75,15 @@ var _ = Describe("a Lost cell", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "the host of an excluded cell is fenced at its addresses")
-			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
-		}).Should(Succeed())
-	})
-
-	It("holds a Machine, and a host's loss in it, until confirmed, then fences CellLost", func() {
-		m := newMachine("small")
-		cc := testenv.CreateCell(ctx, k8sClient, "small-"+ns.Name, nil)
-		place("web.e1", cc)
-		loss := "loss-" + ns.Name
-		testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
-		Eventually(awaitingExclusion(m, loss)).Should(Succeed())
-		Consistently(func(g Gomega) {
-			noFence(g, "web.e1")
-			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		}).WithTimeout(2 * time.Second).Should(Succeed())
-
-		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
-		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
-		}).Should(Succeed())
-
-		By("a host lost in a Lost cell")
-		m = newMachineNamed("hostlost", "small")
-		cc = testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil, hostRange())
-		place("hostlost.e1", cc)
-		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-hl-"+ns.Name, time.Now().Add(time.Second))
-		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonHostLost).
-			WithMessage("host "+host(1)+" is lost").WithLastTransitionTime(metav1.Now())))
-		Eventually(awaitingExclusion(m, "loss-hl-"+ns.Name)).Should(Succeed())
-		Consistently(func(g Gomega) { noFence(g, "hostlost.e1") }).WithTimeout(2*time.Second).Should(Succeed(), "host recovery is automatic only in a cell that is not Lost")
-		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-hl-"+ns.Name)
-		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "hostlost.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
-			g.Expect(fenceOf(g, "hostlost.e1").Spec.HostExclusionRequired).To(BeFalse(), "the operator confirmed the exclusion of the whole cell")
-			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			g.Expect(epochOf(g, m)).To(Equal(1 + w + 1))
 		}).Should(Succeed())
 	})
 
 	It("is readmitted only once no Machine whose current epoch is on it has a Fence in progress", func() {
-		m := newMachine("small")
+		m := newMachine()
 		advancesLater(m)
 		cc := testenv.CreateCell(ctx, k8sClient, "readmit-"+ns.Name, nil)
-		place("web.e1", cc)
+		placeOn("web.e1", cc)
 		loss := "loss-" + ns.Name
 		testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
@@ -151,7 +106,7 @@ var _ = Describe("a Lost cell", func() {
 
 		By("moving the Machine past the fenced epoch")
 		annotate(m, "1")
-		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		active(1 + w + 1)
 		Eventually(func(g Gomega) {
 			g.Expect(lost(g)).To(BeNil())
 			l := &coordinationv1.Lease{}

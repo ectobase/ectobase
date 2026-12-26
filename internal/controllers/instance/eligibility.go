@@ -24,13 +24,6 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
-// Delegated reports whether m's current epoch is delegated to its cell. The
-// range is written with the epoch, so this one field tells, whatever became
-// of the class, and also before the epoch's assignment exists.
-func Delegated(m *computev1alpha1.Machine) bool {
-	return m.Status.Epoch > 0 && m.Status.DelegatedUpToEpoch > m.Status.Epoch
-}
-
 // NextEpoch is the epoch m moves to next: above its epoch, above every epoch
 // a migration attempt took, and above the last range a cell got. None of
 // those is ever used again.

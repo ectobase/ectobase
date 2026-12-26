@@ -71,10 +71,15 @@ func TestRequested(t *testing.T) {
 		t.Errorf("the mode annotation: %+v", got)
 	}
 	draining := sourceInstance(nil)
-	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain}}
+	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonNoPlaceInCell}}
 	got = Requested(migratingMachine(nil), draining)
 	if got == nil || *got != (Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: auto}) {
-		t.Errorf("a drain: %+v", got)
+		t.Errorf("no place in its cell: %+v", got)
+	}
+	moves := sourceInstance(nil)
+	moves.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain}}
+	if got := Requested(migratingMachine(nil), moves); got != nil {
+		t.Errorf("a drain that its cell sees to: %+v", got)
 	}
 	both := migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateMode: "Live"})
 	if got := Requested(both, draining); got == nil || got.Trigger != computev1alpha1.MigrationTriggerManual || got.Mode != live {
@@ -90,7 +95,7 @@ func TestRequested(t *testing.T) {
 
 func TestRequestedBlocksInvalidAnnotations(t *testing.T) {
 	draining := sourceInstance(nil)
-	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain}}
+	draining.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonNoPlaceInCell}}
 	for _, tt := range []struct {
 		name        string
 		annotations map[string]string
@@ -363,7 +368,7 @@ func TestStartAndEnd(t *testing.T) {
 
 	st := Start(m, req, live, "", "cell-a", "host-1", now)
 	want := computev1alpha1.MachineMigrationStatus{
-		TargetEpoch: 5, LastAttemptEpoch: 5, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
+		TargetEpoch: 5, LastAttemptEpoch: 6 + runtimev1alpha1.DelegatedEpochs, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
 		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", TargetHost: "host-9", SourceCell: "cell-a", SourceHost: "host-1",
 		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
 	}
@@ -393,7 +398,7 @@ func TestStartAndEnd(t *testing.T) {
 
 	later := metav1.NewTime(now.Add(time.Minute))
 	ended := End(st, later)
-	if !reflect.DeepEqual(*ended, computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 5, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true, EndTime: &later}) {
+	if !reflect.DeepEqual(*ended, computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 6 + runtimev1alpha1.DelegatedEpochs, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true, EndTime: &later}) {
 		t.Errorf("End = %+v", *ended)
 	}
 	if computev1alpha1.MigrationActive(ended) {
@@ -438,7 +443,6 @@ func TestRollbackCause(t *testing.T) {
 		failed, timedOut bool
 	}{
 		{name: "nothing wrong", a: attempt(func(*Attempt) {})},
-		{name: "the source is gone", a: attempt(func(a *Attempt) { a.SourceGone = true }), want: "the source instance is gone"},
 		{name: "the source's host is lost", a: attempt(func(a *Attempt) { a.SourceRecovery = EndingHostLost }), want: "being recovered (HostLost)"},
 		{name: "the target's host is lost", a: attempt(func(a *Attempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
 		// The target refuses the attempt (MigrationTargetReady=False, B7.4b.13
@@ -528,13 +532,6 @@ func TestRollbackCause(t *testing.T) {
 			name: "too long migrating",
 			a:    attempt(func(a *Attempt) { a.Now = start.Add(30 * time.Minute) }),
 			want: "did not finish within 30m0s", failed: true,
-		},
-		{
-			name: "the source gone outranks its epoch's recovery",
-			a: attempt(func(a *Attempt) {
-				a.SourceGone, a.SourceRecovery = true, EndingHostLost
-			}),
-			want: "the source instance is gone",
 		},
 		{
 			name: "the target lost outranks a cancel",
@@ -829,17 +826,6 @@ func TestHandOffOutcome(t *testing.T) {
 				t.Errorf("HandOffOutcome = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-// TestRollbackCauseRecordsALostTarget pins that a rollback remembers a lost
-// target whatever cause outranks it: its grants are released without the
-// dead pool's help.
-func TestRollbackCauseRecordsALostTarget(t *testing.T) {
-	a := Attempt{Phase: computev1alpha1.MigrationPhaseMigrating, Requested: false, SourceGone: true, TargetLost: "the target's host host-2 is lost"}
-	cause, ok := RollbackCause(a)
-	if !ok || !cause.TargetLost || cause.Message != "the source instance is gone" {
-		t.Errorf("RollbackCause = %+v, %v; want the source gone, the target recorded lost", cause, ok)
 	}
 }
 

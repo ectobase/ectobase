@@ -33,7 +33,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
@@ -63,10 +62,6 @@ const FinalizerRelease = instance.FinalizerRelease
 // is not the one of this Machine's epoch: one of an earlier incarnation of
 // the Machine (its garbage collection pending), or one naming another epoch.
 var errForeignFence = errors.New("a Fence that is not this Machine's epoch's holds the name")
-
-// errStaleMachine ends a pass that found the Machine changed or gone since it
-// was read.
-var errStaleMachine = errors.New("the Machine changed since it was read")
 
 // Reconciler recovers Machines whose current epoch has a trigger (recovery
 // spec §5). It runs a single worker. Every step is derived from objects, so
@@ -114,32 +109,18 @@ type Reconciler struct {
 	ineligible func(context.Context, *computev1alpha1.Machine, int64) (*metav1.Condition, error)
 }
 
-// Reconcile drives one Machine at its current epoch N, one step per pass:
-//  1. release: drop the broker's hold on the terminating grants of every
-//     epoch a Complete Fence covers; a Machine being deleted, and each
-//     Complete Fence, is held (FinalizerRelease) until that is done (see
-//     releaseFence). A Fence whose Machine is gone, or is an earlier
+// Reconcile drives one Machine, one step per pass:
+//  1. release: drop the broker's hold on the terminating grants that a Complete Fence
+//     covers; a Machine being deleted, and each Complete Fence, is held (FinalizerRelease)
+//     until that is done (see releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
-//     Before a recovery: release an epoch whose machine terminated while it was
-//     off, once the Machine is to be on again (see instance.StartsAnew)
-//  2. without a trigger: report Recovered once epoch N runs, or
-//     AwaitingOperator while it is placed on a cell after that was Lost, or
-//     while hosts of its cell rejected it for want of room and none takes it
-//  3. with one (see Decide): fence the epoch, as its host cannot be asked, and
-//     wait until every enforcer reported (Fencing); or release it, as its host
-//     can (status.release), and wait until that let go of everything
-//     (Releasing, see released); then advance the Machine to the next epoch
-//     (Advancing), backing off after a recent recovery unless the operator's
-//     annotation asks
-//
-// Migration (migration spec) runs within the same pass, before recovery: an
-// attempt in progress is driven (see migrate), a recovery trigger of its source
-// rolling it back first; a new attempt starts only while nothing recovers the
-// epoch. An offline one ends its epoch by a release too. Once released, an
-// epoch only goes forward.
-//
-// A delegated Machine is handled by reconcileDelegated instead.
+//  2. end the delegations that are not the Machine's epoch's any more (releaseEnded)
+//  3. drive the one that is (reconcileDelegated): a planned move, the end of its range, and
+//     the next range
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if r.ineligible == nil { // there is one worker (controllerOptions)
+		r.ineligible = (&instance.Reconciler{Client: r.Client, APIReader: r.APIReader, LeaseNamespace: r.LeaseNamespace}).Ineligible
+	}
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -170,237 +151,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if m.Status.Epoch == 0 {
 		return ctrl.Result{}, nil
 	}
-	fenced, _, err := r.releaseFenced(ctx, m, false)
-	if err != nil {
+	if _, err := r.releaseFenced(ctx, m, false); err != nil {
 		return ctrl.Result{}, err
-	}
-	if fenced {
-		// A Fence made before the finalizer was.
-		if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
-			return ctrl.Result{RequeueAfter: staleRetry}, nil
-		} else if err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 
 	earlier, err := r.releaseEnded(ctx, m)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	res, err := r.reconcileEpoch(ctx, m, earlier)
+	res, err := r.reconcileDelegated(ctx, m, earlier)
 	if err == nil && earlier.awaitsOperator() && (res.RequeueAfter == 0 || res.RequeueAfter > exclusionRetry) {
 		res.RequeueAfter = exclusionRetry // what an operator changes may be no event of m's
 	}
 	return res, err
-}
-
-// reconcileEpoch is Reconcile for m's current epoch, once what is left of others was seen
-// to. earlier is what one of them waits for (releaseEnded).
-func (r *Reconciler) reconcileEpoch(ctx context.Context, m *computev1alpha1.Machine, earlier endState) (ctrl.Result, error) {
-	if instance.Delegated(m) {
-		return r.reconcileDelegated(ctx, m, earlier)
-	}
-	if err := r.showExecution(ctx, m, nil, nil); stale(err) {
-		return ctrl.Result{RequeueAfter: staleRetry}, nil
-	} else if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	epoch := m.Status.Epoch
-	inst, err := r.currentInstance(ctx, m, epoch)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if res, err := r.recordReschedule(ctx, m, inst); err != nil || !res.IsZero() {
-		return res, err
-	}
-	fence, err := r.fenceOf(ctx, m, epoch)
-	if errors.Is(err, errForeignFence) {
-		ctrl.LoggerFrom(ctx).Info("waiting for the removal of a Fence of an earlier incarnation", "fence", FenceName(m, epoch))
-		return ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if instance.EpochReleased(m) {
-		return r.advanceReleased(ctx, m, inst, fence)
-	}
-	cellLost, late, err := r.cellLost(ctx, inst)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	trigger := Trigger(m, inst, fence, cellLost)
-	if trigger == "" {
-		// Said beside an attempt in progress too, which goes on as far as it can. No
-		// new one starts from a lost host.
-		held, res, err := r.showHeld(ctx, m, inst)
-		if err != nil || !res.IsZero() || held && !computev1alpha1.MigrationActive(m.Status.Migration) {
-			return res, err
-		}
-	}
-	if res, handled, err := r.migrate(ctx, m, inst, fence, trigger); handled || err != nil {
-		return res, err
-	}
-	if (trigger == "" && late == "" || trigger == EndingTerminated) && instance.StartsAnew(m, inst) {
-		return r.release(ctx, m, computev1alpha1.ReleaseReasonTerminated)
-	}
-	if trigger == "" {
-		if late != "" {
-			// Nothing recovers it, and nothing moves it: the operator is told.
-			return r.setRecovery(ctx, m, epoch, PlacedOnLostCell(epoch, late))
-		}
-		if inst != nil && RejectedEverywhere(inst) {
-			// Hosts of its cell rejected it for want of room, and none takes
-			// it: the operator is told.
-			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-			return r.setRecovery(ctx, m, epoch, NoHostFits(epoch, cellName(inst), c.Message))
-		}
-		return r.settle(ctx, m, inst)
-	}
-	action := Decide(trigger)
-	if action == ReleaseThenAdvance {
-		return r.release(ctx, m, computev1alpha1.MachineReleaseReason(trigger))
-	}
-	return r.fence(ctx, m, inst, fence, trigger, action)
-}
-
-// fence cuts m's epoch off for why, with fence if it has one already, and then does
-// what action says: hold the Machine, or advance it. An epoch whose instance is gone is
-// fenced and recovered like any other: the Fence names what is to be cut off. inst is its
-// instance. If the host of that is lost, the epoch is closed first (closeLost).
-func (r *Reconciler) fence(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, why Ending, action Action) (ctrl.Result, error) {
-	if action == FenceThenAdvance && (why == EndingHostLost || why == EndingManual && inst != nil && HostLost(inst)) {
-		return r.closeLost(ctx, m, fence, why)
-	}
-	if fence == nil {
-		var res ctrl.Result
-		var err error
-		if fence, res, err = r.cutOff(ctx, m, why); fence == nil || err != nil {
-			return res, err
-		}
-	}
-	fence, res, err := r.enforced(ctx, m, fence)
-	if fence == nil || err != nil {
-		return res, err
-	}
-	if action == FenceThenHold {
-		return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, why))
-	}
-	return r.recoverPast(ctx, m, fencedBy(fence), NextEpoch(m), why == EndingManual)
-}
-
-// cutOff creates the Fence of m's epoch for why, or returns the one created
-// meanwhile; nil with when to look again while it cannot be made.
-func (r *Reconciler) cutOff(ctx context.Context, m *computev1alpha1.Machine, why Ending) (*runtimev1alpha1.Fence, ctrl.Result, error) {
-	// The Machine is held before its Fence exists: a deletion right after the
-	// advance must still release what the Fence covers. One being deleted takes
-	// no finalizer, and has had it since before its first epoch.
-	if m.DeletionTimestamp.IsZero() {
-		if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
-			return nil, ctrl.Result{RequeueAfter: staleRetry}, nil
-		} else if err != nil {
-			return nil, ctrl.Result{}, err
-		}
-	}
-	fence, err := r.createFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReason(why))
-	if errors.Is(err, errForeignFence) {
-		return nil, ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	if c := heldBack(m, err); c != nil {
-		res, err := r.showHeldBack(ctx, m, *c)
-		return nil, res, err
-	}
-	return fence, ctrl.Result{}, err
-}
-
-// closeLost ends m's epoch for good, whose host is lost, for why: from then on its copies
-// are deleted, so that the host lets go of them once it is back, also while the Fence is
-// open. The Fence follows (released), unless the host is back and lets go first. fence is
-// the epoch's Fence if there is one already. Otherwise all that may hold it back is asked
-// before.
-func (r *Reconciler) closeLost(ctx context.Context, m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence, why Ending) (ctrl.Result, error) {
-	if fence == nil {
-		next, _, err := r.deriveFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReason(why))
-		if c := heldBack(m, err); c != nil {
-			return r.showHeldBack(ctx, m, *c)
-		}
-		if next == nil || err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	return r.release(ctx, m, computev1alpha1.ReleaseReasonHostLost)
-}
-
-// heldBack is what m shows if err says why the Fence of its epoch cannot be made yet, nil if
-// it says something else.
-func heldBack(m *computev1alpha1.Machine, err error) *metav1.Condition {
-	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
-		return ptr.To(AwaitingExclusion(m.Status.Epoch, held.cell, held.loss))
-	}
-	if held, ok := errors.AsType[*awaitingCell](err); ok {
-		return ptr.To(AwaitingCell(m.Status.Epoch, held))
-	}
-	if held, ok := errors.AsType[*awaitingReturn](err); ok {
-		return ptr.To(held.condition(m))
-	}
-	return nil
-}
-
-// showHeldBack shows c, why m's epoch is not cut off yet. What it waits for is an event
-// (an operator's word, the cell's, or the host's return), but a provider that says
-// something new is none.
-func (r *Reconciler) showHeldBack(ctx context.Context, m *computev1alpha1.Machine, c metav1.Condition) (ctrl.Result, error) {
-	res, err := r.showEnd(ctx, m, c)
-	if err != nil || res.RequeueAfter > 0 {
-		return res, err
-	}
-	return ctrl.Result{RequeueAfter: exclusionRetry}, nil
-}
-
-// enforced returns the Fence f of m's epoch once the apiserver shows it
-// Complete and enforced by every enforcer it names, and nil until then, having
-// shown on m what it waits for, or completed it. An open one also says what was lost
-// meanwhile (see grow).
-func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (*runtimev1alpha1.Fence, ctrl.Result, error) {
-	if !Complete(f) {
-		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-			if few, err := r.saysTooLittle(ctx, m, f); err != nil {
-				return nil, ctrl.Result{}, err
-			} else if !few {
-				res, err := r.showEnd(ctx, m, Fencing(f, m.Status.Host))
-				return nil, res, err
-			}
-			_, cut, err := r.deriveFence(ctx, m, f.Spec.Epoch, f.Spec.Reason)
-			if err != nil && heldBack(m, err) == nil { // this one is made: what it says stays
-				return nil, ctrl.Result{}, err
-			}
-			if grown, err := r.grow(ctx, f, cut); err != nil || grown {
-				return nil, ctrl.Result{}, err // its event brings the next step
-			}
-			res, err := r.showEnd(ctx, m, Fencing(f, m.Status.Host))
-			return nil, res, err
-		}
-		// Nothing advances without Complete; the Fence's event brings the
-		// next step.
-		return nil, ctrl.Result{}, r.complete(ctx, f)
-	}
-	live, holds, err := r.fenceHolds(ctx, m, f)
-	if err != nil {
-		return nil, ctrl.Result{}, err
-	}
-	if !holds {
-		if live != nil {
-			if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
-				ctrl.LoggerFrom(ctx).Info("the fence the cache shows Complete is not enforced on the server", "fence", f.Name)
-				res, err := r.showEnd(ctx, m, Fencing(live, m.Status.Host))
-				return nil, res, err
-			}
-		}
-		// The cache is behind the server; its catching up enqueues m again.
-		return nil, ctrl.Result{RequeueAfter: staleRetry}, nil
-	}
-	return live, ctrl.Result{}, nil
 }
 
 const (
@@ -447,23 +210,6 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
-// fenceHolds reads f past the cache and reports whether the apiserver's
-// Fence is still f, Complete, of m's epoch, and enforced by every enforcer it
-// names. live is the apiserver's Fence, nil when it is gone.
-func (r *Reconciler) fenceHolds(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (*runtimev1alpha1.Fence, bool, error) {
-	live := &runtimev1alpha1.Fence{}
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(f), live); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("reading the fence of epoch %d: %w", f.Spec.Epoch, err)
-	}
-	if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
-		return live, false, nil
-	}
-	return live, live.UID == f.UID && Complete(live) && fenceOfEpoch(live, m, f.Spec.Epoch), nil
-}
-
 // currentInstance returns m's instance of epoch, or nil if there is none of
 // this Machine at that epoch. It reads the cache, and past it when the cache
 // shows none: an instance made a moment ago must not pass for one that is gone.
@@ -486,23 +232,6 @@ func (r *Reconciler) currentInstance(ctx context.Context, m *computev1alpha1.Mac
 		return nil, nil
 	}
 	return inst, nil
-}
-
-// fenceOf returns the Fence of m's epoch from the cache, nil if there is
-// none, and errForeignFence if the name is taken by a Fence that is not of
-// this Machine (its machineRef UID) and this epoch.
-func (r *Reconciler) fenceOf(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.Fence, error) {
-	f := &runtimev1alpha1.Fence{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: FenceName(m, epoch)}, f); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if !fenceOfEpoch(f, m, epoch) {
-		return nil, errForeignFence
-	}
-	return f, nil
 }
 
 // fenceOfEpoch reports whether f is the Fence of m's epoch.
@@ -586,118 +315,6 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 	return inst.CreationTimestamp.Time
 }
 
-// createFence creates the Fence of m's epoch, derived from what the apiserver
-// shows: the Machine first, whose status.epoch must still be epoch (a Fence
-// is never made for an epoch below the current one, whatever the cache
-// says), then the instances, then the grants of the epoch, of those below it,
-// and of the burned epochs above it the Machine as read shows (see CoversEpoch:
-// a migration target a recovery cuts short is fenced with the epoch), terminating ones
-// included (they may still be published), and, for a lost host, its own
-// addresses and whether it still has to be excluded (hostCut). The host is lost
-// for reason HostLost or CellLost, and for Manual when the instance shows its
-// host's loss (HostLost) or is on a Lost cell whose exclusion is
-// confirmed: the operator's order cuts off a lost host as an automatic recovery
-// does. It returns nil, and creates nothing, when
-// the Machine moved on or is gone, or when reason is CellLost and the cell is
-// not Lost, its exclusion confirmed, as the apiserver shows it, or when it is
-// HostLost and no host is lost. A Fence created meanwhile under the name is returned.
-func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
-	fence, cut, err := r.deriveFence(ctx, m, epoch, reason)
-	if fence == nil || err != nil {
-		return nil, err
-	}
-	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			return nil, fmt.Errorf("creating the fence of epoch %d: %w", epoch, err)
-		}
-		existing := &runtimev1alpha1.Fence{}
-		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(fence), existing); err != nil {
-			return nil, client.IgnoreNotFound(err)
-		}
-		if !fenceOfEpoch(existing, m, epoch) {
-			return nil, errForeignFence
-		}
-		return existing, nil
-	}
-	r.leftOut(m, fence, cut)
-	return fence, nil
-}
-
-// deriveFence is the Fence that createFence creates, nil for none, and what it says
-// of the hosts.
-func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, HostCut, error) {
-	live := &computev1alpha1.Machine{}
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
-		return nil, HostCut{}, client.IgnoreNotFound(err)
-	}
-	if live.UID != m.UID || live.Status.Epoch != epoch {
-		// The cache is behind; catching up enqueues the Machine again.
-		return nil, HostCut{}, nil
-	}
-	// Before the grants: an instance is held until its grants are gone
-	// (FinalizerGrants), so the host of every grant listed below is known. A
-	// Fence that names a grant's enforcer, but no address of its lost host, waits
-	// for an operator, also if the host has let go of the grant meanwhile.
-	instances, err := r.allInstances(ctx)
-	if err != nil {
-		return nil, HostCut{}, err
-	}
-	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
-	listed := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.APIReader.List(ctx, listed, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return nil, HostCut{}, fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
-	}
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	for i := range listed.Items {
-		if e, ok := grantEpoch(&listed.Items[i]); ok && CoversEpoch(live, e) {
-			nets.Items = append(nets.Items, listed.Items[i])
-		}
-	}
-	listedVols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.APIReader.List(ctx, listedVols, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return nil, HostCut{}, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
-	}
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	for i := range listedVols.Items {
-		if e, ok := grantEpoch(&listedVols.Items[i]); ok && CoversEpoch(live, e) {
-			vols.Items = append(vols.Items, listedVols.Items[i])
-		}
-	}
-	// Nothing fences an epoch placed on a Lost cell before the operator
-	// confirmed its exclusion for that loss (M2), whatever the trigger.
-	excluded, err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items)
-	if err != nil {
-		return nil, HostCut{}, err
-	}
-	if reason == runtimev1alpha1.FenceReasonCellLost && !excluded.own {
-		// The cell the cache shows Lost is not any more (readmitted, or gone):
-		// nothing is lost, and nobody confirmed its exclusion, for which the
-		// enforcers take a CellLost Fence. The cache's catching up enqueues
-		// the Machine.
-		return nil, HostCut{}, nil
-	}
-	if reason == runtimev1alpha1.FenceReasonHostLost && !excluded.all {
-		if err := r.uncut(ctx, nets.Items); err != nil {
-			return nil, HostCut{}, err
-		}
-	}
-	if reason == runtimev1alpha1.FenceReasonReleaseUnsure {
-		// The hosts let go of all of it, or were cut off from it at a live migration's
-		// handover. Nobody has to be shut out, and that also holds if one of them is lost since.
-		return FenceFor(live, epoch, reason, HostCut{}, nets.Items, vols.Items), HostCut{}, nil
-	}
-	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, nets.Items, instances)
-	if err != nil {
-		return nil, HostCut{}, err
-	}
-	if reason == runtimev1alpha1.FenceReasonHostLost && !lost {
-		// The host is back since the cache showed its loss: the cache's catching up
-		// enqueues the Machine.
-		return nil, HostCut{}, nil
-	}
-	return FenceFor(live, epoch, reason, cut, nets.Items, vols.Items), cut, nil
-}
-
 // leftOut records on m which addresses of the host fence does not name, and
 // why.
 func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence, cut HostCut) {
@@ -724,115 +341,48 @@ func some(addresses []string) string {
 	return strings.Join(addresses, ", ")
 }
 
-// allInstances are the instances of every Machine, as the apiserver shows them.
-func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.MachineInstance, error) {
-	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.APIReader.List(ctx, instances); err != nil {
-		return nil, fmt.Errorf("listing the instances for the host of a Fence: %w", err)
-	}
-	return instances.Items, nil
-}
-
-// hostCut is what the Fence of m's epoch says of the hosts that ran what it covers, as
-// instances (allInstances) show them, and whether one is lost. That is each that is on
-// a Lost cell whose exclusion the operator confirmed (excluded), and each whose
-// instance shows its loss (lostHost), whatever the Fence's reason: a Manual order cuts
-// off a lost host as a whole too. Of another epoch it
-// covers, a source or target on its way out, one counts only while a grant of it is
-// left that no Complete Fence covers: a host that an earlier recovery cut off may be back
-// since, with other Machines on it, while its instance is still held.
-// Any other is alive, and the Fence says nothing of it.
+// hostCut is what the Fence that ends the delegation of m's assignment a says of the host
+// that the cell reported the Machine on last. Its cell is not Lost: cellCut says of all its
+// hosts what is to be said of a Lost one's. nets are a's network grants.
 //
-// The Fence is of m alone, and touches no other Machine of the host. An automatic one goes by
-// the cell's report that the host is lost. While that cell holds recoveries back
-// (RecoveryHeld), the answer is an *awaitingCell, unless the operator had m go ahead or the
-// epoch is closed already. So it is while the cell is not Connected, for the epoch that is
-// to be closed: the report may be old, and the host back. Nobody would write twice then. The
-// VM would be restarted for nothing.
+// If that host is lost (lostHost, RecoveryHeld), the Fence cuts it off as a whole, whatever
+// the reason: an operator's order too. If it is alive, the Fence says nothing of it. The
+// Fence is of one Machine, and touches no other of the host.
 //
-// Its addresses are those the lost hosts' central instances state (the broker's
-// reflection, status.hostAddresses, kept once the Host is gone), none without
-// such an instance, less those that are not the cell's own (OwnAddresses), and
-// of the rest less those that another host of the cell shows, which is not lost
-// (SharedHostAddresses). In that order: whose an address is does not depend on
-// who else states it. An instance is trusted as currentInstance trusts it.
+// Its addresses are those that a states (status.hostAddresses, kept once the Host is gone),
+// less those that are not the cell's own (OwnAddresses), and of the rest less those that
+// another host of the cell shows, which is not lost (SharedHostAddresses). In that order:
+// whose an address is does not depend on who else states it.
 //
 // Required is set even if no address is left. That is when it matters: nothing
 // else then tells the enforcers that a host may still write. An operator's order sets it
-// without a lost host too if nets, the grants that the Fence covers, need it (mayRunOn).
-func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, excluded exclusion,
-	nets []runtimev1alpha1.NetworkAttachment, instances []runtimev1alpha1.MachineInstance) (cut HostCut, isLost bool, err error) {
-	cut.CellLost = excluded.all
-	left, err := epochsLeft(ctx, r.APIReader, m)
-	if err != nil {
-		return cut, false, err
-	}
+// without a lost host too if nets need it (mayRunOn).
+func (r *Reconciler) hostCut(ctx context.Context, a *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment) (cut HostCut, err error) {
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := r.APIReader.List(ctx, cells); err != nil {
-		return cut, false, fmt.Errorf("listing the cells of epoch %d's hosts: %w", epoch, err)
+		return cut, fmt.Errorf("listing the cells of epoch %d's host: %w", a.Spec.Epoch, err)
 	}
-	var stating []*runtimev1alpha1.MachineInstance // the lost ones that state addresses
-	awaits := &awaitingCell{}
-	closed := instance.EpochReleased(m)
-	for i := range instances {
-		inst := &instances[i]
-		if inst.Namespace != m.Namespace || inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID {
-			continue
+	on := ptr.Deref(a.Spec.CellRef, runtimev1alpha1.CellObjectReference{})
+	cell := cellIn(cells.Items, on.UID)
+	if lostHost(a, cell) == nil && RecoveryHeld(a) == nil {
+		if a.Status.Delegation.RevokeReason == runtimev1alpha1.FenceReasonManual {
+			cut.Required, err = r.mayRunOn(ctx, nets)
 		}
-		own := inst.Spec.Epoch == epoch
-		if !own && (inst.Spec.Role == runtimev1alpha1.RoleAssignment || !CoversEpoch(m, inst.Spec.Epoch) || !left.Has(inst.Spec.Epoch)) {
-			continue
-		}
-		on := ptr.Deref(inst.Spec.CellRef, runtimev1alpha1.CellObjectReference{})
-		if !excluded.cells.Has(on.UID) { // else the operator vouches for all of the cell: nobody there is asked
-			cell := cellIn(cells.Items, on.UID)
-			if lostHost(inst, cell) == nil && !HostLost(inst) {
-				continue
-			}
-			cut.Required = true
-			if inst.Spec.Role != runtimev1alpha1.RoleAssignment && reason != runtimev1alpha1.FenceReasonManual && !RecoveryAsked(m) && (!own || !closed) {
-				held := RecoveryHeld(inst)
-				switch {
-				case held != nil && (!own || !GoAhead(m, inst)):
-					awaits.why = append(awaits.why, fmt.Sprintf("cell %s to recover from the loss of its host (%s)", on.Name, held.Message))
-				case own && !connected(cell):
-					awaits.why = append(awaits.why, fmt.Sprintf("cell %s to be connected, as the host that it reported lost may be back", on.Name))
-				}
-			}
-		}
-		isLost = true
-		if len(inst.Status.HostAddresses) > 0 && inst.Spec.CellRef != nil {
-			stating = append(stating, inst)
-		}
+		return cut, err
 	}
-	if len(awaits.why) > 0 {
-		return cut, true, awaits
+	cut.Required = true
+	if len(a.Status.HostAddresses) == 0 || a.Spec.CellRef == nil {
+		return cut, nil
 	}
-	if reason == runtimev1alpha1.FenceReasonManual && !cut.Required && !cut.CellLost {
-		// The operator vouched for the cells that are excluded.
-		nets = slices.DeleteFunc(slices.Clone(nets), func(na runtimev1alpha1.NetworkAttachment) bool {
-			return na.Spec.CellRef != nil && excluded.cells.Has(na.Spec.CellRef.UID)
-		})
-		if cut.Required, err = r.mayRunOn(ctx, nets); err != nil {
-			return cut, isLost, err
-		}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, instances); err != nil {
+		return cut, fmt.Errorf("listing the instances for the host of a Fence: %w", err)
 	}
-	named, shared, foreign := sets.New[string](), sets.New[string](), sets.New[string]()
-	for _, inst := range stating {
-		own, others := OwnAddresses(inst.Status.HostAddresses, inst.Spec.CellRef.UID, cells.Items)
-		foreign.Insert(others...)
-		if len(own) == 0 {
-			continue
-		}
-		cell := cellIn(cells.Items, inst.Spec.CellRef.UID)
-		cellLost := cell != nil && meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost)
-		too := SharedHostAddresses(own, inst, instances, cellLost)
-		shared.Insert(too...)
-		named.Insert(own...)
-	}
-	cut.Shared, cut.Foreign = sorted(shared), sorted(foreign)
-	cut.Addresses = sorted(named.Difference(shared))
-	return cut, isLost, nil
+	own, foreign := OwnAddresses(a.Status.HostAddresses, on.UID, cells.Items)
+	shared := sets.New(SharedHostAddresses(own, a, cell, instances.Items)...)
+	cut.Shared, cut.Foreign = sorted(shared), sorted(sets.New(foreign...))
+	cut.Addresses = sorted(sets.New(own...).Difference(shared))
+	return cut, nil
 }
 
 // cellIn is the one of cells with uid, nil if there is none.
@@ -911,62 +461,28 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 	if !Reached(inst) {
 		return ctrl.Result{}, nil
 	}
-	now := Recovered(m.Status.Epoch)
-	unsure, err := r.startedUnsure(ctx, m)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if unsure {
-		now.Message += "; " + CutOffMessage("")
-	}
-	return r.setRecovery(ctx, m, m.Status.Epoch, now)
+	return r.setRecovery(ctx, m, m.Status.Epoch, Recovered(m.Status.Epoch))
 }
 
-// startedUnsure reports whether m's last recovery followed an epoch whose host did not
-// know whether every write arrived. The Fence of that stays as long as m.
-func (r *Reconciler) startedUnsure(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
-	last := m.Status.LastRecovery
-	if last == nil {
-		return false, nil
-	}
-	fences := &runtimev1alpha1.FenceList{}
-	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return false, fmt.Errorf("listing the Fences of %s: %w", m.Name, err)
-	}
-	return slices.ContainsFunc(fences.Items, func(f runtimev1alpha1.Fence) bool {
-		return f.Spec.Reason == runtimev1alpha1.FenceReasonReleaseUnsure && f.Spec.Epoch < m.Status.Epoch && f.CreationTimestamp.Equal(&last.EndedAt)
-	}), nil
-}
-
-// showHeld shows on m that the cell of its epoch's instance inst recovers nobody from
-// its lost host now (RecoveryHeld), and reports whether that is so. On the operator's
-// word it is recovered all the same (GoAhead). A Machine whose network cannot cut off that host waits
-// for its return instead, and says so (see hostfencing.go). Once it is not so any more,
-// and the machine runs, the word goes.
-func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
-	if back := localRecovery(inst, runtimev1alpha1.ReasonHostFencingUnavailable); back != nil {
+// showHeld shows on m that the cell of its assignment a recovers nobody from its lost host
+// now (RecoveryHeld), or waits for that host's return, as a network of the Machine cannot
+// cut it off, and reports whether that is so. On the operator's word it is recovered all the
+// same (GoAhead). Once it is not so any more, and the machine runs, the word goes.
+func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
+	if back := localRecovery(a, runtimev1alpha1.ReasonHostFencingUnavailable); back != nil {
 		res, err := r.setRecovery(ctx, m, m.Status.Epoch, metav1.Condition{Status: metav1.ConditionFalse,
 			Reason: computev1alpha1.ReasonHostFencingUnavailable, Message: back.Message})
 		return true, res, err
 	}
-	if held := RecoveryHeld(inst); held != nil {
-		c := HostsLost(m, held.Message)
-		err := r.cutsOff(ctx, m, inst)
-		if back, ok := errors.AsType[*awaitingReturn](err); ok {
-			// It waits for the host in any case, also with a go-ahead.
-			res, err := r.setRecovery(ctx, m, m.Status.Epoch, back.condition(m))
-			return true, res, err
-		} else if err != nil {
-			return true, ctrl.Result{}, err
-		}
-		res, err := r.setRecovery(ctx, m, m.Status.Epoch, c)
+	if held := RecoveryHeld(a); held != nil {
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, HostsLost(m, held.Message))
 		return true, res, err
 	}
 	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil ||
 		c.Reason != computev1alpha1.ReasonHostsLost && c.Reason != computev1alpha1.ReasonHostFencingUnavailable {
 		return false, ctrl.Result{}, nil
 	}
-	res, err := r.settle(ctx, m, inst)
+	res, err := r.settle(ctx, m, a)
 	return false, res, err
 }
 
@@ -1002,27 +518,26 @@ func (r *Reconciler) setRecovery(ctx context.Context, m *computev1alpha1.Machine
 // prunes no epoch of a Machine being deleted, and the garbage collector
 // deletes them only once m is gone, when nothing would release them.
 //
-// Each Fence is held or let go as releaseFence decides. It reports whether m
-// has a Fence at all (fenced), and whether a Fence of m, or a grant one
-// covers, still holds back m's deletion after this pass (held).
-func (r *Reconciler) releaseFenced(ctx context.Context, m *computev1alpha1.Machine, deleting bool) (fenced, held bool, err error) {
+// Each Fence is held or let go as releaseFence decides. It reports whether a
+// Fence of m, or a grant one covers, still holds back m's deletion after this
+// pass (held).
+func (r *Reconciler) releaseFenced(ctx context.Context, m *computev1alpha1.Machine, deleting bool) (held bool, err error) {
 	fences := &runtimev1alpha1.FenceList{}
 	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return false, false, fmt.Errorf("listing fences: %w", err)
+		return false, fmt.Errorf("listing fences: %w", err)
 	}
 	for i := range fences.Items {
 		f := &fences.Items[i]
 		if f.Spec.MachineRef.UID != m.UID {
 			continue
 		}
-		fenced = true
 		h, err := r.releaseFence(ctx, m, f, deleting)
 		held = held || h
 		if err != nil {
-			return fenced, held, err
+			return held, err
 		}
 	}
-	return fenced, held, nil
+	return held, nil
 }
 
 // releaseOrphans releases what the Fences under the Machine name hold that
@@ -1239,59 +754,24 @@ func listGrants(ctx context.Context, reader client.Reader, m *computev1alpha1.Ma
 	return grants, nil
 }
 
-// holdDeletion puts FinalizerRelease on m, unless it is there: an apply
-// under the lifecycle controller's field manager, guarded by m's UID and the
-// resourceVersion it was read at. It records on m what it wrote, so the pass
-// goes on from the Machine it read: its status write is guarded by the
-// resourceVersion this apply answered with. A Machine changed or gone since
-// it was read ends the pass with errStaleMachine.
-func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machine) error {
-	if controllerutil.ContainsFinalizer(m, FinalizerRelease) {
-		return nil
-	}
-	obj := computeac.Machine(m.Name, m.Namespace).
-		WithUID(m.UID).
-		WithResourceVersion(m.ResourceVersion).
-		WithFinalizers(FinalizerRelease)
-	if err := r.Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsConflict(err) || applyutil.IsGone(err) {
-			return errStaleMachine
-		}
-		return fmt.Errorf("holding the deletion of %s: %w", m.Name, err)
-	}
-	controllerutil.AddFinalizer(m, FinalizerRelease)
-	if obj.ResourceVersion != nil {
-		m.ResourceVersion = *obj.ResourceVersion
-	}
-	return nil
-}
-
-// finalize ends the epoch of m, which is being deleted, and lets m go once
-// nothing is left that its hosts hold: it waits for the guest to stop (see
-// stopping), releases the epoch, unless it is released already, and waits as for any other release (see released), so a
-// Machine deleted while its host is lost has it fenced, by the loss or by the
-// operator's annotation, whatever its class says. Then it waits until nothing
-// its Complete Fences cover still holds the broker's finalizer, and lets the
-// Fences go (see releaseFenced). Last it removes FinalizerRelease, and only that
+// finalize ends the delegations of m, which is being deleted, and lets m go once every one
+// is Revoked and released: nothing ends one after it is gone but releaseStrays. What still
+// runs is stopped by its cell, which then lets go of what it had; a Lost cell, with its
+// exclusion confirmed, and an operator's order have it fenced instead (see endAssignments).
+// Then it waits until nothing its Complete Fences cover still holds the broker's finalizer,
+// and lets the Fences go (see releaseFenced). Last it removes FinalizerRelease, and only that
 // entry (see applyutil.DropFinalizer): a foreground or orphaning deletion keeps
 // its foregroundDeletion or orphan finalizer. The Fences are released even when
 // m no longer carries FinalizerRelease.
-//
-// A delegated Machine is held until every one of its delegations is Revoked
-// and released: nothing ends one after it is gone but releaseStrays.
 func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
 	none, end := true, endState{}
-	if m.Status.DelegatedUpToEpoch > 0 { // ever delegated
+	if m.Status.Epoch > 0 {
 		var err error
 		if none, end, err = r.endAssignments(ctx, m); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	over, res, err := r.endLast(ctx, m)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	_, held, err := r.releaseFenced(ctx, m, true)
+	held, err := r.releaseFenced(ctx, m, true)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1301,12 +781,6 @@ func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (
 			res.RequeueAfter = staleRetry
 		}
 		return res, err
-	}
-	if !over {
-		if res.IsZero() && held {
-			res.RequeueAfter = staleRetry
-		}
-		return res, nil
 	}
 	if held {
 		ctrl.LoggerFrom(ctx).Info("waiting for the release of the fenced grants before the Machine goes")
@@ -1319,73 +793,6 @@ func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (
 		return ctrl.Result{}, fmt.Errorf("letting %s go: %w", m.Name, err)
 	}
 	return ctrl.Result{}, nil
-}
-
-// endLast ends the epoch of m, which is being deleted, and reports whether it is
-// over. A delegated epoch ends with its assignment, and a Machine without one
-// has nothing.
-//
-// A fenced epoch may have a grant that its Fence does not cover (see Covers), and
-// nobody would end that once m is gone. m then goes on to its next epoch, at which
-// nothing is granted: that one waits for what is left, as any release does, and a
-// Fence of its own covers it.
-func (r *Reconciler) endLast(ctx context.Context, m *computev1alpha1.Machine) (bool, ctrl.Result, error) {
-	if m.Status.Epoch == 0 || instance.Delegated(m) || !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
-		return true, ctrl.Result{}, nil
-	}
-	if !instance.EpochReleased(m) {
-		if res, stopping, err := r.stopping(ctx, m); stopping || err != nil {
-			return false, res, err
-		}
-		// The release's own event brings the next step.
-		res, err := r.release(ctx, m, computev1alpha1.ReleaseReasonDeleted)
-		return false, res, err
-	}
-	fence, err := r.fenceOf(ctx, m, m.Status.Epoch)
-	if errors.Is(err, errForeignFence) {
-		return false, ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	if err != nil {
-		return false, ctrl.Result{}, err
-	}
-	_, over, res, err := r.released(ctx, m, fence)
-	if err != nil || !over {
-		return false, res, err
-	}
-	if waits, _, err := r.instanceLeft(ctx, m); err != nil {
-		return false, res, err
-	} else if waits != "" {
-		res, err := r.showEnd(ctx, m, Releasing(m.Status.Epoch, m.Status.Release.Reason, waits))
-		return false, res, err
-	}
-	left, err := epochsLeft(ctx, r.APIReader, m)
-	if err != nil || len(left) == 0 {
-		return err == nil, res, err
-	}
-	res, err = r.advanceTo(ctx, m, NextEpoch(m))
-	return false, res, err
-}
-
-// stopping reports whether m, which is being deleted, waits for its guest to
-// stop (see instance.Stops), and shows that on m. The volumes outlive m, so a
-// guest gets to write what it holds in memory. It is the wait of an offline
-// migration, but one that a loss ends: once the host or the cell is lost, the
-// epoch is fenced already, or the operator orders the recovery, nobody stops the
-// guest, and the release has the epoch cut off (see lossOf).
-func (r *Reconciler) stopping(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, bool, error) {
-	inst, err := r.currentInstance(ctx, m, m.Status.Epoch)
-	if err != nil || !instance.Stops(m, inst) || RecoveryAsked(m) || HostLossRequested(inst) {
-		return ctrl.Result{}, false, err
-	}
-	if fence, err := r.fenceOf(ctx, m, m.Status.Epoch); fence != nil || (err != nil && !errors.Is(err, errForeignFence)) {
-		return ctrl.Result{}, false, err
-	}
-	if lost, _, err := r.cellLost(ctx, inst); err != nil || lost {
-		return ctrl.Result{}, false, err
-	}
-	// The instance's report enqueues m.
-	res, err := r.setRecovery(ctx, m, m.Status.Epoch, Stopping(m.Status.Epoch, inst.Status.Host))
-	return res, true, err
 }
 
 // dropBrokerHold drops the broker's finalizer from a grant being deleted,
@@ -1411,7 +818,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder(FieldManager)
 	}
-	r.ineligible = (&instance.Reconciler{Client: r.Client, APIReader: r.APIReader, LeaseNamespace: r.LeaseNamespace}).Ineligible
 	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		name := obj.GetLabels()[runtimev1alpha1.LabelMachine]
 		if name == "" {

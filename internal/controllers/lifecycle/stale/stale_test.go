@@ -11,19 +11,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -36,487 +31,318 @@ import (
 var _ = Describe("lifecycle controller under a stale cache", func() {
 	ctx := context.Background()
 	var (
-		ns     *corev1.Namespace
-		m      *computev1alpha1.Machine
+		w      *world
 		reader *staleClient
 		r      *lifecycle.Reconciler
 	)
-
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-	// instanceUID is the UID of web.e1, which a grant of it names.
-	instanceUID := func() types.UID {
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-		return inst.UID
-	}
 	reconcile := func() ctrl.Result {
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		GinkgoHelper()
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
 		Expect(err).NotTo(HaveOccurred())
 		return res
 	}
-	live := func() *computev1alpha1.Machine {
-		got := &computev1alpha1.Machine{}
-		Expect(k8sClient.Get(ctx, key("web"), got)).To(Succeed())
-		return got
-	}
-	setEpoch := func(manager string, epoch int64) {
-		obj := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(epoch))
-		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership)).To(Succeed())
-	}
-
-	// placeInstance creates web's instance web.e1, changed by mutate when it is not
-	// nil, in a cell that is Connected, as the instance controller and the scheduler
-	// would have left it.
-	placeInstance := func(mutate func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
-		cell := testenv.CreateCell(ctx, k8sClient, ns.Name, nil)
-		DeferCleanup(k8sClient.Delete, ctx, cell)
-		cell.Status.Conditions = append(cell.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue,
-			Reason: "Test", LastTransitionTime: metav1.Now()})
-		Expect(k8sClient.Status().Update(ctx, cell)).To(Succeed())
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-			}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-				CellRef:    &runtimev1alpha1.CellObjectReference{Name: cell.Name, UID: cell.UID},
-			},
-		}
-		if mutate != nil {
-			mutate(inst)
-		}
-		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
-		return inst
-	}
-	// newInstance is placeInstance, and the cell asks for the recovery from a lost host.
-	newInstance := func(mutate func(*runtimev1alpha1.MachineInstance)) {
-		inst := placeInstance(mutate)
-		requested := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
-			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
-				WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host host-1 is lost").
-				WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
-		Expect(k8sClient.Status().Apply(ctx, requested, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
-	}
-
-	// BeforeEach makes the Machine web at epoch 1, without grants, as the
-	// instance controller would have left it; each spec adds its instance.
-	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, ns)
-
-		m = &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
-		}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		setEpoch(instance.EpochFieldManager, 1)
-
-		reader = newStaleClient(k8sClient)
-		r = &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
-	})
-
-	It("never fences an epoch below the Machine's current one", func() {
-		newInstance(nil)
-		By("freezing the Machine at epoch 1 while the apiserver has it at 2")
-		reader.Freeze(live())
-		setEpoch("test-lifecycle", 2)
-
-		reconcile()
-		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.Fence{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a Fence of epoch 1 was created for a Machine at epoch 2: %v", err)
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-	})
-
-	// newFence creates the Fence web.e1 of the Machine with uid at epoch 1,
-	// changed by mutate when it is not nil.
-	newFence := func(uid types.UID, mutate func(*runtimev1alpha1.Fence)) *runtimev1alpha1.Fence {
-		f := &runtimev1alpha1.Fence{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(uid),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-			}},
-			Spec: runtimev1alpha1.FenceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: uid},
-				Epoch:      1,
-				Reason:     runtimev1alpha1.FenceReasonHostLost,
-			},
-		}
-		if mutate != nil {
-			mutate(f)
-		}
-		Expect(k8sClient.Create(ctx, f)).To(Succeed())
-		return f
-	}
-	// completeAsTest marks f Complete under a manager of the test's.
-	completeAsTest := func(f *runtimev1alpha1.Fence) {
-		complete := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonEnforced).
-			WithMessage("test").WithLastTransitionTime(metav1.Now())))
-		Expect(k8sClient.Status().Apply(ctx, complete, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
-	}
-
-	recovery := func() *metav1.Condition {
-		return meta.FindStatusCondition(live().Status.Conditions, computev1alpha1.ConditionRecovery)
-	}
-	// advancesLater has web wait an hour before it leaves an epoch that is fenced, as if
-	// it had moved on again and again.
-	advancesLater := func() {
-		got := live()
-		got.Status.LastRecovery = &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.Now(), AdvancedAt: metav1.NewTime(time.Now().Add(time.Hour))}
-		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
-	}
-	noFence := func() {
-		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.Fence{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no Fence of epoch 1, got %v", err)
-	}
-
-	It("sees a lost host that only an instance past the cache reports, and recovers an epoch whose instance is gone like any other", func() {
-		newInstance(nil)
-		reader.HideInstances()
-		reconcile() // closes the epoch
-		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "its instance is still there")
-		noFence() // it had no grant, so there is nothing to cut off
-
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-	})
-
-	It("trusts no instance of another Machine under the epoch's name", func() {
-		newInstance(func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.MachineRef.UID = "someone-else" })
-		reconcile()
-		noFence()
-		Expect(recovery()).To(BeNil())
-	})
-
-	It("trusts no instance of another epoch under the epoch's name", func() {
-		newInstance(func(inst *runtimev1alpha1.MachineInstance) { inst.Spec.Epoch = 2 })
-		reconcile()
-		noFence()
-		Expect(recovery()).To(BeNil())
-	})
-
-	It("trusts no Fence of an earlier incarnation under the epoch's name", func() {
-		newInstance(nil)
-		// The apiserver names a Fence after its own Machine and epoch, so
-		// what can hold the name is a Fence of an earlier incarnation.
-		f := newFence("earlier-incarnation", nil)
-		completeAsTest(f)
-
-		res := reconcile()
-		Expect(res.RequeueAfter).To(Equal(5*time.Second), "looked at again once the name is free")
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "a Complete Fence of another incarnation fences nothing of this one")
-		Expect(recovery()).To(BeNil())
-	})
-
-	It("advances only once the Fence as the apiserver shows it is Complete and enforced", func() {
-		newInstance(nil)
-		By("a Complete Fence without enforcers, which the cache keeps showing")
-		done := newFence(m.UID, nil)
-		completeAsTest(done)
-		Expect(k8sClient.Get(ctx, key("web.e1"), done)).To(Succeed())
-		reader.FreezeFence(done)
-
-		By("replacing it on the server with one whose enforcer has not reported")
-		Expect(k8sClient.Delete(ctx, done)).To(Succeed())
-		newFence(m.UID, func(f *runtimev1alpha1.Fence) {
-			f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}
-			f.Spec.Enforcers = []string{"evpn"}
-		})
-
-		reconcile() // closes the epoch
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the Fence the cache shows Complete is not the one on the server")
-		Expect(recovery()).NotTo(BeNil())
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonFencing))
-		Expect(recovery().Message).To(ContainSubstring("waiting for: evpn"))
-	})
-
-	// newGrant creates web's network grant web.e1.eth0 of the evpn provider,
-	// held by the broker's finalizer as a delivered grant is.
-	newGrant := func() *runtimev1alpha1.NetworkAttachment {
-		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-				runtimev1alpha1.LabelProvider:   "evpn",
-			}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web.e1", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
-		// A grant names its instance's UID and is created only for an
-		// existing instance: without web.e1, a stand-in that is gone once
-		// the grant exists.
-		inst := &runtimev1alpha1.MachineInstance{}
-		err := k8sClient.Get(ctx, key("web.e1"), inst)
-		standIn := apierrors.IsNotFound(err)
-		if standIn {
-			inst = &runtimev1alpha1.MachineInstance{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
-				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
-					Epoch: 1, Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
-			}
-			Expect(k8sClient.Create(ctx, inst)).To(Succeed())
-		} else {
-			Expect(err).NotTo(HaveOccurred())
-		}
-		na.Spec.InstanceUID = inst.UID
-		Expect(k8sClient.Create(ctx, na)).To(Succeed())
-		if standIn {
-			Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
-			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		}
-		hold := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
-		Expect(k8sClient.Apply(ctx, hold, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
-		DeferCleanup(func() {
-			release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
-			Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
-		})
-		return na
-	}
-	// enforce reports enforcer Enforced on the Fence web.e1, as it would.
-	enforce := func(enforcer string) {
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		obj := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
-			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test").WithObservedGeneration(f.Generation)))
-		Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
-	}
-
-	It("advances only from the Machine it read", func() {
-		newInstance(nil)
-		newGrant()
-		By("fencing epoch 1")
-		reconcile() // closes the epoch
-		reconcile() // creates the Fence, which waits for evpn
-		enforce("evpn")
-		reconcile() // completes it
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the pass that completes the Fence does not advance")
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(lifecycle.Complete(f)).To(BeTrue())
-
-		By("freezing the Machine, then changing it on the server")
-		reader.Freeze(live())
-		changed := live()
-		changed.Labels = map[string]string{"touched": "yes"}
-		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
-
-		res := reconcile()
-		Expect(res.RequeueAfter).To(Equal(time.Second), "a refused advance is looked at again shortly")
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "an advance computed from a stale read never lands")
-
-		reader.Thaw()
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-	})
-
-	It("derives the Fence from the grants the apiserver shows, not the cache's", func() {
-		placeInstance(nil)
-		By("the operator ordering the recovery, though the host is not lost")
-		asked := live()
-		metav1.SetMetaDataAnnotation(&asked.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
-		Expect(k8sClient.Update(ctx, asked)).To(Succeed())
-		newGrant()
-		Expect(k8sClient.Create(ctx, &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.data", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-				storagev1alpha1.LabelVolumeUID:  "v-data",
-				storagev1alpha1.LabelVolumePool: "vpool-a",
-			}},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: instanceUID(), Volume: "data",
-				Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		})).To(Succeed())
-		reader.HideGrants()
-
-		reconcile()
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"},
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
-		Expect(f.Spec.Volumes).To(Equal([]runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"}}))
-		Expect(f.Spec.Enforcers).To(Equal([]string{"evpn", "volumepool/vpool-a"}), "grants the cache does not show yet are fenced all the same")
-		Expect(lifecycle.Complete(f)).To(BeFalse())
-	})
-
-	It("takes an epoch for over without a Fence only once the apiserver shows no grant of it", func() {
-		newInstance(nil)
-		na := newGrant()
-		reconcile() // closes the epoch
-		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
-
-		By("a cache that has not seen the grant, and an instance that is gone")
-		reader.HideGrants()
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		reconcile()
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the epoch after it started while the apiserver still has a grant")
-		noFence()
-
-		By("the grant going")
-		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
-		release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
-		Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(na), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-	})
-
-	It("closes the epoch of a lost host for good, and makes no Fence if the host is back before that and lets go", func() {
-		newInstance(nil)
-		na := newGrant()
-		reconcile() // closes the epoch
-		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
-		noFence()
-
-		By("the host coming back, with the grant still on it")
-		back := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(instanceUID()).WithStatus(runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
-		Expect(k8sClient.Status().Apply(ctx, back, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
-		for range 3 {
-			reconcile()
-		}
-		noFence()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the host has not let go yet")
-		Expect(live().Status.Release).NotTo(BeNil())
-		Expect(recovery()).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonReleasing)))
-
-		By("the host letting go")
-		release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
-		Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(na), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-		noFence()
-	})
-
-	It("completes only the Fence it evaluated", func() {
-		newInstance(nil)
-		By("a Fence without enforcers, not Complete yet, which the cache keeps showing")
-		first := newFence(m.UID, nil)
-		reader.FreezeFence(first)
-
-		By("replacing it on the server")
-		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
-		second := newFence(m.UID, nil)
-
-		reconcile()
-		Expect(k8sClient.Get(ctx, key("web.e1"), second)).To(Succeed())
-		Expect(lifecycle.Complete(second)).To(BeFalse(), "the Complete meant for the Fence the cache showed landed on its replacement")
-	})
-
-	It("drops the broker's hold only from grants being deleted", func() {
-		newInstance(nil)
-		advancesLater()
-		na := newGrant()
-		reconcile() // closes the epoch
-		reconcile() // creates the Fence, which waits for evpn
-		enforce("evpn")
-		reconcile() // completes it
-		f := &runtimev1alpha1.Fence{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(lifecycle.Complete(f)).To(BeTrue())
-		reconcile() // holds the fenced epoch, and releases what is being deleted
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonBackingOff))
-
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		Expect(na.DeletionTimestamp.IsZero()).To(BeTrue())
-		Expect(controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerBroker)).To(BeTrue(),
-			"a covered grant nobody deletes keeps the broker's hold")
-	})
-
-	// settle reconciles n times, as the events of what the passes write have it.
 	settle := func(n int) {
+		GinkgoHelper()
 		for range n {
 			reconcile()
 		}
 	}
+	live := func() *computev1alpha1.Machine {
+		GinkgoHelper()
+		m := w.machine(ctx)
+		Expect(m).NotTo(BeNil())
+		return m
+	}
+	first := func() *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		a := w.instances(ctx)[1]
+		Expect(a).NotTo(BeNil())
+		return a
+	}
+	phase := func() runtimev1alpha1.DelegationPhase {
+		GinkgoHelper()
+		return instance.DelegationPhaseOf(first())
+	}
+	recovery := func() *metav1.Condition {
+		GinkgoHelper()
+		return meta.FindStatusCondition(live().Status.Conditions, computev1alpha1.ConditionRecovery)
+	}
+	noFence := func() {
+		GinkgoHelper()
+		Expect(w.fence(ctx)).To(BeNil(), "expected no Fence of the first range")
+	}
+	enforce := func() {
+		GinkgoHelper()
+		w.enforce(ctx, w.fence(ctx))
+	}
+	recoverIt := func() {
+		GinkgoHelper()
+		w.annotate(ctx, computev1alpha1.AnnotationRecover)
+	}
+	// grant is web's network grant of the first range, nil once that is gone.
+	grant := func() client.Object {
+		GinkgoHelper()
+		for _, g := range w.grants(ctx, true) {
+			if _, ok := g.(*runtimev1alpha1.NetworkAttachment); ok {
+				return g
+			}
+		}
+		return nil
+	}
 
-	It("holds a fenced Machine's deletion until the grants its Complete Fence covers are released", func() {
-		newInstance(nil)
-		newGrant()
-		Expect(live().Finalizers).To(BeEmpty(), "a Machine without a Fence needs no release")
-		reconcile() // closes the epoch
-		noFence()
-		Expect(live().Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "held from before the Fence exists")
-		reconcile() // creates the Fence, which waits for evpn
-		enforce("evpn")
-		reconcile() // completes it
-		reconcile() // advances
-		Expect(live().Status.Epoch).To(Equal(int64(2)))
-
-		By("deleting the Machine before the instance controller pruned epoch 1")
-		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
-		settle(3)
-		Expect(live().Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "held while its instance is there")
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		settle(3)
-		err := k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the fenced epoch's grant, which no dead pool releases, is still there: %v", err)
-		err = k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Machine goes once the release is done: %v", err)
-		err = k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.Fence{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "epoch 2 was fenced for the loss of epoch 1's host, which epoch 1's Fence cut off: %v", err)
+	// BeforeEach leaves web Active in its cell, its first execution running and its grants
+	// held by the broker. No host lets go of anything, and nobody enforces a Fence.
+	BeforeEach(func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		w = newWorld(ctx, ns.Name, ending{stuck: true})
+		grants := &instance.Reconciler{Client: unlimited, APIReader: unlimited}
+		for range 6 {
+			_, err := grants.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
+			Expect(err).NotTo(HaveOccurred())
+			w.play(ctx)
+		}
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+		w.report(ctx, first(), runtimev1alpha1.InstanceStateRunning)
+		reader = newStaleClient(unlimited)
+		r = &lifecycle.Reconciler{Client: reader, APIReader: unlimited}
 	})
 
-	// fencedAndWaiting fences epoch 1 of web, which has the broker-held grant
-	// web.e1.eth0, and has web wait before it leaves that epoch.
-	fencedAndWaiting := func() *runtimev1alpha1.NetworkAttachment {
-		newInstance(nil)
-		advancesLater()
-		na := newGrant()
-		reconcile() // closes the epoch
-		reconcile() // creates the Fence, which waits for evpn
-		enforce("evpn")
-		reconcile() // completes it
-		reconcile() // holds the fenced epoch
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonBackingOff))
-		return na
+	// another puts an assignment under the first one's name that is not web's, as change
+	// makes it.
+	another := func(change func(*runtimev1alpha1.MachineInstance)) {
+		GinkgoHelper()
+		was := first()
+		for _, g := range w.grants(ctx, true) {
+			g.SetFinalizers(nil)
+			Expect(unlimited.Update(ctx, g)).To(Succeed())
+			Expect(client.IgnoreNotFound(unlimited.Delete(ctx, g))).To(Succeed())
+		}
+		was.Finalizers = nil
+		Expect(unlimited.Update(ctx, was)).To(Succeed())
+		Expect(unlimited.Delete(ctx, was)).To(Succeed())
+		a := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: was.Name, Labels: was.Labels},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: was.Spec.MachineRef, Epoch: was.Spec.Epoch, Role: was.Spec.Role,
+				Class: was.Spec.Class, Delegation: was.Spec.Delegation, CellRef: was.Spec.CellRef},
+		}
+		change(a)
+		Expect(unlimited.Create(ctx, a)).To(Succeed())
+	}
+
+	DescribeTable("trusts nothing under the name of the epoch's assignment that is not that", func(change func(*runtimev1alpha1.MachineInstance)) {
+		another(change)
+		recoverIt()
+		reconcile()
+		noFence()
+		Expect(recovery()).To(BeNil())
+		for _, a := range w.instances(ctx) {
+			Expect(a.Status.Delegation).To(BeNil())
+		}
+	},
+		Entry("one of another Machine", func(a *runtimev1alpha1.MachineInstance) { a.Spec.MachineRef.UID = "someone-else" }),
+		Entry("one of another epoch", func(a *runtimev1alpha1.MachineInstance) {
+			a.Spec.Epoch, a.Spec.Delegation = 2, &runtimev1alpha1.EpochDelegation{UpToEpoch: 2 + runtimev1alpha1.DelegatedEpochs}
+		}),
+	)
+
+	It("ends no range once more that the cache still shows as the Machine's", func() {
+		recoverIt()
+		stale := live()
+		reconcile() // is to end the range
+		settle(2)   // makes the Fence
+		enforce()
+		settle(3)
+		next := ending{}.next()
+		Expect(live().Status.Epoch).To(Equal(next))
+		fence := w.fence(ctx)
+
+		reader.Freeze(stale)
+		settle(3)
+		Expect(live().Status.Epoch).To(Equal(next))
+		Expect(w.fence(ctx).UID).To(Equal(fence.UID))
+		l := &runtimev1alpha1.FenceList{}
+		Expect(unlimited.List(ctx, l, client.InNamespace(w.ns))).To(Succeed())
+		Expect(l.Items).To(HaveLen(1))
+	})
+
+	It("trusts no Fence of an earlier incarnation under the epoch's name", func() {
+		// The apiserver names a Fence after its own Machine and epoch, so
+		// what can hold the name is a Fence of an earlier incarnation.
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "web.e1", Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: "earlier-incarnation", runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelEpoch: "1"}},
+			Spec: runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "earlier-incarnation"},
+				Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost},
+		}
+		Expect(unlimited.Create(ctx, f)).To(Succeed())
+		complete(ctx, f)
+		recoverIt()
+		settle(2)
+		Expect(reconcile().RequeueAfter).To(Equal(5*time.Second), "looked at again once the name is free")
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoking), "a Complete Fence of another incarnation ends nothing of this one")
+		Expect(live().Status.Epoch).To(Equal(int64(1)))
+	})
+
+	It("advances only once the Fence as the apiserver shows it is Complete and enforced", func() {
+		recoverIt()
+		settle(3)
+		f := w.fence(ctx)
+		Expect(f).NotTo(BeNil())
+		By("a cache that shows it enforced and Complete")
+		done := f.DeepCopy()
+		for _, enforcer := range f.Spec.Enforcers {
+			testenv.SetEnforcement(done, enforcer, runtimev1alpha1.FenceEnforcerEnforced, "")
+		}
+		done.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonEnforced}}
+		Expect(lifecycle.Complete(done)).To(BeTrue())
+		reader.FreezeFence(done)
+
+		settle(3)
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoking), "the Fence the cache shows Complete is not the one on the server")
+		Expect(live().Status.Epoch).To(Equal(int64(1)))
+		Expect(recovery()).To(HaveValue(And(HaveField("Reason", computev1alpha1.ReasonFencing), HaveField("Message", ContainSubstring("waiting for: evpn")))))
+	})
+
+	It("advances only from the Machine it read", func() {
+		recoverIt()
+		settle(3)
+		enforce()
+		By("a Machine that changes on the server, which the cache does not show")
+		reader.Freeze(live())
+		w.change(ctx, func(m *computev1alpha1.Machine) { m.Labels = map[string]string{"touched": "yes"} })
+		for range 3 {
+			Expect(reconcile().RequeueAfter).To(BeNumerically(">", 0), "looked at again")
+		}
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "an advance computed from a stale read never lands")
+
+		reader.Thaw()
+		settle(4)
+		Expect(live().Status.Epoch).To(Equal(ending{}.next()))
+	})
+
+	It("derives the Fence from the record that the apiserver shows, not from what the cache does", func() {
+		By("a cache that shows no grant, and the assignment as it was before it had a record")
+		before := first()
+		before.Status.Delegation = nil
+		reader.FreezeInstance(before)
+		reader.HideGrants()
+		recoverIt()
+		settle(3)
+
+		f, a := w.fence(ctx), first()
+		Expect(f).NotTo(BeNil())
+		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: live().UID, UpToEpoch: a.Spec.Delegation.UpToEpoch, Interfaces: []string{"eth0"},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
+		Expect(f.Spec.Volumes).To(Equal(a.Status.Delegation.Subjects.Volumes))
+		Expect(f.Spec.Volumes).To(HaveLen(1))
+		Expect(f.Spec.Enforcers).To(Equal([]string{"evpn", "volumepool/vpool-crash"}))
+		Expect(lifecycle.Complete(f)).To(BeFalse())
+	})
+
+	It("takes a range for over without a Fence only once the apiserver shows that everything of it was let go", func() {
+		By("a range that its cell gave back, and a cache that has not seen a grant")
+		reader.HideGrants()
+		w.report(ctx, first(), "", func(s *runtimeac.MachineInstanceStatusApplyConfiguration) {
+			s.Execution.WithRelease(runtimeac.ExecutionRelease().WithReason(runtimev1alpha1.ExecutionNoRoom).WithSince(metav1.Now().Rfc3339Copy()))
+		})
+		settle(4)
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "the next range began while a host has a grant")
+		Expect(recovery()).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonReleasing)))
+
+		By("the host letting go")
+		w.e.stuck = false
+		for range 6 {
+			w.play(ctx)
+			reconcile()
+		}
+		Expect(live().Status.Epoch).To(Equal(ending{}.next()))
+		noFence()
+	})
+
+	It("completes only the Fence it evaluated", func() {
+		recoverIt()
+		settle(3)
+		enforce()
+		was := w.fence(ctx)
+		By("replacing it on the server once the pass has read it")
+		r.APIReader = &fenceReplaced{Reader: unlimited, during: func() {
+			f := was.DeepCopy()
+			f.Finalizers = nil
+			Expect(unlimited.Update(ctx, f)).To(Succeed())
+			Expect(client.IgnoreNotFound(unlimited.Delete(ctx, f))).To(Succeed())
+			again := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: was.Name, Labels: was.Labels, Finalizers: was.Finalizers}, Spec: was.Spec}
+			Expect(unlimited.Create(ctx, again)).To(Succeed())
+		}}
+		reconcile()
+		f := w.fence(ctx)
+		Expect(f.UID).NotTo(Equal(was.UID))
+		Expect(lifecycle.Complete(f)).To(BeFalse(), "the Complete meant for the Fence that was read landed on its replacement")
+	})
+
+	// fencedAndWaiting has the first range cut off, and web wait an hour before it leaves
+	// that, as if it had moved on again and again. It returns web's network grant.
+	fencedAndWaiting := func() client.Object {
+		GinkgoHelper()
+		got := live()
+		got.Status.LastRecovery = &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.Now(), AdvancedAt: metav1.NewTime(time.Now().Add(time.Hour))}
+		Expect(unlimited.Status().Update(ctx, got)).To(Succeed())
+		loseCell(ctx, w.cell)
+		confirmLoss(ctx, w.cell)
+		settle(3)
+		enforce()
+		settle(3)
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
+		Expect(recovery()).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonBackingOff)))
+		return grant()
 	}
 	gone := func(obj client.Object) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		GinkgoHelper()
+		for range 5 { // its provider, once the broker lets go
+			w.play(ctx)
+			reconcile()
+		}
+		err := unlimited.Get(ctx, client.ObjectKeyFromObject(obj), obj)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s is still there: %v", obj.GetName(), err)
 	}
 
-	It("lets no Machine go while its fenced epoch's instance may still get a grant", func() {
-		fencedAndWaiting()
-		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
-		settle(5)
-		Expect(live().Status.Epoch).To(Equal(int64(1)))
-		Expect(recovery().Message).To(ContainSubstring("waiting for the deletion of the instance web.e1"))
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		settle(3)
-		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+	It("drops the broker's hold only from grants being deleted", func() {
+		na := fencedAndWaiting()
+		settle(2)
+		Expect(unlimited.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		Expect(na.GetDeletionTimestamp().IsZero()).To(BeTrue())
+		Expect(controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerBroker)).To(BeTrue(),
+			"a covered grant nobody deletes keeps the broker's hold")
+	})
+
+	It("drops the broker's finalizer from a covered grant being deleted, whichever manager owns it", func() {
+		na := fencedAndWaiting()
+		By("handing the finalizer's ownership to another manager")
+		hold := runtimeac.NetworkAttachment(na.GetName(), w.ns).WithUID(na.GetUID())
+		Expect(unlimited.Apply(ctx, runtimeac.NetworkAttachment(na.GetName(), w.ns).WithUID(na.GetUID()).WithFinalizers(runtimev1alpha1.FinalizerBroker),
+			client.FieldOwner("test-other-broker"), client.ForceOwnership)).To(Succeed())
+		Expect(unlimited.Apply(ctx, hold, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+		Expect(unlimited.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+		Expect(na.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
+
+		Expect(unlimited.Delete(ctx, na)).To(Succeed())
+		gone(na)
 	})
 
 	It("releases what a Complete Fence covers when the Machine is deleted in the foreground, its Fence gone first", func() {
 		na := fencedAndWaiting()
 
 		By("deleting the Machine in the foreground: the garbage collector deletes its dependents first, the Fence among them")
-		Expect(k8sClient.Delete(ctx, live(), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		settle(5)
+		Expect(unlimited.Delete(ctx, live(), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+		f := w.fence(ctx)
+		Expect(unlimited.Delete(ctx, f)).To(Succeed())
+		Expect(unlimited.Delete(ctx, na)).To(Succeed())
+		Expect(unlimited.Delete(ctx, first())).To(Succeed())
 
-		gone(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})
-		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
+		gone(na)
+		gone(f)
 		// No garbage collector runs here to remove foregroundDeletion: the
 		// Machine is let go, and its foreground deletion still waits for the
 		// garbage collector. Dropping FinalizerRelease must not drop that
@@ -525,271 +351,97 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	})
 
 	It("lets no Fence go that the cache shows incomplete while the apiserver has it Complete", func() {
-		f := newFence(m.UID, func(f *runtimev1alpha1.Fence) {
-			f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}}
-			f.Spec.Enforcers = []string{"evpn"}
-		})
-		na := newGrant()
-		By("holding the Fence and the Machine, as the lifecycle controller does")
-		Expect(k8sClient.Apply(ctx, runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithFinalizers(lifecycle.FinalizerRelease),
-			client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
-		Expect(k8sClient.Apply(ctx, computeac.Machine("web", ns.Name).WithUID(m.UID).WithFinalizers(lifecycle.FinalizerRelease),
-			client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
-
-		By("freezing the Fence incomplete, then completing it on the server")
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
+		recoverIt()
+		settle(3)
+		f, na := w.fence(ctx), grant()
 		Expect(lifecycle.Complete(f)).To(BeFalse())
+		By("completing it on the server, and ending the range by it, while the cache shows it as it was")
 		reader.FreezeFence(f)
-		enforce("evpn")
-		completeAsTest(f)
+		enforce()
+		settle(2)
+		Expect(lifecycle.Complete(w.fence(ctx))).To(BeTrue())
+		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
 
 		By("deleting the Machine")
-		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
-		res := reconcile()
-		Expect(res.RequeueAfter).To(Equal(time.Second), "the Fence the cache showed is looked at again shortly")
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(f.Finalizers).To(ContainElement(lifecycle.FinalizerRelease),
+		Expect(unlimited.Delete(ctx, live())).To(Succeed())
+		for range 3 {
+			Expect(reconcile().RequeueAfter).To(BeNumerically(">", 0), "the Fence the cache showed is looked at again shortly")
+		}
+		Expect(w.fence(ctx).Finalizers).To(ContainElement(lifecycle.FinalizerRelease),
 			"a Complete Fence the cache showed incomplete was let go while a grant it covers is held")
 		Expect(live().Finalizers).To(ContainElement(lifecycle.FinalizerRelease), "the Machine went before what its Fence covers")
 
 		By("thawing the cache: the covered grant is released, then the Fence and the Machine")
 		reader.Thaw()
-		settle(5)
 		gone(na)
-		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
-		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
-		Expect(f.Finalizers).NotTo(ContainElement(lifecycle.FinalizerRelease))
-	})
-
-	It("drops the broker's finalizer from a covered grant being deleted, whichever manager owns it", func() {
-		na := fencedAndWaiting()
-		By("handing the finalizer's ownership to another manager")
-		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker),
-			client.FieldOwner("test-other-broker"), client.ForceOwnership)).To(Succeed())
-		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID),
-			client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		Expect(na.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker))
-
-		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
-		settle(3)
-		gone(na)
+		Expect(w.machine(ctx)).To(BeNil())
+		if f := w.fence(ctx); f != nil {
+			Expect(f.Finalizers).NotTo(ContainElement(lifecycle.FinalizerRelease))
+		}
 	})
 
 	It("lets a Fence go whose Machine is gone, once what it covers is released", func() {
-		na := fencedAndWaiting()
+		na, f := fencedAndWaiting(), w.fence(ctx)
 
 		By("forcing the Machine away without its release, as an operator removing its finalizer does")
-		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
-		forced := live()
-		patch := client.MergeFrom(forced.DeepCopy())
-		forced.Finalizers = nil
-		Expect(k8sClient.Patch(ctx, forced, patch)).To(Succeed())
-		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+		m := live()
+		Expect(unlimited.Delete(ctx, m)).To(Succeed())
+		w.change(ctx, func(m *computev1alpha1.Machine) { m.Finalizers = nil })
+		Expect(w.machine(ctx)).To(BeNil())
 
-		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
-		settle(5)
+		Expect(unlimited.Delete(ctx, f)).To(Succeed())
+		Expect(unlimited.Delete(ctx, na)).To(Succeed())
+		gone(na)
+		gone(f)
+	})
 
-		gone(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})
-		gone(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})
+	It("rolls back no offline move whose range is being ended, though the cache does not show that", func() {
+		w.annotate(ctx, computev1alpha1.AnnotationMigrate)
+		for range 12 {
+			reconcile()
+			if m := live(); m.Status.Migration != nil && m.Status.Migration.Phase == computev1alpha1.MigrationPhaseStopping {
+				break
+			}
+			_, err := (&instance.Reconciler{Client: unlimited, APIReader: unlimited}).Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
+			Expect(err).NotTo(HaveOccurred())
+			w.play(ctx)
+		}
+		By("its guest stopped, and nothing asking for the move any more")
+		reader.FreezeInstance(first())
+		w.change(ctx, func(m *computev1alpha1.Machine) { delete(m.Annotations, computev1alpha1.AnnotationMigrate) })
+		Expect(live().Status.Migration).To(HaveValue(HaveField("Phase", computev1alpha1.MigrationPhaseStopping)))
+		a := first()
+		ends := a.DeepCopy()
+		ends.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+		Expect(unlimited.Status().Patch(ctx, ends, client.MergeFrom(a))).To(Succeed())
+
+		settle(2)
+		Expect(live().Status.Migration).To(HaveValue(HaveField("Phase", computev1alpha1.MigrationPhaseStopping)),
+			"a move whose range is being ended runs forward: rolling it back would give the guest its power back")
 	})
 })
 
-var _ = Describe("an offline migration under a stale cache", func() {
-	ctx := context.Background()
+// complete marks f Complete under a manager of the test's.
+func complete(ctx context.Context, f *runtimev1alpha1.Fence) {
+	GinkgoHelper()
+	Expect(unlimited.Status().Apply(ctx, runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonEnforced).
+		WithMessage("test").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+}
 
-	It("rolls back no offline attempt whose epoch the apiserver shows released, though the cache does not", func() {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, ns)
-		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+// fenceReplaced is a reader after whose first read of a Fence during goes on. The read is
+// answered as it was before.
+type fenceReplaced struct {
+	client.Reader
+	during func()
+}
 
-		By("a Machine at epoch 1 whose offline attempt to epoch 2 is Stopping, its source running, and nothing asking for it any more")
-		m := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
-		}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		epoch := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(1))
-		Expect(k8sClient.Status().Apply(ctx, epoch, client.FieldOwner(instance.EpochFieldManager), client.ForceOwnership)).To(Succeed())
-		attempt := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithMigration(
-			computeac.MachineMigrationStatus().WithTargetEpoch(2).WithLastAttemptEpoch(2).WithSourceEpoch(1).
-				WithPhase(computev1alpha1.MigrationPhaseStopping).WithMode(computev1alpha1.MigrationModeOffline).
-				WithTrigger(computev1alpha1.MigrationTriggerManual).WithStartTime(metav1.Now())))
-		Expect(k8sClient.Status().Apply(ctx, attempt, client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-			}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-			},
-		}
-		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
-
-		By("the release of epoch 1, which the cache has not seen")
-		live := &computev1alpha1.Machine{}
-		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
-		reader := newStaleClient(k8sClient)
-		reader.Freeze(live)
-		released := lifecycle.ReleaseStatus(live, computev1alpha1.ReleaseReasonMigration, metav1.Now())
-		Expect(k8sClient.Status().Apply(ctx, released, client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
-		r := &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
-
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "looked at again once the cache shows the release")
-		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
-		Expect(live.Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseStopping),
-			"a released offline attempt runs forward: rolling it back would give the source its power back")
-		Expect(live.Status.Release).NotTo(BeNil())
-	})
-})
-
-var _ = Describe("a live migration under a stale cache", func() {
-	ctx := context.Background()
-	const endpoint, attemptID = "fake://web.e2", "attempt-1"
-	var (
-		ns     *corev1.Namespace
-		m      *computev1alpha1.Machine
-		reader *staleClient
-		r      *lifecycle.Reconciler
-	)
-
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-	reconcile := func() {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
-		Expect(err).NotTo(HaveOccurred())
+func (r *fenceReplaced) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*runtimev1alpha1.Fence); ok && r.during != nil {
+		during := r.during
+		r.during = nil
+		during()
 	}
-	live := func() *computev1alpha1.Machine {
-		got := &computev1alpha1.Machine{}
-		Expect(k8sClient.Get(ctx, key("web"), got)).To(Succeed())
-		return got
-	}
-	source := func() *runtimev1alpha1.MachineInstance {
-		got := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), got)).To(Succeed())
-		return got
-	}
-	// attempt is web's live attempt from epoch 1 to epoch 2 in phase,
-	// started now, that handed the source the endpoint.
-	attempt := func(phase computev1alpha1.MigrationPhase) *computev1alpha1.MachineMigrationStatus {
-		return &computev1alpha1.MachineMigrationStatus{
-			Phase: phase, Mode: computev1alpha1.MigrationModeLive, Trigger: computev1alpha1.MigrationTriggerManual,
-			TargetEpoch: 2, LastAttemptEpoch: 2, SourceEpoch: 1, HandedOff: endpoint, AttemptID: attemptID, StartTime: ptr.To(metav1.Now()),
-		}
-	}
-	// setAttempt writes st as web's migration status, and the Migration
-	// condition the lifecycle controller writes for it.
-	setAttempt := func(st *computev1alpha1.MachineMigrationStatus, c metav1.Condition) {
-		got := live()
-		got.Status.Migration = st
-		c.Type, c.LastTransitionTime = computev1alpha1.ConditionMigration, metav1.Now()
-		meta.SetStatusCondition(&got.Status.Conditions, c)
-		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
-	}
-	// handOff applies spec.migration to the source as the lifecycle
-	// controller does.
-	handOff := func(withdrawn bool) {
-		mig := runtimeac.InstanceMigration().WithTargetEndpoint(endpoint).WithAttemptID(attemptID)
-		if withdrawn {
-			mig.WithWithdrawn(true)
-		}
-		obj := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(source().UID).WithSpec(runtimeac.MachineInstanceSpec().WithMigration(mig))
-		Expect(k8sClient.Apply(ctx, obj, client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
-	}
-
-	// BeforeEach makes the Machine web at epoch 1, asked to migrate, and its
-	// running source instance web.e1, which has not been handed an endpoint.
-	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, ns)
-
-		m = &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Annotations: map[string]string{computev1alpha1.AnnotationMigrate: "1"}},
-			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
-		}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		epoch := computeac.Machine("web", ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(1))
-		Expect(k8sClient.Status().Apply(ctx, epoch, client.FieldOwner(instance.EpochFieldManager), client.ForceOwnership)).To(Succeed())
-		Expect(k8sClient.Create(ctx, &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: string(m.UID),
-				runtimev1alpha1.LabelMachine:    "web",
-				runtimev1alpha1.LabelEpoch:      "1",
-			}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-			},
-		})).To(Succeed())
-
-		reader = newStaleClient(k8sClient)
-		r = &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
-	})
-
-	It("hands no endpoint again from a stale Machine still Migrating, undoing its withdrawal", func() {
-		By("a Migrating attempt, and a source whose cache does not show the hand-off yet")
-		migrating := attempt(computev1alpha1.MigrationPhaseMigrating)
-		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
-		stale := live()
-		unhanded := source()
-
-		By("the attempt cancelled, rolling back with the endpoint withdrawn")
-		rolling := attempt(computev1alpha1.MigrationPhaseRollingBack)
-		rolling.Message = "cancelled: nothing asks for the migration any more"
-		setAttempt(rolling, lifecycle.MigrationProgress(rolling))
-		handOff(true)
-
-		By("a pass that reads both from before")
-		reader.Freeze(stale)
-		reader.FreezeInstance(unhanded)
-		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID, Withdrawn: true}),
-			"the source still answers for the withdrawn endpoint")
-		Expect(live().Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseRollingBack))
-
-		By("the hand-off still re-applied once the apiserver shows the attempt Migrating")
-		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
-		reader.Freeze(live())
-		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID}))
-	})
-
-	It("clears the source's target endpoint once the attempt has ended", func() {
-		ended := lifecycle.End(attempt(computev1alpha1.MigrationPhaseRollingBack), metav1.Now())
-		setAttempt(ended, lifecycle.MigrationRolledBack("cancelled: nothing asks for the migration any more"))
-		patch := client.MergeFrom(live())
-		got := live()
-		delete(got.Annotations, computev1alpha1.AnnotationMigrate)
-		Expect(k8sClient.Patch(ctx, got, patch)).To(Succeed())
-		handOff(true)
-
-		reconcile()
-		Expect(source().Spec.Migration).To(BeNil(), "no endpoint dangles after the attempt")
-	})
-
-	It("clears no endpoint from a stale Machine whose attempt the apiserver shows in progress", func() {
-		ended := lifecycle.End(attempt(computev1alpha1.MigrationPhaseRollingBack), metav1.Now())
-		setAttempt(ended, lifecycle.MigrationRolledBack("cancelled: nothing asks for the migration any more"))
-		stale := live()
-		migrating := attempt(computev1alpha1.MigrationPhaseMigrating)
-		migrating.TargetEpoch, migrating.LastAttemptEpoch = 3, 3
-		setAttempt(migrating, lifecycle.MigrationProgress(migrating))
-		handOff(false)
-
-		reader.Freeze(stale)
-		reconcile()
-		Expect(source().Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attemptID}),
-			"the hand-off of the attempt in progress stays")
-	})
-})
+	return err
+}

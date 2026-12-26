@@ -16,90 +16,17 @@ import (
 // Ending is why an epoch has to end before its Machine does, "" for nothing.
 type Ending string
 
-// Three end it by a Fence: nobody can be asked to let go, or the operator does
-// not want to wait for it. ReleaseUnsure cuts off one that was released: its host let go
-// without knowing whether every write arrived, and says nothing more. The others end it by
-// a release (status.release): its machine is no more, on a host that is alive and lets go
-// of what it had.
+// Central ends an epoch, which is a range of its cell's, for the first two of these, by a
+// Fence: nobody can be asked to let go, or the operator does not want to wait for it. A cell
+// ends one of its own for any of the others.
 const (
 	EndingManual         = Ending(runtimev1alpha1.FenceReasonManual)
-	EndingHostLost       = Ending(runtimev1alpha1.FenceReasonHostLost)
 	EndingCellLost       = Ending(runtimev1alpha1.FenceReasonCellLost)
-	EndingReleaseUnsure  = Ending(runtimev1alpha1.FenceReasonReleaseUnsure)
-	EndingTerminated     = Ending(computev1alpha1.ReleaseReasonTerminated)
-	EndingBindingChanged = Ending(computev1alpha1.ReleaseReasonBindingChanged)
-	EndingMemoryDropped  = Ending(computev1alpha1.ReleaseReasonMemoryDropped)
+	EndingHostLost       = Ending(runtimev1alpha1.FenceReasonHostLost)
+	EndingTerminated     = Ending(runtimev1alpha1.ReasonTerminated)
+	EndingBindingChanged = Ending(runtimev1alpha1.ReasonBindingChanged)
+	EndingMemoryDropped  = Ending(runtimev1alpha1.ReasonMemoryDropped)
 )
-
-// Releases reports whether e ends an epoch by a release.
-func (e Ending) Releases() bool {
-	return e == EndingTerminated || e == EndingBindingChanged || e == EndingMemoryDropped
-}
-
-// Action is what the lifecycle controller does about an epoch's Ending.
-type Action int
-
-const (
-	// FenceThenHold fences the epoch, then reports AwaitingOperator. Nothing decides
-	// for it yet: it is for a VM that somebody else is to move on after a loss.
-	FenceThenHold Action = iota + 1
-	// FenceThenAdvance fences the epoch, then advances the Machine to the next.
-	FenceThenAdvance
-	// ReleaseThenAdvance has the epoch's hosts let go of everything, then
-	// advances the Machine to the next.
-	ReleaseThenAdvance
-)
-
-func (a Action) String() string {
-	switch a {
-	case FenceThenHold:
-		return "FenceThenHold"
-	case FenceThenAdvance:
-		return "FenceThenAdvance"
-	case ReleaseThenAdvance:
-		return "ReleaseThenAdvance"
-	default:
-		return "Action(" + strconv.Itoa(int(a)) + ")"
-	}
-}
-
-// Decide is what is done about an epoch that has to end. A lost host or cell, and the
-// operator's annotation, fence it. A machine that ended on a host that is alive is
-// released. Either way the Machine then goes on at the next epoch, by itself.
-func Decide(why Ending) Action {
-	if why.Releases() {
-		return ReleaseThenAdvance
-	}
-	return FenceThenAdvance
-}
-
-// Trigger is why m must leave its current epoch N, or "" if nothing asks it
-// to. inst is m's instance at N (nil if there is none), fence the Fence of N
-// (nil if there is none), and cellLost whether inst's cell is Lost. In order:
-//  1. the annotation compute.ectobase.dev/recover naming N: Manual
-//  2. a Fence of N: its reason. A fenced epoch is cut off at the backends and
-//     must be left even if what triggered the Fence went away.
-//  3. inst's RecoveryRequested, by which its cell asks for the end of its
-//     epoch: see RequestedReason
-//  4. the operator's word to recover inst from its lost host although its cell holds
-//     that back (GoAhead): HostLost, for this Machine alone
-//  5. inst's cell being Lost: CellLost
-func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, cellLost bool) Ending {
-	switch {
-	case RecoveryAsked(m):
-		return EndingManual
-	case fence != nil:
-		return Ending(fence.Spec.Reason)
-	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
-		return RequestedReason(inst)
-	case GoAhead(m, inst):
-		return EndingHostLost
-	case cellLost:
-		return EndingCellLost
-	default:
-		return ""
-	}
-}
 
 // RequestedReason is why inst's RecoveryRequested asks for the end of its epoch:
 // its computelet saw its machine terminate on a host that is alive
@@ -130,8 +57,8 @@ func HostLossRequested(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // RecoveryHeld is why inst's cell starts no recovery although inst's host is lost, nil
-// if it does not say so: too many of its hosts are lost (HostsLost). The cell says it of
-// an assignment too, which it recovers itself.
+// if it does not say so: too many of its hosts are lost (HostsLost). It says it of an
+// assignment, which it recovers itself, and of an instance that holds a place.
 func RecoveryHeld(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
 	if inst == nil {
 		return nil
@@ -170,13 +97,4 @@ func Reached(inst *runtimev1alpha1.MachineInstance) bool {
 		want = runtimev1alpha1.InstanceStateStopped
 	}
 	return inst.Status.State == want
-}
-
-// RejectedEverywhere reports whether inst's cell reports that no host takes
-// it, and hosts of it rejected it for want of room: HostScheduled=False with
-// reason Rejected, as the broker reflects it. Its Machine then waits for the
-// operator (NoHostFits).
-func RejectedEverywhere(inst *runtimev1alpha1.MachineInstance) bool {
-	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonRejected
 }

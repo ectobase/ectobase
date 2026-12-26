@@ -5,10 +5,9 @@ package instance
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -45,40 +44,6 @@ func TestMigrationTarget(t *testing.T) {
 		m.Status.Migration = attempt(tt.mode, tt.phase, 2)
 		if got := MigrationTarget(m); got != 0 {
 			t.Errorf("%s, %s: after the advance the target is the current epoch: %d", tt.mode, tt.phase, got)
-		}
-	}
-}
-
-// TestTargetOfRelease pins which end of an epoch leaves a target: only that of
-// the offline move that goes there. With every other end, and with the Machine,
-// the target goes.
-func TestTargetOfRelease(t *testing.T) {
-	stopping := attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseStopping, 3)
-	released := func(epoch int64, reason computev1alpha1.MachineReleaseReason) *computev1alpha1.MachineRelease {
-		return &computev1alpha1.MachineRelease{Epoch: epoch, Reason: reason}
-	}
-	for _, tt := range []struct {
-		name    string
-		st      *computev1alpha1.MachineMigrationStatus
-		rel     *computev1alpha1.MachineRelease
-		deleted bool
-		want    int64
-	}{
-		{name: "not released", st: stopping},
-		{name: "released for the move", st: stopping, rel: released(2, computev1alpha1.ReleaseReasonMigration), want: 3},
-		{name: "released for a recovery", st: stopping, rel: released(2, computev1alpha1.ReleaseReasonTerminated)},
-		{name: "an earlier epoch's release", st: stopping, rel: released(1, computev1alpha1.ReleaseReasonMigration)},
-		{name: "the attempt ended", st: &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 3}, rel: released(2, computev1alpha1.ReleaseReasonMigration)},
-		{name: "the Machine is deleted", st: stopping, rel: released(2, computev1alpha1.ReleaseReasonMigration), deleted: true},
-	} {
-		m := testMachine()
-		m.Status.Epoch, m.Status.Migration, m.Status.Release = 2, tt.st, tt.rel
-		if tt.deleted {
-			now := metav1.Now()
-			m.DeletionTimestamp = &now
-		}
-		if got := TargetOfRelease(m); got != tt.want {
-			t.Errorf("%s: %d, want %d", tt.name, got, tt.want)
 		}
 	}
 }
@@ -148,12 +113,12 @@ func TestStopsToMove(t *testing.T) {
 func TestExpandInstanceWithOptions(t *testing.T) {
 	class := testClass()
 	class.Migration = &runtimev1alpha1.InstanceClassMigration{}
-	got := ExpandInstanceWith(testMachine(), 3, class, InstanceOptions{
-		Role: runtimev1alpha1.RoleMigrationTarget, PowerOff: true, PreviousCell: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}, MigrationGroup: "g1", TargetHost: "host-9", ReceiveAttemptID: "a-1",
+	got := ExpandInstance(testMachine(), 3, class, InstanceOptions{
+		Role: runtimev1alpha1.RoleReservation, PowerOff: true, PreviousCell: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}, MigrationGroup: "g1", ReceiveAttemptID: "a-1", AvoidCells: []string{"cell-a"},
 	})
 	s := got.Spec
-	if *s.Role != runtimev1alpha1.RoleMigrationTarget || *s.Power != runtimev1alpha1.PowerOff || *s.PreviousCellRef.Name != "cell-b" || *s.PreviousCellRef.UID != "c2" ||
-		*s.MigrationGroup != "g1" || *s.TargetHostRef.Name != "host-9" || *s.Migration.ReceiveAttemptID != "a-1" {
+	if *s.Role != runtimev1alpha1.RoleReservation || *s.Power != runtimev1alpha1.PowerOff || *s.PreviousCellRef.Name != "cell-b" || *s.PreviousCellRef.UID != "c2" ||
+		*s.MigrationGroup != "g1" || !slices.Equal(s.AvoidCells, []string{"cell-a"}) || *s.Migration.ReceiveAttemptID != "a-1" {
 		t.Fatalf("spec = %+v", s)
 	}
 	raw, err := json.Marshal(s.Class)
@@ -161,57 +126,8 @@ func TestExpandInstanceWithOptions(t *testing.T) {
 		t.Fatalf("a class that never migrates keeps its empty migration stanza: %s, %v", raw, err)
 	}
 
-	plain := ExpandInstanceWith(testMachine(), 1, testClass(), InstanceOptions{}).Spec
-	if *plain.Role != runtimev1alpha1.RoleActive || plain.MigrationGroup != nil || plain.TargetHostRef != nil || plain.Class.Migration != nil || plain.Migration != nil {
+	plain := ExpandInstance(testMachine(), 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}).Spec
+	if *plain.Role != runtimev1alpha1.RoleAssignment || plain.PreviousCellRef != nil || plain.AvoidCells != nil || plain.MigrationGroup != nil || plain.TargetHostRef != nil || plain.Class.Migration != nil || plain.Migration != nil {
 		t.Fatalf("no options: %+v", plain)
-	}
-}
-
-// TestDurableWritesComeWithTheRole: a live target gets what its source's host
-// said in the write that turns it Active, and keeps it when the attempt ended.
-func TestDurableWritesComeWithTheRole(t *testing.T) {
-	committed := &computev1alpha1.MachineMigrationStatus{TargetEpoch: 3, Phase: computev1alpha1.MigrationPhaseSwitchingOver, DurableWrites: true}
-	target := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 3, Role: runtimev1alpha1.RoleMigrationTarget}}
-	active := target.DeepCopy()
-	active.Spec.Role = runtimev1alpha1.RoleActive
-	said := active.DeepCopy()
-	said.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a-1", DurableWrites: true}
-	other := *committed
-	other.TargetEpoch = 4
-	for _, tt := range []struct {
-		name string
-		st   *computev1alpha1.MachineMigrationStatus
-		inst *runtimev1alpha1.MachineInstance
-		want bool
-	}{
-		{"the target at the commit", committed, target, true},
-		{"the target of another attempt", &other, target, false},
-		{"no attempt", nil, target, false},
-		{"Active without it: never added", committed, active, false},
-		{"Active with it, the attempt over", nil, said, true},
-	} {
-		m := testMachine()
-		m.Status.Migration = tt.st
-		if got := durableWrites(m, tt.inst); got != tt.want {
-			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
-		}
-	}
-	opts := InstanceOptions{ReceiveAttemptID: "a-1", DurableWrites: true}
-	if mig := ExpandInstanceWith(testMachine(), 3, testClass(), opts).Spec.Migration; mig == nil || mig.DurableWrites == nil || !*mig.DurableWrites {
-		t.Errorf("spec.migration = %+v, want durableWrites", mig)
-	}
-}
-
-func TestExpandGrantsWithMode(t *testing.T) {
-	nets, vols := ExpandGrantsWith(testMachine(), 3, "i-uid", testVolumes(), testNetworks(), runtimev1alpha1.GrantModeMigrationTarget)
-	for _, na := range nets {
-		if *na.Spec.Mode != runtimev1alpha1.GrantModeMigrationTarget {
-			t.Errorf("%s: %s", *na.Name, *na.Spec.Mode)
-		}
-	}
-	for _, va := range vols {
-		if *va.Spec.Mode != runtimev1alpha1.GrantModeMigrationTarget {
-			t.Errorf("%s: %s", *va.Name, *va.Spec.Mode)
-		}
 	}
 }

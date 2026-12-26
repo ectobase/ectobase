@@ -17,41 +17,30 @@ import (
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
-// ProjectStatus returns the Machine status the instance controller owns:
-//   - the state of the current-epoch instance (nil while it does not
-//     exist), Pending until the instance reports one
+// projectStatus returns the Machine status the instance controller owns:
+//   - the state of the current epoch's assignment inst (nil while it does not
+//     exist), Pending until it reports one
 //   - its host
-//   - HostScheduled, False while the instance has no cell or no host that takes
+//   - HostScheduled, False while the assignment has no cell or no host that takes
 //     it (see hostUnscheduled), and absent otherwise
-//   - InstanceReady, the instance's Ready while it is not True there, and
+//   - InstanceReady, the assignment's Ready while it is not True there, and
 //     absent otherwise
-//   - volumesReady, stamped with m's generation, keeping its
-//     lastTransitionTime unless its status flips (then it is now)
+//   - volumesReady; nil is VolumesReady as m shows it (left out while m shows
+//     none), for a pass that decided nothing about the volumes
+//   - network, the NetworkReady condition (see NetworkReady and ClassNotFound),
+//     and authorized, the VolumesAuthorized one (see refusedVolumes)
+//   - delegation, the conditions DelegationReady and LocalEpochsAvailable
+//
+// A condition that is nil, or not given, is left out, which removes it. The
+// others are stamped with m's generation, and keep their lastTransitionTime
+// unless their status flips (then it is now).
 //
 // The epoch is not among them: the instance controller only initialises it
 // (see Reconciler.initEpoch), and the lifecycle controller owns it. It
 // returns nil when m already shows exactly that. The apply carries m's
 // resourceVersion, so a stale read of the Machine never overwrites a newer
 // projection. Every field is written, empty ones included, so a host the
-// instance no longer reports is cleared on the Machine explicitly.
-func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
-	return ProjectStatusWith(m, inst, volumesReady, nil, nil, now)
-}
-
-// ProjectStatusWith is ProjectStatus with network, the NetworkReady
-// condition (see NetworkReady and ClassNotFound), and authorized, the
-// VolumesAuthorized condition (see VolumesAuthorized): each written, stamped
-// as volumesReady, while it is not nil, and left out, which removes it, once
-// it is.
-func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network, authorized *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
-	return projectStatus(m, inst, &volumesReady, network, authorized, now)
-}
-
-// projectStatus is ProjectStatusWith, but a nil volumesReady is VolumesReady
-// as m shows it (left out while m shows none): a pass that granted nothing
-// (see ClassNotFound) decided nothing about the volumes. delegation are the
-// conditions of a delegated Machine, DelegationReady and LocalEpochsAvailable:
-// one not given, or nil, is left out, which removes it.
+// assignment no longer reports is cleared on the Machine explicitly.
 func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network, authorized *metav1.Condition, now metav1.Time, delegation ...*metav1.Condition) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
@@ -120,36 +109,6 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	}
 	for _, c := range delegation {
 		if c != nil {
-			status.WithConditions(conditionApply(*c))
-		}
-	}
-	return computeac.Machine(m.Name, m.Namespace).
-		WithResourceVersion(m.ResourceVersion).
-		WithStatus(status)
-}
-
-// ProjectFenced returns the Machine status the instance controller writes in
-// a pass at a fenced epoch, whose status is otherwise frozen (Decision 22a):
-// nil, unless m shows a state or host that cannot be the epoch's. While the
-// epoch's instance inst has not reported (or does not exist, as at an epoch
-// fenced before it was expanded), the epoch is Pending on no host; anything
-// else m shows is an earlier epoch's, left from before the advance. That is
-// replaced, with VolumesReady, NetworkReady, HostScheduled and
-// VolumesAuthorized applied exactly as m shows them, as the apply leaves out
-// nothing else the instance controller owns: InstanceReady was the earlier
-// epoch's, and goes with it.
-func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
-	if inst != nil && inst.Status.State != "" {
-		return nil
-	}
-	if m.Status.State == computev1alpha1.MachineStatePending && m.Status.Host == "" {
-		return nil
-	}
-	status := computeac.MachineStatus().
-		WithState(computev1alpha1.MachineStatePending).
-		WithHost("")
-	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady, computev1alpha1.ConditionHostScheduled, computev1alpha1.ConditionVolumesAuthorized} {
-		if c := meta.FindStatusCondition(m.Status.Conditions, t); c != nil {
 			status.WithConditions(conditionApply(*c))
 		}
 	}

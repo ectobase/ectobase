@@ -13,8 +13,6 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -43,11 +41,6 @@ const foreignRetry = 5 * time.Second
 // epochRetry is how soon a Machine is reconciled again after a Volume changed
 // while its next attachment epoch was taken.
 const epochRetry = time.Second
-
-// classRetry is how soon a Machine is reconciled again while an interface
-// has no NetworkAttachmentClass, or no registered plugin, to resolve it. The
-// watch of either brings the pass that follows its creation; this is the fallback.
-const classRetry = time.Minute
 
 // EpochFieldManager is the field manager under which the instance controller
 // initialises Machine.status.epoch to 1. The lifecycle controller owns the
@@ -80,193 +73,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !m.DeletionTimestamp.IsZero() && !EpochReleased(m) {
-		// The lifecycle controller releases its epoch, once its guest has
-		// stopped, or ends its delegation.
-		return ctrl.Result{}, r.stop(ctx, m)
+	if !m.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil // the lifecycle controller ends its delegation
 	}
 
-	epoch := m.Status.Epoch
-	if epoch == 0 {
-		epoch = 1
-	}
-
-	instName := InstanceName(m, epoch)
-	existing := &runtimev1alpha1.MachineInstance{}
-	found, err := r.lookup(ctx, existing, client.ObjectKey{Namespace: m.Namespace, Name: instName})
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if found && !ownedBy(existing, m.UID) {
-		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", instName)
-		return ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-
-	// The instance controller writes the epoch only to initialise it, and
-	// only once no instance of an earlier incarnation holds the name.
 	if m.Status.Epoch == 0 {
-		delegated, err := r.startsDelegated(ctx, m)
-		if err != nil {
+		// It takes its first epoch only once no assignment of an earlier incarnation holds
+		// the name.
+		first := &runtimev1alpha1.MachineInstance{}
+		name := InstanceName(m, NextEpoch(m))
+		if found, err := r.lookup(ctx, first, client.ObjectKey{Namespace: m.Namespace, Name: name}); err != nil {
 			return ctrl.Result{}, err
+		} else if found && !ownedBy(first, m.UID) {
+			ctrl.LoggerFrom(ctx).Info("assignment belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", name)
+			return ctrl.Result{RequeueAfter: foreignRetry}, nil
 		}
-		if delegated {
-			if res, started, err := r.startDelegated(ctx, m); err != nil || !started {
-				return res, err
-			}
-		} else if held, err := r.hold(ctx, m); err != nil || !held {
-			return ctrl.Result{RequeueAfter: epochRetry}, err
-		} else if err := r.initEpoch(ctx, m, epoch, 0); err != nil {
-			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-				// A stale read of the Machine, or a Machine gone: look again.
-				return ctrl.Result{RequeueAfter: epochRetry}, nil
-			}
-			return ctrl.Result{}, fmt.Errorf("initialising the machine's epoch: %w", err)
-		}
-	}
-
-	if Delegated(m) {
-		return r.delegated(ctx, m)
-	}
-	if EpochReleased(m) {
-		var current *runtimev1alpha1.MachineInstance
-		if found {
-			current = existing
-		}
-		return r.gone(ctx, m, current)
-	}
-	if held, err := r.hold(ctx, m); err != nil || !held {
-		return ctrl.Result{RequeueAfter: epochRetry}, err
-	}
-
-	// A pass that reads the lifecycle controller's Fence of this epoch grants
-	// nothing new at it: the Fence would not cut it off. The epoch's next does.
-	// That keeps such grants few, and is no guarantee: a pass that read no Fence
-	// just before there was one still makes its grants. Nobody writes beside
-	// them, and they end, as is enforced elsewhere:
-	//   - the next epoch's hosts may write to a volume only once every grant at a
-	//     lower volume epoch is released or fenced, and a network takes no lower
-	//     epoch after a higher one (the ERI's AuthorizeHost and Commit)
-	//   - they go with the epoch (pruneEpochs), and the Fence of a later one
-	//     covers what is left of them (lifecycle.CoversEpoch)
-	//
-	// The status is frozen, but for an earlier epoch's state and host, which an
-	// epoch fenced right after the advance would otherwise keep showing.
-	if fenced, err := r.fenced(ctx, m, epoch); err != nil {
-		return ctrl.Result{}, err
-	} else if fenced {
-		if err := r.pruneEpochs(ctx, m, epoch, KeptTarget(m)); err != nil {
-			return ctrl.Result{}, err
-		}
-		var current *runtimev1alpha1.MachineInstance
-		if found {
-			current = existing
-		}
-		return r.applyStatus(ctx, ProjectFenced(m, current))
-	}
-	if found && !existing.DeletionTimestamp.IsZero() {
-		// Somebody deleted it. It is made anew once it is gone, with its grants.
-		return r.applyStatus(ctx, ProjectFenced(m, existing))
-	}
-	opts, err := r.activeOptions(ctx, m, epoch, existing, found)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	var volumes machineVolumes
-	var stop *ctrl.Result
-	var nothingNew bool
-	if found {
-		if volumes, nothingNew, err = r.shown(ctx, m, epoch, existing, opts); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	if !nothingNew {
-		if ok, err := r.expandable(ctx, m); err != nil {
-			return ctrl.Result{}, err
-		} else if !ok {
-			return ctrl.Result{RequeueAfter: epochRetry}, nil // the cache catches up
-		}
-		volumes, stop, err = r.expand(ctx, m, epoch, existing, found, opts)
-	}
-	// An interface without a class to resolve it ends the expansion before
-	// any grant is applied, but not the pass: the Machine shows it, and the
-	// class's watch (or classRetry) brings the next one.
-	noClass := classNotFound(ctx, err)
-	if noClass != nil {
-		err = nil
-	}
-	if err != nil || stop != nil {
-		return orZero(stop), err
-	}
-	// A live target that cannot be expanded (its name held by an earlier
-	// incarnation, an error) holds back nothing of the current epoch: its
-	// pruning and its status projection go on, and the target's outcome ends
-	// the pass.
-	var targetStop *ctrl.Result
-	var targetErr error
-	if target := MigrationTarget(m); target > 0 {
-		var source *runtimev1alpha1.MachineInstance
-		if found {
-			source = existing
-		}
-		targetStop, targetErr = r.expandTarget(ctx, m, target, source)
-		// A target copies the current epoch's grants, so a class it misses
-		// the current epoch misses too, and NetworkReady shows that.
-		if classNotFound(ctx, targetErr) != nil {
-			targetStop, targetErr = &ctrl.Result{RequeueAfter: classRetry}, nil
-		}
-	}
-
-	// The current epoch is applied: what the lifecycle controller advanced
-	// the Machine past goes once no migration needs it, and so does every
-	// epoch above it but a live migration's target.
-	if err := r.pruneEpochs(ctx, m, epoch, KeptTarget(m)); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Machine.status projects the current-epoch instance. The instance was
-	// read before the apply above; its status changes re-enqueue the Machine
-	// through the instance watch.
-	var current *runtimev1alpha1.MachineInstance
-	if found {
-		current = existing
-	}
-	if noClass != nil {
-		// The pass granted nothing: VolumesReady stays as the Machine shows it.
-		if res, err := r.applyStatus(ctx, projectStatus(m, current, nil, ClassNotFound(noClass), nil, metav1.Now())); err != nil || res.RequeueAfter > 0 {
+		if res, started, err := r.start(ctx, m); err != nil || !started {
 			return res, err
 		}
-		if targetErr != nil {
-			return ctrl.Result{}, targetErr
-		}
-		if targetStop != nil && targetStop.RequeueAfter > 0 && targetStop.RequeueAfter < classRetry {
-			return *targetStop, nil
-		}
-		return ctrl.Result{RequeueAfter: classRetry}, nil
 	}
-	ofEpoch := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10)}
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing the epoch's network grants: %w", err)
-	}
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing the epoch's volume grants: %w", err)
-	}
-	volumesReady := VolumesReady(volumes.issues)
-	if c := VolumesUnserved(vols.Items); c != nil && len(volumes.issues) == 0 {
-		volumesReady = *c
-	}
-	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, volumesReady, NetworkReady(nets.Items), VolumesAuthorized(vols.Items, epoch), metav1.Now())); err != nil || res.RequeueAfter > 0 {
-		return res, err
-	}
-	if targetErr != nil || targetStop != nil {
-		return orZero(targetStop), targetErr
-	}
-
-	if volumes.foreign {
-		return ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	return ctrl.Result{}, nil
+	return r.delegated(ctx, m)
 }
 
 // classNotFound returns err as a *ClassNotFoundError, logged, or nil when it
@@ -296,106 +122,6 @@ func (r *Reconciler) applyStatus(ctx context.Context, status *computeac.MachineA
 	return ctrl.Result{}, nil
 }
 
-// orZero is the result res points at, or none.
-func orZero(res *ctrl.Result) ctrl.Result {
-	if res == nil {
-		return ctrl.Result{}
-	}
-	return *res
-}
-
-// expand applies m's instance at epoch with opts and the class it inherits
-// (see resolveClass), and its grants, held in the mode opts' role asks for,
-// then prunes the grants of that epoch it no longer wants. It returns what
-// it decided for the Machine's volumes, or a result to end the pass with
-// while an earlier incarnation holds a name or a Volume changed under it. With a
-// reservation in opts it applies the instance alone.
-func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool, opts InstanceOptions) (machineVolumes, *ctrl.Result, error) {
-	class, err := r.resolveClass(ctx, m, epoch, existing, found)
-	if err != nil {
-		return machineVolumes{}, nil, err
-	}
-	if opts.Without, err = r.leaving(ctx, m, epoch, opts); err != nil {
-		return machineVolumes{}, nil, err
-	}
-	inst := ExpandInstanceWith(m, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerGrants)
-	if opts.Reservation != nil {
-		if err := reserve(inst, m, epoch, opts.Reservation); err != nil {
-			return machineVolumes{}, nil, err
-		}
-	}
-	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return machineVolumes{}, nil, fmt.Errorf("applying machine instance %s: %w", *inst.Name, err)
-	}
-	if opts.Reservation != nil {
-		return machineVolumes{}, nil, nil // it only holds a place yet
-	}
-
-	// A network grant of an earlier incarnation stops the pass before any
-	// volume epoch is taken: an epoch taken for a pass that applies no
-	// attachment would be a gap, one per retry.
-	for _, iface := range m.Spec.Interfaces {
-		name := GrantName(m, epoch, iface.Name)
-		if foreign, err := r.heldByOther(ctx, &runtimev1alpha1.NetworkAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: name}, m.UID, *inst.UID); err != nil {
-			return machineVolumes{}, nil, err
-		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine or of its instance; waiting for its removal", "grant", name)
-			return machineVolumes{}, &ctrl.Result{RequeueAfter: foreignRetry}, nil
-		}
-	}
-
-	// What the network grants pin is resolved before any volume epoch is
-	// taken, for the same reason: a missing class (a *ClassNotFoundError)
-	// ends the expansion here, and no grant of the epoch is applied or pruned.
-	networks, err := r.networks(ctx, m, epoch)
-	if err != nil {
-		return machineVolumes{}, nil, err
-	}
-
-	volumes, err := r.volumeGrants(ctx, m, epoch)
-	if errors.Is(err, errEpochRace) {
-		return machineVolumes{}, &ctrl.Result{RequeueAfter: epochRetry}, nil
-	}
-	if err != nil {
-		return machineVolumes{}, nil, err
-	}
-
-	mode := runtimev1alpha1.GrantModeActive
-	if opts.Role == runtimev1alpha1.RoleMigrationTarget {
-		mode = runtimev1alpha1.GrantModeMigrationTarget
-	}
-	// Apply decodes the server response into inst, so its UID is now known.
-	nets, vols := ExpandGrantsWith(m, epoch, *inst.UID, volumes.grants, networks, mode)
-	keepNets, keepVols := sets.New[string](), sets.New[string]()
-	for _, na := range nets {
-		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			return machineVolumes{}, nil, fmt.Errorf("applying network attachment %s: %w", *na.Name, err)
-		}
-		keepNets.Insert(*na.Name)
-	}
-	for _, va := range vols {
-		if foreign, err := r.heldByOther(ctx, &runtimev1alpha1.VolumeAttachment{}, client.ObjectKey{Namespace: m.Namespace, Name: *va.Name}, m.UID, *inst.UID); err != nil {
-			return machineVolumes{}, nil, err
-		} else if foreign {
-			ctrl.LoggerFrom(ctx).Info("grant belongs to an earlier incarnation of this Machine or of its instance; waiting for its removal", "grant", *va.Name)
-			return machineVolumes{}, &ctrl.Result{RequeueAfter: foreignRetry}, nil
-		}
-		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-			if va.UID != nil && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
-				// The attachment the cache showed is gone; the cache catching
-				// up gives its volume a new one, under the next epoch.
-				return machineVolumes{}, &ctrl.Result{RequeueAfter: epochRetry}, nil
-			}
-			return machineVolumes{}, nil, fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
-		}
-		keepVols.Insert(*va.Name)
-	}
-	if err := r.prune(ctx, m, epoch, keepNets, keepVols); err != nil {
-		return machineVolumes{}, nil, err
-	}
-	return volumes, nil, nil
-}
-
 // GaveBack reports whether a's cell gave the Machine back, as no host there takes it: the
 // cell does not start it any more, and nothing of it runs there. again: every cell in which
 // central sees room has done so since the last time that this was so, a's for the second
@@ -405,35 +131,24 @@ func GaveBack(a *runtimev1alpha1.MachineInstance) (given, again bool) {
 	return given, given && slices.Contains(a.Spec.AvoidCells, a.Spec.CellRef.Name)
 }
 
-// activeOptions are the options of m's Active instance at epoch: what its
-// first expansion decided (the cell to prefer, the hint host, a former live
-// target's migration group) is kept; at its first expansion the cell is the
-// epoch below's, and after a live migration that did not bring the guest's memory along
-// (MemoryDropped) also the host, where the Machine moved to. Its power is Off while an
-// offline migration stops it, and while a stop is not over (see staysOff). A live target
-// gets what its source's host said of the guest's writes in the write that turns it Active
-// (see durableWrites).
-func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
-	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: StopsToMove(m)}
+// carried are the options of m's assignment at its epoch: what its first expansion
+// decided (the cell to prefer, those to take last, the migration group of a live target)
+// is kept; at its first expansion the cell is the epoch below's. Its power is Off while
+// an offline migration stops it, and while a stop is not over (see StaysOff). existing is
+// that assignment, if there is one (found).
+func (r *Reconciler) carried(ctx context.Context, m *computev1alpha1.Machine, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
+	opts := InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: StopsToMove(m)}
 	if found {
 		opts.PowerOff = opts.PowerOff || StaysOff(existing)
-		opts.PreviousCell = existing.Spec.PreviousCellRef
-		if ref := existing.Spec.TargetHostRef; ref != nil {
-			opts.TargetHost = ref.Name
-		}
+		opts.PreviousCell, opts.AvoidCells = existing.Spec.PreviousCellRef, existing.Spec.AvoidCells
 		opts.MigrationGroup = existing.Spec.MigrationGroup
-		opts.ReceiveAttemptID = receiveAttempt(existing)
-		opts.DurableWrites = durableWrites(m, existing)
-		if Delegated(m) {
-			opts.AvoidCells = existing.Spec.AvoidCells
+		if mig := existing.Spec.Migration; mig != nil {
+			opts.ReceiveAttemptID = mig.ReceiveAttemptID
 		}
 		return opts, nil
 	}
-	var reader client.Reader = r.Client
-	if Delegated(m) {
-		reader = r.APIReader // the last word of the cell before counts
-	}
-	prev, err := instanceBelow(ctx, reader, m, epoch)
+	// Past the cache: the last word of the cell before counts.
+	prev, err := instanceBelow(ctx, r.APIReader, m, m.Status.Epoch)
 	if err != nil || prev == nil {
 		return opts, err
 	}
@@ -445,88 +160,7 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		}
 		opts.AvoidCells = append(opts.AvoidCells, prev.Spec.CellRef.Name)
 	}
-	if c := meta.FindStatusCondition(prev.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
-		c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonMemoryDropped {
-		opts.TargetHost = prev.Status.Host
-	}
 	return opts, nil
-}
-
-// expandTarget expands the target epoch target of m's migration (migration spec
-// §3.2), whose source epoch's instance is source (nil while the cache shows
-// none). It holds a place first, with nothing granted to it
-// (spec.reservation): what does not fit anywhere is known before the source is
-// touched. A live migration's target, of role MigrationTarget, gets its grants,
-// in that mode and at new volume epochs, once it has its host. An offline one's
-// is Active from the start, and gets them when the Machine's epoch reaches it
-// (see activeOptions): before, the source has them.
-//
-// Its first expansion records the source host's migration group for a live one,
-// which the host scheduler matches, the cell to prefer (the hint, else the
-// source's), and the hint host. Nothing is expanded until the source's group is
-// known: its reflection enqueues the Machine.
-func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machine, target int64, source *runtimev1alpha1.MachineInstance) (*ctrl.Result, error) {
-	existing := &runtimev1alpha1.MachineInstance{}
-	found, err := r.lookup(ctx, existing, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, target)})
-	if err != nil {
-		return nil, err
-	}
-	if found && !ownedBy(existing, m.UID) {
-		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", existing.Name)
-		return &ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	if found && !existing.DeletionTimestamp.IsZero() {
-		return nil, nil // see Reconcile
-	}
-	st := m.Status.Migration
-	live := st.Mode == computev1alpha1.MigrationModeLive
-	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive}
-	if live {
-		opts.Role = runtimev1alpha1.RoleMigrationTarget
-	}
-	switch {
-	case found:
-		opts.MigrationGroup = existing.Spec.MigrationGroup
-		opts.ReceiveAttemptID = receiveAttempt(existing)
-		opts.PreviousCell = existing.Spec.PreviousCellRef
-		opts.AvoidCells = existing.Spec.AvoidCells
-		if ref := existing.Spec.TargetHostRef; ref != nil {
-			opts.TargetHost = ref.Name
-		}
-		if !live && existing.Spec.Reservation == nil {
-			return nil, nil // the epoch reached it, which the cache does not show yet
-		}
-		if !live || existing.Status.HostRef == nil {
-			opts.Reservation = existing.Spec.Reservation
-		}
-	case source == nil || live && source.Status.HostMigrationGroup == "":
-		return nil, nil
-	default:
-		if live {
-			opts.MigrationGroup, opts.ReceiveAttemptID = source.Status.HostMigrationGroup, st.AttemptID
-		}
-		opts.TargetHost = st.TargetHost
-		if st.Unplaced != nil {
-			opts.AvoidCells = st.Unplaced.AvoidCells
-		}
-		if opts.PreviousCell, err = r.cellNamed(ctx, st.TargetCell); err != nil {
-			return nil, err
-		}
-		if opts.PreviousCell == nil {
-			opts.PreviousCell = source.Spec.CellRef
-		}
-		if opts.Reservation, err = r.reservation(ctx, m); err != nil {
-			return nil, err
-		}
-	}
-	volumes, stop, err := r.expand(ctx, m, target, existing, found, opts)
-	if err != nil || stop != nil {
-		return stop, err
-	}
-	if volumes.foreign {
-		return &ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	return nil, nil
 }
 
 // instanceBelow returns m's instance of the highest epoch below epoch, as
@@ -596,28 +230,6 @@ func ownedBy(obj client.Object, uid types.UID) bool {
 	return obj.GetLabels()[runtimev1alpha1.LabelMachineUID] == string(uid)
 }
 
-// heldByOther reports whether the grant named key exists and belongs to a
-// different Machine UID — an earlier incarnation of this Machine that
-// garbage collection has not removed yet, which must not be force-applied
-// (that would silently adopt it) — or names an earlier instance of it: an
-// instance deleted and applied again under the same name has a new UID, and
-// a grant's spec.instanceUID is immutable, so its apply would be refused
-// until garbage collection removed the old grant.
-func (r *Reconciler) heldByOther(ctx context.Context, grant client.Object, key client.ObjectKey, machineUID, instanceUID types.UID) (bool, error) {
-	found, err := r.lookup(ctx, grant, key)
-	if err != nil || !found {
-		return false, err
-	}
-	var named types.UID
-	switch g := grant.(type) {
-	case *runtimev1alpha1.NetworkAttachment:
-		named = g.Spec.InstanceUID
-	case *runtimev1alpha1.VolumeAttachment:
-		named = g.Spec.InstanceUID
-	}
-	return !ownedBy(grant, machineUID) || (named != "" && named != instanceUID), nil
-}
-
 // resolveClass returns the class the instance is realized with, its
 // migration modes included. It is fixed per Machine incarnation:
 // the instance of the first epoch reads it from the MachineClass, every later
@@ -650,43 +262,6 @@ func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machin
 		resolved.Migration = &runtimev1alpha1.InstanceClassMigration{Modes: modes}
 	}
 	return resolved, nil
-}
-
-// prune deletes this epoch's grants that are no longer desired. Earlier
-// epochs go whole (see pruneOlderEpochs).
-func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoch int64, keepNets, keepVols sets.Set[string]) error {
-	selector := client.MatchingLabels{
-		runtimev1alpha1.LabelMachineUID: string(m.UID),
-		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
-	}
-
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), selector); err != nil {
-		return fmt.Errorf("listing network attachments: %w", err)
-	}
-	for i := range nets.Items {
-		if na := &nets.Items[i]; !keepNets.Has(na.Name) {
-			err := r.Delete(ctx, na, client.Preconditions{UID: &na.UID})
-			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-				return fmt.Errorf("pruning network attachment %s: %w", na.Name, err)
-			}
-		}
-	}
-
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), selector); err != nil {
-		return fmt.Errorf("listing volume attachments: %w", err)
-	}
-	for i := range vols.Items {
-		if va := &vols.Items[i]; !keepVols.Has(va.Name) {
-			err := r.Delete(ctx, va, client.Preconditions{UID: &va.UID})
-			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-				return fmt.Errorf("pruning volume attachment %s: %w", va.Name, err)
-			}
-		}
-	}
-
-	return nil
 }
 
 // SetupWithManager registers the controller. Runtime objects map back to
@@ -850,16 +425,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// initEpoch sets m's first status.epoch, and with a delegated one the end of
-// its range (upTo, else 0) in the same write, under EpochFieldManager,
+// initEpoch sets m's first status.epoch, and the end of its range, upTo, in the same write,
+// under EpochFieldManager,
 // guarded by m's UID and the resourceVersion it was read at. It records on m
 // what it wrote: the pass goes on at that epoch, and its own status apply is
 // guarded by the resourceVersion this one answered with.
 func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine, epoch, upTo int64) error {
-	status := computeac.MachineStatus().WithEpoch(epoch)
-	if upTo != 0 {
-		status.WithDelegatedUpToEpoch(upTo)
-	}
+	status := computeac.MachineStatus().WithEpoch(epoch).WithDelegatedUpToEpoch(upTo)
 	obj := computeac.Machine(m.Name, m.Namespace).
 		WithUID(m.UID).
 		WithResourceVersion(m.ResourceVersion).
@@ -872,20 +444,6 @@ func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine, 
 		m.ResourceVersion = *obj.ResourceVersion
 	}
 	return nil
-}
-
-// fenced reports whether the Fence of m's epoch exists, as the apiserver
-// shows it: the Fence named after the epoch's instance, of this Machine (its
-// machineRef UID) and this epoch. A Fence left by an earlier incarnation of
-// the Machine does not count. The read goes past the cache, which may not
-// show a Fence created moments ago.
-func (r *Reconciler) fenced(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (bool, error) {
-	f := &runtimev1alpha1.Fence{}
-	ok, err := lookupIn(ctx, r.APIReader, f, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)})
-	if err != nil {
-		return false, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
-	}
-	return ok && f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch, nil
 }
 
 // cellNamed returns the ComputeCell name (a migration's hint) by name and
@@ -953,25 +511,4 @@ func epochLabel(obj client.Object) (int64, bool) {
 func burned(m *computev1alpha1.Machine, e int64) bool {
 	st := m.Status.Migration
 	return st != nil && e <= st.LastAttemptEpoch
-}
-
-// receiveAttempt is the attempt the target inst receives (see
-// InstanceOptions.ReceiveAttemptID), "" for none. It never changes, so an
-// expansion keeps what the instance shows.
-func receiveAttempt(inst *runtimev1alpha1.MachineInstance) string {
-	if inst.Spec.Migration == nil {
-		return ""
-	}
-	return inst.Spec.Migration.ReceiveAttemptID
-}
-
-// durableWrites is what inst, the instance of m's current epoch, is to show of
-// its source's guest's writes: what m's attempt recorded with its commit while
-// inst is still its target, and what it shows once it is Active.
-func durableWrites(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
-	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
-		st := m.Status.Migration
-		return st != nil && st.TargetEpoch == inst.Spec.Epoch && st.DurableWrites
-	}
-	return inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites
 }

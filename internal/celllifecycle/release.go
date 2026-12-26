@@ -77,7 +77,7 @@ func terminated(x *runtimev1alpha1.MachineInstance) bool {
 
 // startsAnew: x was powered off and its machine terminated, and it is to be on:
 // that machine never starts again, so the next epoch's does. The stop was asked
-// for, and is no failure to look at (see instance.StartsAnew). One that is off
+// for, and is no failure to look at. One that is off
 // for a drain leaves as a migration.
 func startsAnew(s *state, x *runtimev1alpha1.MachineInstance) bool {
 	return s.asg.Spec.Power != runtimev1alpha1.PowerOff && x.Spec.Power == runtimev1alpha1.PowerOff &&

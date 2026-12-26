@@ -13,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -23,6 +27,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -56,7 +61,36 @@ var _ = BeforeSuite(func() {
 	provider = testenv.ProviderClient(providerCfg, testenv.Scheme())
 	testenv.RegisterVolumePool(context.Background(), k8sClient, cfg, "vpool-crash", testenv.TestProvider)
 	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
+	delegating(context.Background())
 })
+
+// delegating has both providers say that they are Ready and support delegation, and hold
+// their Leases for longer than the suite runs. What a provider does with a grant or a Fence
+// is up to world.
+func delegating(ctx context.Context) {
+	GinkgoHelper()
+	ready := metav1.Condition{Status: metav1.ConditionTrue, Reason: "Ready"}
+	Eventually(func(g Gomega) {
+		p := &storagev1alpha1.VolumePool{}
+		g.Expect(provider.Get(ctx, client.ObjectKey{Name: "vpool-crash"}, p)).To(Succeed())
+		p.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityDelegation}
+		ready.Type = storagev1alpha1.ConditionReady
+		meta.SetStatusCondition(&p.Status.Conditions, ready)
+		g.Expect(provider.Status().Update(ctx, p)).To(Succeed())
+	}).Should(Succeed())
+	Eventually(func(g Gomega) {
+		p := &networkingv1alpha1.NetworkPlugin{}
+		g.Expect(provider.Get(ctx, client.ObjectKey{Name: "evpn"}, p)).To(Succeed())
+		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
+		ready.Type = networkingv1alpha1.ConditionNetworkPluginReady
+		meta.SetStatusCondition(&p.Status.Conditions, ready)
+		g.Expect(provider.Status().Update(ctx, p)).To(Succeed())
+	}).Should(Succeed())
+	for _, name := range []string{runtimev1alpha1.VolumeProviderLeaseName("vpool-crash"), runtimev1alpha1.ProviderLeaseName("evpn")} {
+		Expect(unlimited.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Name: name},
+			Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("test"), LeaseDurationSeconds: ptr.To(int32(24 * 3600)), RenewTime: ptr.To(metav1.NowMicro())}})).To(Succeed())
+	}
+}
 
 // staleClient reads through to the apiserver, except that:
 //   - Machines frozen with Freeze read as that snapshot, even after they

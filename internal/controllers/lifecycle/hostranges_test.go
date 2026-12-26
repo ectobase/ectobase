@@ -11,7 +11,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -37,66 +36,66 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 		testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
 	}
-	on := func(name, class string, cc *computev1alpha1.ComputeCell) *computev1alpha1.Machine {
-		m := newMachineNamed(name, class)
+	// on is the Machine name in cc.
+	on := func(name string, cc *computev1alpha1.ComputeCell) *computev1alpha1.Machine {
+		GinkgoHelper()
+		m := newMachineNamed(name, "small")
 		placeOn(name+".e1", cc)
 		return m
 	}
 
-	DescribeTable("never has another cell's host cut off: the Fence leaves the address out, and the recovery waits",
+	DescribeTable("never has another cell's host cut off: the Fence leaves the address out, and requires that somebody else cuts its own host off",
 		func(lost bool) {
-			on("victim", "small", a)
-			asBroker("victim.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)))
+			on("victim", a)
+			asBroker("victim.e1", onHost(2, 1))
 			if lost {
 				loseA()
 				Eventually(func(g Gomega) { fenceOf(g, "victim.e1") }).Should(Succeed())
 			}
-			m := on("web", "small", b)
-			network.HoldFence(key("web.e1"))
-			DeferCleanup(network.ReleaseFence, key("web.e1"))
-			requestRecoveryOn("web.e1", host(2), address(1))
-			held := func(g Gomega) {
+			m := on("web", b)
+			lists(b, 2, true)
+			asBroker("web.e1", onHost(2, 2).WithHostAddresses(address(1)))
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the address is cell a's")
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the addresses are cell a's")
 				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue(), "nothing cut b's host off")
-				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-			}
-			Eventually(held).Should(Succeed())
-			Consistently(held).WithTimeout(time.Second).Should(Succeed())
+			}).Should(Succeed())
 		},
 		Entry("a is connected", false),
 		Entry("a is Lost", true),
 	)
 
 	DescribeTable("never keeps another cell's lost host from being cut off, by claiming its address",
-		func(reason runtimev1alpha1.FenceReason) {
-			on("claim", "small", b)
-			asBroker("claim.e1", runtimeac.MachineInstanceStatus().WithHost(host(2)).WithHostAddresses(address(1), otherAddress(1)))
-			m := on("web", "small", a)
-			if reason == runtimev1alpha1.FenceReasonHostLost {
-				requestRecoveryOn("web.e1", host(1), address(1))
-			} else {
-				asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)))
+		func(cell bool) {
+			on("claim", b)
+			asBroker("claim.e1", onHost(2, 1).WithHostAddresses(otherAddress(1)))
+			m := on("web", a)
+			lists(a, 1, true)
+			asBroker("web.e1", onHost(2, 1))
+			if cell {
 				loseA()
+			} else {
+				annotate(m, "1")
 			}
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.Reason).To(Equal(reason))
+				g.Expect(f.Spec.CellLost).To(Equal(cell))
 				g.Expect(f.Spec.HostAddresses).To(Equal([]string{address(1)}))
-				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			}).Should(Succeed())
+			active(1 + w + 1)
 		},
-		Entry("its host is lost", runtimev1alpha1.FenceReasonHostLost),
-		Entry("its cell is lost", runtimev1alpha1.FenceReasonCellLost),
+		Entry("its host is lost", false),
+		Entry("its cell is lost", true),
 	)
 
 	It("is fenced where it is the cell's own, less the addresses of unrelated interfaces, and an event names those", func() {
-		m := on("web", "small", a)
-		requestRecoveryOn("web.e1", host(1), "172.17.0.1", address(1), otherAddress(1), address(2))
+		m := on("web", a)
+		lists(a, 1, true)
+		asBroker("web.e1", onHost(2, 1).WithHostAddresses("172.17.0.1", otherAddress(1), address(2)))
+		annotate(m, "1")
 		Eventually(func(g Gomega) {
-			f := fenceOf(g, "web.e1")
-			g.Expect(f.Spec.HostAddresses).To(Equal([]string{address(1), address(2)}))
-			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			g.Expect(fenceOf(g, "web.e1").Spec.HostAddresses).To(Equal([]string{address(1), address(2)}))
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {
 			events := &corev1.EventList{}
@@ -112,9 +111,10 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 	})
 
 	It("requires the exclusion of a lost host the operator recovers by hand, also with none of its addresses left", func() {
-		// A cell that never connected: central does not end the epoch by itself.
-		m := on("web", "small", testenv.CreateCell(ctx, k8sClient, "silent-"+ns.Name, nil, "192.0.2.0/24"))
-		requestRecoveryOn("web.e1", host(1), otherAddress(1))
+		cc := testenv.CreateCell(ctx, k8sClient, "silent-"+ns.Name, nil, "192.0.2.0/24")
+		m := on("web", cc)
+		lists(cc, 1, true)
+		asBroker("web.e1", onHost(2, 1))
 		annotate(m, "1")
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")

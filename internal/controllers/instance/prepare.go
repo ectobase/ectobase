@@ -37,7 +37,7 @@ type source struct {
 // it took over.
 func PreparedEpoch(m *computev1alpha1.Machine) int64 {
 	st := m.Status.Migration
-	if !Delegated(m) || !computev1alpha1.MigrationActive(st) || st.Mode != computev1alpha1.MigrationModeLive {
+	if !computev1alpha1.MigrationActive(st) || st.Mode != computev1alpha1.MigrationModeLive {
 		return 0
 	}
 	return st.TargetEpoch + 1

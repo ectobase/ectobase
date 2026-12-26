@@ -10,7 +10,6 @@ import (
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -47,7 +46,7 @@ func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
 // InstanceOptions are what an instance carries beyond its Machine and its
 // class.
 type InstanceOptions struct {
-	// Role is Active (the default), MigrationTarget, Assignment, or Reservation.
+	// Role is Assignment or Reservation.
 	Role runtimev1alpha1.Role
 	// PowerOff overrides the Machine's power while an offline migration stops
 	// the instance.
@@ -60,45 +59,25 @@ type InstanceOptions struct {
 	AvoidCells []string
 	// MigrationGroup is, on a live target, the source host's migration group.
 	MigrationGroup string
-	// TargetHost is the host a migration's hint binds the instance to.
-	TargetHost string
-	// ReceiveAttemptID is, on a live target (and once it is promoted), the
+	// ReceiveAttemptID is, on a live target (and once it took over), the
 	// attempt it receives: the Machine's status.migration.attemptID when it
 	// was created.
 	ReceiveAttemptID string
-	// DurableWrites is, on a live target once it is Active, what the source's
-	// host said of its guest's writes (the Machine's
-	// status.migration.durableWrites). It never changes after that.
-	DurableWrites bool
-	// Without names the volumes the instance is to do without for now (see
-	// Reconciler.leaving).
-	Without sets.Set[string]
 	// Reservation is, on an instance that only holds a place, what it asks for (see
 	// reserve).
 	Reservation *runtimev1alpha1.InstanceReservation
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
-// owns for m at epoch, an Active instance realized with the resolved class
-// (its migration included). previousCell, when not nil, is
-// the cell the previous epoch's instance was placed on; the scheduler
-// prefers it.
-func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousCell *runtimev1alpha1.CellObjectReference) *runtimeac.MachineInstanceApplyConfiguration {
-	return ExpandInstanceWith(m, epoch, class, InstanceOptions{PreviousCell: previousCell})
-}
-
-// ExpandInstanceWith is ExpandInstance with the options opts.
-func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, opts InstanceOptions) *runtimeac.MachineInstanceApplyConfiguration {
+// owns for m at epoch, realized with the resolved class (its migration
+// included) and the options opts.
+func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, opts InstanceOptions) *runtimeac.MachineInstanceApplyConfiguration {
 	instanceClass := runtimeac.InstanceClass().
 		WithName(class.Name).
 		WithResources(class.Resources.DeepCopy())
 	if class.Migration != nil {
 		// An empty stanza stays: it means the class never migrates.
 		instanceClass.WithMigration(runtimeac.InstanceClassMigration().WithModes(class.Migration.Modes...))
-	}
-	role := opts.Role
-	if role == "" {
-		role = runtimev1alpha1.RoleActive
 	}
 	power := instancePower(m.Spec.Power)
 	if opts.PowerOff {
@@ -107,7 +86,7 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	spec := runtimeac.MachineInstanceSpec().
 		WithMachineRef(runtimeac.MachineReference().WithName(m.Name).WithUID(m.UID)).
 		WithEpoch(epoch).
-		WithRole(role).
+		WithRole(opts.Role).
 		WithPower(power).
 		WithClass(instanceClass)
 	if c := opts.PreviousCell; c != nil {
@@ -117,15 +96,8 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	if opts.MigrationGroup != "" {
 		spec.WithMigrationGroup(opts.MigrationGroup)
 	}
-	if opts.TargetHost != "" {
-		spec.WithTargetHostRef(runtimeac.LocalObjectReference().WithName(opts.TargetHost))
-	}
 	if opts.ReceiveAttemptID != "" {
-		migration := runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID)
-		if opts.DurableWrites {
-			migration.WithDurableWrites(true)
-		}
-		spec.WithMigration(migration)
+		spec.WithMigration(runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID))
 	}
 	if sel := applyutil.LabelSelector(m.Spec.CellSelector); sel != nil {
 		spec.WithCellSelector(sel)
@@ -137,9 +109,6 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 			WithAttachmentName(GrantName(m, epoch, iface.Name)))
 	}
 	for _, vol := range m.Spec.Volumes {
-		if opts.Without.Has(vol.Name) {
-			continue
-		}
 		v := runtimeac.InstanceVolume().WithName(vol.Name)
 		switch {
 		case vol.VolumeRef != nil:
@@ -160,21 +129,15 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 		WithSpec(spec)
 }
 
-// ExpandGrants is ExpandGrantsWith for an Active instance.
-func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
-	return ExpandGrantsWith(m, epoch, instanceUID, volumes, networks, runtimev1alpha1.GrantModeActive)
-}
-
-// ExpandGrantsWith returns the NetworkAttachments and VolumeAttachments the
-// instance controller owns for m at epoch, held in mode: MigrationTarget for
-// a live target's, Active otherwise. Grants are owned by the
-// MachineInstance, so its UID must be known. emptyDisk volumes are host-local
+// ExpandGrants returns the NetworkAttachments and VolumeAttachments the
+// instance controller owns for m at epoch, those of its assignment. Grants are
+// owned by the MachineInstance, so its UID must be known. emptyDisk volumes are host-local
 // and get no grant.
 //
 // volumes holds, by machine volume name, the grant each volumeRef volume
 // gets. A volume without an entry gets no VolumeAttachment this time. A
 // VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
-// runtime.ectobase.dev/epoch label stays the Machine's, so prune finds it.
+// runtime.ectobase.dev/epoch label stays the Machine's.
 // It also carries the Volume's UID and, once the Volume is placed, its
 // VolumePool, by which the pool's volumeprovider selects it. An entry with a
 // UID keeps an existing attachment, and its apply is guarded by that UID.
@@ -182,11 +145,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 // networks holds, by interface name, what each interface's grant pins (see
 // ResolveNetworks); an interface without an entry gets no NetworkAttachment
 // this time. The grant's runtime.ectobase.dev/provider label is its plugin.
-// The caller passes every interface or none: the epoch's prune deletes the
-// grants ExpandGrantsWith did not return, so an interface left out of a
-// partial map would lose its grant (see Reconciler.expand, which stops
-// before the grants on a *ClassNotFoundError).
-func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution, mode runtimev1alpha1.GrantMode) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
+func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
 	instance := InstanceName(m, epoch)
 	owner := controllerRef(runtimev1alpha1.SchemeGroupVersion.String(), "MachineInstance", instance, instanceUID)
 
@@ -202,7 +161,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 			WithInstanceUID(instanceUID).
 			WithInterface(iface.Name).
 			WithEpoch(epoch).
-			WithMode(mode).
+			WithMode(runtimev1alpha1.GrantModeActive).
 			WithPluginRef(runtimeac.NetworkPluginReference().WithName(res.PluginRef.Name).WithUID(res.PluginRef.UID)).
 			WithDeviceKinds(res.DeviceKinds...)
 		for _, s := range res.Selectors {
@@ -250,7 +209,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 			WithInstanceUID(instanceUID).
 			WithVolume(vol.Name).
 			WithEpoch(g.Epoch).
-			WithMode(mode)
+			WithMode(runtimev1alpha1.GrantModeActive)
 		labels := Labels(m, epoch)
 		labels[storagev1alpha1.LabelVolumeUID] = string(g.VolumeUID)
 		if g.Pool != "" {

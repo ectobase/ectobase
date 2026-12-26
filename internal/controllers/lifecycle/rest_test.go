@@ -303,3 +303,42 @@ func TestALaggingCacheOfADelegatedMachineAtRest(t *testing.T) {
 		expectPhase(t, server, runtimev1alpha1.DelegationPhaseRevoking)
 	})
 }
+
+// The order to send the guest is given again if the cache does not show it, but only while
+// the apiserver has the attempt go on: an order that was taken back is not given anew.
+func TestAStaleAttemptDoesNotGiveItsOrderAgain(t *testing.T) {
+	const endpoint, attempt = "fake://web.e1002", "attempt-1"
+	moving := func(w atRest, phase computev1alpha1.MigrationPhase) {
+		w.m.Annotations = map[string]string{computev1alpha1.AnnotationMigrate: "1"}
+		w.m.Status.Migration = &computev1alpha1.MachineMigrationStatus{Phase: phase, Mode: computev1alpha1.MigrationModeLive,
+			Trigger: computev1alpha1.MigrationTriggerManual, TargetEpoch: 1002, LastAttemptEpoch: 2003, SourceEpoch: 1,
+			HandedOff: endpoint, AttemptID: attempt, StartTime: new(metav1.Now())}
+		c := MigrationProgress(w.m.Status.Migration)
+		c.Type = computev1alpha1.ConditionMigration
+		meta.SetStatusCondition(&w.m.Status.Conditions, c)
+	}
+	for name, tc := range map[string]struct {
+		phase computev1alpha1.MigrationPhase
+		order *runtimev1alpha1.InstanceMigration
+	}{
+		"it goes on":      {computev1alpha1.MigrationPhaseMigrating, &runtimev1alpha1.InstanceMigration{TargetEndpoint: endpoint, AttemptID: attempt}},
+		"it was given up": {computev1alpha1.MigrationPhaseRollingBack, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cached, w := newAtRest(), newAtRest()
+			moving(cached, computev1alpha1.MigrationPhaseMigrating)
+			moving(w, tc.phase)
+			server := theApiserver(w.objects()...)
+			if _, err := passOn(t, server, cached.objects()...); err != nil {
+				t.Fatal(err)
+			}
+			a := &runtimev1alpha1.MachineInstance{}
+			if err := server.Get(t.Context(), client.ObjectKeyFromObject(w.a), a); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(a.Spec.Migration, tc.order) {
+				t.Errorf("the order is %+v, want %+v", a.Spec.Migration, tc.order)
+			}
+		})
+	}
+}

@@ -9,11 +9,14 @@ import (
 	"reflect"
 	"strings"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -27,6 +30,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -56,11 +60,12 @@ func holdBack(ctx context.Context, namespace string) client.Client {
 		&computev1alpha1.MachineList{}, &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{},
 		&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.FenceList{}, &storagev1alpha1.VolumeList{},
 		&computev1alpha1.MachineClassList{}, &networkingv1alpha1.NetworkAttachmentClassList{}, &networkingv1alpha1.NetworkPluginList{},
-		&storagev1alpha1.VolumePoolList{}, &computev1alpha1.ComputeCellList{},
+		&storagev1alpha1.VolumePoolList{}, &computev1alpha1.ComputeCellList{}, &coordinationv1.LeaseList{},
 	} {
 		Expect(k8sClient.List(ctx, list)).To(Succeed())
 		Expect(meta.EachListItem(list, func(o runtime.Object) error {
-			if ns := o.(client.Object).GetNamespace(); ns == "" || ns == namespace {
+			switch o.(client.Object).GetNamespace() {
+			case "", namespace, runtimev1alpha1.DefaultProviderLeaseNamespace:
 				b.WithObjects(o.(client.Object))
 			}
 			return nil
@@ -76,13 +81,26 @@ func kindOf(obj any) string {
 	return strings.TrimSuffix(reflect.TypeOf(obj).Elem().Name(), "ApplyConfiguration")
 }
 
-// pass is one of web's, on cache. apply, if any, is called before each apply.
-func pass(ctx context.Context, namespace string, cache client.Client, apply func(obj runtime.ApplyConfiguration)) (asked, ctrl.Result, error) {
+// during is what goes on meanwhile: before each apply of the pass, and after each of its
+// reads of one object past the cache, the nth of its kind.
+type during struct {
+	apply func(obj runtime.ApplyConfiguration)
+	read  func(kind string, n int)
+}
+
+// pass is one of web's, on cache.
+func pass(ctx context.Context, namespace string, cache client.Client, meanwhile during) (asked, ctrl.Result, error) {
 	var a asked
+	seen := map[string]int{}
 	reader := interceptor.NewClient(watchless{k8sClient}, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			a.reads = append(a.reads, kindOf(obj))
-			return c.Get(ctx, key, obj, opts...)
+			kind := kindOf(obj)
+			a.reads = append(a.reads, kind)
+			err := c.Get(ctx, key, obj, opts...)
+			if seen[kind]++; meanwhile.read != nil {
+				meanwhile.read(kind, seen[kind])
+			}
+			return err
 		},
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			a.reads = append(a.reads, kindOf(list))
@@ -92,8 +110,8 @@ func pass(ctx context.Context, namespace string, cache client.Client, apply func
 	writer := interceptor.NewClient(watchless{cache}, interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			a.writes = append(a.writes, kindOf(obj))
-			if apply != nil {
-				apply(obj)
+			if meanwhile.apply != nil {
+				meanwhile.apply(obj)
 			}
 			return c.Apply(ctx, obj, opts...)
 		},
@@ -114,41 +132,56 @@ func pass(ctx context.Context, namespace string, cache client.Client, apply func
 	return a, res, err
 }
 
-var _ = Describe("a pass on a cache that was held back", func() {
+var _ = Describe("a pass of the instance controller", func() {
 	ctx := context.Background()
-	var ns string
+	var ns, pool, plugin string
 	var m *computev1alpha1.Machine
+
+	const w = int64(runtimev1alpha1.DelegatedEpochs)
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns, Name: name} }
 	newVolume := func(name string) {
+		GinkgoHelper()
 		Expect(k8sClient.Create(ctx, &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}})).To(Succeed())
+		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns).WithStatus(storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
 	}
 	volume := func(name string) computev1alpha1.MachineVolume {
 		return computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}
 	}
 	counter := func(name string) int64 {
+		GinkgoHelper()
 		vol := &storagev1alpha1.Volume{}
 		Expect(k8sClient.Get(ctx, key(name), vol)).To(Succeed())
 		return vol.Status.AttachmentEpoch
 	}
-	newMachine := func(class, network string, delegated bool) {
-		c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: class},
-			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
-		if delegated {
-			c.Spec.Recovery = &computev1alpha1.MachineClassRecovery{Delegated: true}
-		}
-		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, c))).To(Succeed())
-		newVolume("root")
-		newVolume("data")
-		m = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: network}}},
-			Volumes:         []computev1alpha1.MachineVolume{volume("root")},
+	setCounter := func(name string, epoch int64) {
+		GinkgoHelper()
+		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns).WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(epoch)),
+			client.FieldOwner(instance.FieldManager), client.ForceOwnership)).To(Succeed())
+	}
+	machine := func(name string, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
+		GinkgoHelper()
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: plugin}}},
+			Volumes:         volumes,
 		}}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		return m
 	}
+	change := func(mutate func()) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			mutate()
+			g.Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+	}
+	// grants are those that stand, and those being deleted, of every Machine.
 	grants := func() []client.Object {
+		GinkgoHelper()
 		nets, vols := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}
 		Expect(k8sClient.List(ctx, nets, client.InNamespace(ns))).To(Succeed())
 		Expect(k8sClient.List(ctx, vols, client.InNamespace(ns))).To(Succeed())
@@ -161,140 +194,121 @@ var _ = Describe("a pass on a cache that was held back", func() {
 		}
 		return out
 	}
+	grantOf := func(name string) (*runtimev1alpha1.VolumeAttachment, error) {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		return va, k8sClient.Get(ctx, key(name), va)
+	}
+	instanceOf := func(name string) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		a := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key(name), a)).To(Succeed())
+		return a
+	}
+	assignment := func() *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		return instanceOf("web.e1")
+	}
+	// settle runs a pass on a cache that is current.
+	settle := func() {
+		GinkgoHelper()
+		_, _, err := pass(ctx, ns, k8sClient, during{})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	// advance is the lifecycle controller's part: the next epoch, with its range.
+	advance := func(epoch int64) {
+		GinkgoHelper()
+		Expect(k8sClient.Status().Apply(ctx, computeac.Machine("web", ns).WithUID(m.UID).
+			WithStatus(computeac.MachineStatus().WithEpoch(epoch).WithDelegatedUpToEpoch(epoch+w)),
+			client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
+	}
+	attempt := func(mode computev1alpha1.MigrationMode, phase computev1alpha1.MigrationPhase) {
+		GinkgoHelper()
+		st := computeac.MachineMigrationStatus().WithTargetEpoch(2 + w).WithLastAttemptEpoch(3 + 2*w).WithSourceEpoch(1).
+			WithPhase(phase).WithMode(mode).WithTrigger(computev1alpha1.MigrationTriggerManual)
+		if mode == computev1alpha1.MigrationModeLive {
+			st.WithAttemptID("attempt-1")
+		}
+		Expect(k8sClient.Status().Apply(ctx, computeac.Machine("web", ns).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithMigration(st)),
+			client.FieldOwner(lifecycle.MigrationFieldManager), client.ForceOwnership)).To(Succeed())
+	}
+	reports := func(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
+		GinkgoHelper()
+		Expect(k8sClient.Status().Apply(ctx, runtimeac.MachineInstance(name, ns).WithStatus(status),
+			client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+	}
+	inCell := func(name, cell string) {
+		GinkgoHelper()
+		Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(name, ns).WithSpec(runtimeac.MachineInstanceSpec().
+			WithCellRef(runtimeac.CellObjectReference().WithName(cell).WithUID(types.UID("uid-"+cell)))),
+			client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+	}
+	// forced takes o away, whoever holds it.
+	forced := func(o client.Object) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			o.SetFinalizers(nil)
+			g.Expect(k8sClient.Update(ctx, o)).To(Succeed())
+		}).Should(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o))).To(Succeed())
+	}
 
 	BeforeEach(func() {
 		n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-held-"}}
 		Expect(k8sClient.Create(ctx, n)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, n)
 		ns = n.Name
+		pool, plugin = "pool-"+ns, "net-"+ns
+		d := testenv.StartDelegates(ctx, k8sClient, testenv.CentralConfig(), "delegates-"+ns)
+		d.Pool(ctx, pool)
+		d.Plugin(ctx, plugin)
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}))).To(Succeed())
+		newVolume("root")
+		newVolume("data")
+		m = machine("web", volume("root"))
+		for _, lease := range []string{runtimev1alpha1.VolumeProviderLeaseName(pool), runtimev1alpha1.ProviderLeaseName(plugin)} {
+			Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Name: lease},
+				&coordinationv1.Lease{}).Should(Succeed())
+		}
 	})
 
-	Describe("of an epoch that central runs", func() {
-		// status is the lifecycle controller's part.
-		status := func(s *computeac.MachineStatusApplyConfiguration) {
-			Expect(k8sClient.Status().Apply(ctx, computeac.Machine("web", ns).WithUID(m.UID).WithStatus(s),
-				client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+	It("requeues, and leaves the epoch to its owner, when the Machine moved on since it was read", func() {
+		// It is held already, so that only the write of its first epoch is left.
+		change(func() { m.Finalizers = append(m.Finalizers, instance.FinalizerRelease) })
+		_, res, err := pass(ctx, ns, k8sClient, during{read: func(kind string, n int) {
+			if kind == "NetworkPlugin" && n == 1 {
+				advance(2 + w)
+			}
+		}})
+		Expect(err).NotTo(HaveOccurred(), "a conflict on the first epoch is a requeue, not an error")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		Expect(m.Status.Epoch).To(Equal(2 + w))
+		var owners []string
+		for _, f := range m.ManagedFields {
+			if f.FieldsV1 != nil && strings.Contains(f.FieldsV1.GetRawString(), `"f:epoch"`) {
+				owners = append(owners, f.Manager)
+			}
 		}
-		BeforeEach(func() {
-			newMachine("small", "evpn", false)
-			_, _, err := pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(grants()).To(HaveLen(2))
-		})
-
-		It("reads only its Fence, and writes nothing, once the cache shows all of it", func() {
-			a, res, err := pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(res.IsZero()).To(BeTrue())
-			Expect(a.writes).To(BeEmpty())
-			Expect(a.reads).To(Equal([]string{"Fence"}))
-		})
-
-		It("still writes what changed", func() {
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Power = computev1alpha1.PowerOff
-			m.Spec.Volumes = append(m.Spec.Volumes, volume("data"))
-			Expect(k8sClient.Update(ctx, m)).To(Succeed())
-			_, _, err := pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			inst := &runtimev1alpha1.MachineInstance{}
-			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
-			Expect(inst.Spec.Volumes).To(HaveLen(2))
-			Expect(grants()).To(HaveLen(3))
-
-			By("a finalizer that somebody removed")
-			inst.Finalizers = nil
-			Expect(k8sClient.Update(ctx, inst)).To(Succeed())
-			_, _, err = pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			Expect(inst.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerGrants))
-
-			By("a volume taken away")
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Volumes = m.Spec.Volumes[:1]
-			Expect(k8sClient.Update(ctx, m)).To(Succeed())
-			_, _, err = pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			Expect(inst.Spec.Volumes).To(HaveLen(1))
-			Expect(grants()).To(HaveLen(2))
-		})
-
-		It("makes a grant again that is gone, at its volume's next epoch, only by the pass that sees it gone", func() {
-			before := holdBack(ctx, ns)
-			for _, g := range grants() {
-				Expect(k8sClient.Delete(ctx, g)).To(Succeed())
-			}
-			a, _, err := pass(ctx, ns, before, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(a.writes).To(BeEmpty())
-			Expect(grants()).To(BeEmpty())
-
-			_, _, err = pass(ctx, ns, k8sClient, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(grants()).To(HaveLen(2))
-			va := &runtimev1alpha1.VolumeAttachment{}
-			Expect(k8sClient.Get(ctx, key("web.e1.root"), va)).To(Succeed())
-			Expect(va.Spec.Epoch).To(Equal(int64(2)))
-		})
-
-		It("brings nothing back of an epoch that is over", func() {
-			before := holdBack(ctx, ns)
-			status(computeac.MachineStatus().WithEpoch(1).WithRelease(computeac.MachineRelease().WithEpoch(1).
-				WithReason(computev1alpha1.ReleaseReasonTerminated).WithSince(metav1.Now().Rfc3339Copy())))
-			for range 2 {
-				_, _, err := pass(ctx, ns, k8sClient, nil)
-				Expect(err).NotTo(HaveOccurred())
-			}
-			Expect(grants()).To(BeEmpty())
-			_, _, err := pass(ctx, ns, before, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(grants()).To(BeEmpty())
-			Expect(counter("root")).To(Equal(int64(1)))
-		})
+		Expect(owners).To(Equal([]string{lifecycle.FieldManager}), "the epoch's only owner is the lifecycle controller")
+		Expect(grants()).To(BeEmpty())
 	})
 
-	Describe("of an epoch that its cell runs", func() {
-		assignment := func() *runtimev1alpha1.MachineInstance {
-			GinkgoHelper()
-			a := &runtimev1alpha1.MachineInstance{}
-			Expect(k8sClient.Get(ctx, key("web.e1"), a)).To(Succeed())
-			return a
-		}
-		// accepted waits until every backend has web's grants.
-		accepted := func(g Gomega) {
-			all := grants()
-			g.Expect(all).To(HaveLen(2))
-			for _, o := range all {
-				g.Expect(meta.IsStatusConditionTrue(instance.GrantConditions(o), runtimev1alpha1.ConditionDelegated)).To(BeTrue(), o.GetName())
-			}
-		}
-
+	Describe("of a Machine that is delegated", func() {
 		BeforeEach(func() {
-			pool, plugin := "pool-"+ns, "net-"+ns
-			d := testenv.StartDelegates(ctx, k8sClient, testenv.CentralConfig(), "delegates-"+ns)
-			d.Pool(ctx, pool)
-			d.Plugin(ctx, plugin)
-			newMachine("delegated", plugin, true)
-			for _, name := range []string{"root", "data"} {
-				Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns).WithStatus(storageac.VolumeStatus().
-					WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
-			}
-			Eventually(func(g Gomega) { // its provider's Lease has to be there
-				_, _, err := pass(ctx, ns, k8sClient, nil)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(grants()).To(HaveLen(2))
+			settle()
+			Expect(grants()).To(HaveLen(2))
+			Eventually(func(g Gomega) { // every backend has them
+				for _, o := range grants() {
+					g.Expect(meta.IsStatusConditionTrue(instance.GrantConditions(o), runtimev1alpha1.ConditionDelegated)).To(BeTrue(), o.GetName())
+				}
 			}).Should(Succeed())
-			Eventually(accepted).Should(Succeed())
 		})
 		activate := func() {
 			GinkgoHelper()
-			for range 2 { // and shows it
-				_, _, err := pass(ctx, ns, k8sClient, nil)
-				Expect(err).NotTo(HaveOccurred())
-			}
+			settle()
+			settle() // and shows it
 			Expect(instance.DelegationPhaseOf(assignment())).To(Equal(runtimev1alpha1.DelegationPhaseActive))
 		}
 		// record is the lifecycle controller's part.
@@ -309,6 +323,13 @@ var _ = Describe("a pass on a cache that was held back", func() {
 				s.Phase, s.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonManual
 			})
 		}
+		over := func() {
+			GinkgoHelper()
+			revoke()
+			record(func(s *runtimev1alpha1.InstanceDelegationStatus) {
+				s.Phase, s.Subjects = runtimev1alpha1.DelegationPhaseRevoked, nil
+			})
+		}
 		// says is what the network says of its delegation.
 		says := func(status metav1.ConditionStatus) {
 			GinkgoHelper()
@@ -319,14 +340,35 @@ var _ = Describe("a pass on a cache that was held back", func() {
 				g.Expect(k8sClient.Status().Update(ctx, na)).To(Succeed())
 			}).Should(Succeed())
 		}
+		// namesData adds the volume data to the Machine.
+		namesData := func() {
+			GinkgoHelper()
+			change(func() { m.Spec.Volumes = append(m.Spec.Volumes, volume("data")) })
+		}
+		volumesReady := func() *metav1.Condition {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesReady)
+			Expect(c).NotTo(BeNil())
+			return c
+		}
 
 		It("lists its grants once, before the assignment, and writes nothing, once all of it is there", func() {
 			activate()
-			a, res, err := pass(ctx, ns, k8sClient, nil)
+			a, res, err := pass(ctx, ns, k8sClient, during{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.IsZero()).To(BeTrue())
 			Expect(a.writes).To(BeEmpty())
 			Expect(a.reads).To(Equal([]string{"Volume", "NetworkAttachment", "NetworkAttachmentList", "VolumeAttachmentList", "MachineInstance"}))
+		})
+
+		It("puts back a finalizer that somebody took from the assignment", func() {
+			activate()
+			a := assignment()
+			a.Finalizers = nil
+			Expect(k8sClient.Update(ctx, a)).To(Succeed())
+			settle()
+			Expect(assignment().Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 		})
 
 		It("goes Active on what every backend says after its last write", func() {
@@ -338,13 +380,13 @@ var _ = Describe("a pass on a cache that was held back", func() {
 				g.Expect(k8sClient.Update(ctx, va)).To(Succeed())
 			}).Should(Succeed())
 			ended := false
-			_, _, err := pass(ctx, ns, k8sClient, func(obj runtime.ApplyConfiguration) {
+			_, _, err := pass(ctx, ns, k8sClient, during{apply: func(obj runtime.ApplyConfiguration) {
 				if _, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); !ok || ended {
 					return
 				}
 				says(metav1.ConditionFalse)
 				ended = true
-			})
+			}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(ended).To(BeTrue(), "the pass applied no volume grant")
 			Expect(instance.DelegationPhaseOf(assignment())).To(Equal(runtimev1alpha1.DelegationPhasePreparing))
@@ -352,14 +394,94 @@ var _ = Describe("a pass on a cache that was held back", func() {
 			activate()
 		})
 
+		It("takes a volume's range once, and from the Volume as the apiserver has it, though the cache shows neither", func() {
+			activate()
+			namesData()
+			before := holdBack(ctx, ns)
+			setCounter("data", 3)
+			for range 2 {
+				_, _, err := pass(ctx, ns, before, during{})
+				Expect(err).NotTo(HaveOccurred())
+				va, err := grantOf("web.e1.data")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(va.Spec.Epoch).To(Equal(int64(4)))
+				Expect(counter("data")).To(Equal(4 + w))
+				Expect(grants()).To(HaveLen(3))
+			}
+		})
+
+		It("finds the holder of a Volume past a cache that does not show its attachment", func() {
+			activate()
+			namesData()
+			before := holdBack(ctx, ns)
+			machine("db", volume("data"))
+			_, err := (&instance.Reconciler{Client: k8sClient, APIReader: k8sClient}).Reconcile(ctx, ctrl.Request{NamespacedName: key("db")})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = grantOf("db.e1.data")
+			Expect(err).NotTo(HaveOccurred())
+			_, _, err = pass(ctx, ns, before, during{})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = grantOf("web.e1.data")
+			Expect(err).To(Satisfy(apierrors.IsNotFound))
+			Expect(counter("data")).To(Equal(1 + w))
+			c := volumesReady()
+			Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
+			Expect(c.Message).To(ContainSubstring("Machine db"))
+		})
+
+		It("takes no range when the Volume changed after it was read", func() {
+			activate()
+			namesData()
+			changed := false
+			_, res, err := pass(ctx, ns, k8sClient, during{read: func(kind string, n int) {
+				if kind == "Volume" && n == 3 { // root and data to see what there is, then data for its range
+					changed = true
+					setCounter("data", 7)
+				}
+			}})
+			Expect(err).NotTo(HaveOccurred(), "a conflict on the counter is a requeue, not an error")
+			Expect(changed).To(BeTrue())
+			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(counter("data")).To(Equal(int64(7)))
+			Expect(grants()).To(HaveLen(2))
+		})
+
+		DescribeTable("takes no range of a volume for an epoch that is over, however late it goes on",
+			func(after string, nth int) {
+				activate()
+				namesData()
+				held := false
+				_, res, err := pass(ctx, ns, k8sClient, during{read: func(kind string, n int) {
+					if kind != after || n != nth || held {
+						return
+					}
+					held = true
+					// What the lifecycle controller and a new leader do meanwhile.
+					advance(2 + w)
+					settle()
+					_, err := grantOf("web.e1002.data")
+					Expect(err).NotTo(HaveOccurred())
+				}})
+				Expect(held).To(BeTrue())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+				Expect(counter("data")).To(Equal(1+w), "the later epoch has the highest range of its volume")
+				_, err = grantOf("web.e1.data")
+				Expect(err).To(Satisfy(apierrors.IsNotFound))
+				va, err := grantOf("web.e1002.data")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(va.DeletionTimestamp).To(BeNil())
+			},
+			Entry("the Volume read, the Machine not yet", "Volume", 3),
+			Entry("both read", "Machine", 1),
+		)
+
 		It("grants nothing once the delegation ends, which the cache does not show", func() {
 			activate()
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Volumes = append(m.Spec.Volumes, volume("data"))
-			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			namesData()
 			before := holdBack(ctx, ns)
 			revoke()
-			a, res, err := pass(ctx, ns, before, nil)
+			a, res, err := pass(ctx, ns, before, during{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(a.writes).To(BeEmpty())
@@ -368,26 +490,84 @@ var _ = Describe("a pass on a cache that was held back", func() {
 			Expect(assignment().Spec.Volumes).To(HaveLen(1))
 		})
 
+		It("gets its create refused if the delegation ended after it wrote the record", func() {
+			activate()
+			namesData()
+			late := false
+			_, _, err := pass(ctx, ns, k8sClient, during{apply: func(obj runtime.ApplyConfiguration) {
+				if va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && *va.Name == "web.e1.data" {
+					late = true
+					over()
+				}
+			}})
+			Expect(late).To(BeTrue(), "the pass applied no grant of data")
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "expected Forbidden, got %v", err)
+			Expect(grants()).To(HaveLen(2))
+		})
+
 		It("makes no assignment again that is gone, which the cache does not show", func() {
 			activate()
 			before := holdBack(ctx, ns)
-			revoke()
-			record(func(s *runtimev1alpha1.InstanceDelegationStatus) {
-				s.Phase, s.Subjects = runtimev1alpha1.DelegationPhaseRevoked, nil
-			})
+			over()
 			for _, o := range append(grants(), assignment()) {
-				Eventually(func(g Gomega) {
-					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
-					o.SetFinalizers(nil)
-					g.Expect(k8sClient.Update(ctx, o)).To(Succeed())
-				}).Should(Succeed())
-				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o))).To(Succeed())
+				forced(o)
 			}
-			a, res, err := pass(ctx, ns, before, nil)
+			a, res, err := pass(ctx, ns, before, during{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 			Expect(a.writes).To(BeEmpty(), fmt.Sprint(a.writes))
 			Expect(grants()).To(BeEmpty())
+		})
+
+		It("keeps the place and the prepared range of a move that the cache does not show", func() {
+			activate()
+			inCell("web.e1", "a")
+			reports("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning).
+				WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
+			before := holdBack(ctx, ns)
+			attempt(computev1alpha1.MigrationModeLive, computev1alpha1.MigrationPhasePreparing)
+			settle()
+			place := instanceOf("web.e1002")
+			inCell(place.Name, "b")
+			reports(place.Name, runtimeac.MachineInstanceStatus().WithHost("host-2").
+				WithHostRef(runtimeac.HostReference().WithName("host-2").WithUID("uid-2").WithGeneration("x")))
+			settle()
+			prepared := instanceOf("web.e1003")
+			Expect(grants()).To(HaveLen(4))
+
+			_, _, err := pass(ctx, ns, before, during{})
+			Expect(err).NotTo(HaveOccurred())
+			for _, was := range []*runtimev1alpha1.MachineInstance{place, prepared} {
+				is := instanceOf(was.Name)
+				Expect(is.UID).To(Equal(was.UID))
+				Expect(is.DeletionTimestamp).To(BeNil(), "an epoch above no attempt the read shows is not the read's to prune")
+			}
+			all := grants()
+			Expect(all).To(HaveLen(4))
+			for _, g := range all {
+				Expect(g.GetDeletionTimestamp()).To(BeNil(), g.GetName())
+			}
+		})
+
+		It("keeps a place that goes until the next assignment has the class from it", func() {
+			activate()
+			attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhasePreparing)
+			settle()
+			place := instanceOf("web.e1002")
+			class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "small"}}
+			Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+			over()
+			for _, o := range append(grants(), assignment()) {
+				forced(o)
+			}
+			Expect(k8sClient.Delete(ctx, place)).To(Succeed())
+			attempt(computev1alpha1.MigrationModeOffline, computev1alpha1.MigrationPhaseSwitchingOver)
+			advance(3 + w)
+			settle()
+			Expect(instanceOf("web.e1003").Spec.Class).To(Equal(place.Spec.Class))
+			Expect(instanceOf("web.e1002").DeletionTimestamp).NotTo(BeNil())
+			settle()
+			Expect(k8sClient.Get(ctx, key("web.e1002"), place)).To(Satisfy(apierrors.IsNotFound))
 		})
 	})
 })

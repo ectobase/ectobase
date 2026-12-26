@@ -119,15 +119,14 @@ func manualRequest(m *computev1alpha1.Machine) bool {
 	return ok && m.Status.Epoch > 0 && v == strconv.FormatInt(m.Status.Epoch, 10)
 }
 
-// drainRequest reports whether inst's cell asks for its migration. For an assignment it
+// drainRequest reports whether the cell of the assignment inst asks for its migration. It
 // does so only if it has no place itself: it moves the Machine off a host on its own.
 func drainRequest(inst *runtimev1alpha1.MachineInstance) bool {
 	if inst == nil {
 		return false
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
-	return c != nil && c.Status == metav1.ConditionTrue &&
-		(inst.Spec.Role != runtimev1alpha1.RoleAssignment || c.Reason == runtimev1alpha1.ReasonNoPlaceInCell)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonNoPlaceInCell
 }
 
 // ModeAllowed reports whether inst's class allows mode: a class without a
@@ -302,12 +301,9 @@ func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64) bool {
 func NextEpoch(m *computev1alpha1.Machine) int64 { return instance.NextEpoch(m) }
 
 // epochRange is the status.delegatedUpToEpoch that goes with m's status.epoch
-// being epoch, 0 to leave it out. The epoch after a delegated one is
-// delegated too: a Machine never falls back to central recovery on its own.
-// Until then, and for good on one that is not delegated, the field stays as
-// it is. Validation has the last word on the limit, which eligibility checked.
+// being epoch, 0 to leave it out. Validation has the last word on the limit, which eligibility checked.
 func epochRange(m *computev1alpha1.Machine, epoch int64) int64 {
-	if epoch != m.Status.Epoch && instance.Delegated(m) {
+	if epoch != m.Status.Epoch {
 		return epoch + runtimev1alpha1.DelegatedEpochs
 	}
 	return m.Status.DelegatedUpToEpoch
@@ -335,11 +331,9 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		SourceEpoch:      m.Status.Epoch,
 	}
 	if mode == computev1alpha1.MigrationModeLive {
-		if instance.Delegated(m) {
-			// The range that it prepares for the other cell (instance.PreparedEpoch) is
-			// never used again either, whatever becomes of the attempt.
-			st.LastAttemptEpoch = target + 1 + runtimev1alpha1.DelegatedEpochs
-		}
+		// The range that it prepares for the other cell (instance.PreparedEpoch) is
+		// never used again either, whatever becomes of the attempt.
+		st.LastAttemptEpoch = target + 1 + runtimev1alpha1.DelegatedEpochs
 		// The attempt's id, never reused ([af] §4.22.1).
 		st.AttemptID = string(uuid.NewUUID())
 	}
@@ -375,9 +369,6 @@ type Cause struct {
 	Unplaced bool
 	// Cell is the target's cell, "" while it has none.
 	Cell string
-	// TargetLost: the target's host or cell is lost, whichever cause the
-	// message names. The rollback releases its grants without the dead cell.
-	TargetLost bool
 }
 
 // Attempt is what the lifecycle controller knows of an attempt in progress that
@@ -388,8 +379,6 @@ type Attempt struct {
 	Mode  computev1alpha1.MigrationMode
 	// Requested: what started the attempt still asks for it.
 	Requested bool
-	// SourceGone: the source epoch's instance is gone.
-	SourceGone bool
 	// SourceRecovery is the source epoch's recovery trigger, "" if none.
 	SourceRecovery Ending
 	// MissingCell is the cell hint that names no cell, "" without one.
@@ -494,7 +483,7 @@ func (a Attempt) Deadline() time.Time {
 }
 
 // RollbackCause returns why a rolls back (migration spec §3.8), or false
-// while it goes on. In order: the source gone, the source epoch's recovery,
+// while it goes on. In order: the source epoch's recovery,
 // the target lost, or its cell out of reach (offline), the target refusing the attempt (TargetRefused: no
 // hand-off while it holds), the trigger gone (cancel), a cell hint that names no
 // cell, Migrate Failed or Cancelled
@@ -506,16 +495,7 @@ func RollbackCause(a Attempt) (Cause, bool) {
 	if a.SourceSucceeded() {
 		return Cause{}, false
 	}
-	cause, ok := rollbackCause(a)
-	cause.TargetLost = ok && a.TargetLost != ""
-	return cause, ok
-}
-
-// rollbackCause is RollbackCause but for the lost target it records.
-func rollbackCause(a Attempt) (Cause, bool) {
 	switch {
-	case a.SourceGone:
-		return Cause{Message: "the source instance is gone"}, true
 	case a.SourceRecovery != "":
 		return Cause{Message: fmt.Sprintf("the source epoch is being recovered (%s)", a.SourceRecovery)}, true
 	case a.TargetLost != "":

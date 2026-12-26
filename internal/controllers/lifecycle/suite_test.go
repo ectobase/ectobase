@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package lifecycle_test runs the lifecycle controllers against central with
-// the instance controller and the fake network provider, which enforces
-// network Fences. No scheduler, broker or volumeprovider runs: specs play the
-// broker (its reflected conditions and its finalizer, under its field
+// the instance controller and testenv.Delegates, the providers of the pool dpool and the
+// plugin dnet. No scheduler or broker runs: specs play the
+// broker (what the cells report, and its finalizer, under its field
 // manager) and the scheduler where they need them.
 package lifecycle_test
 
@@ -12,7 +12,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,17 +31,16 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/eri/capability"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/internal/testnetwork"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -67,10 +65,7 @@ const (
 var (
 	ctx       = context.Background()
 	k8sClient client.Client
-	network   *testnetwork.Network
 	delegates *testenv.Delegates
-	// upool is the provider of VolumePool upool, for the specs that play it.
-	upool client.Client
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
 	// hostAddress is host(1)'s storage-network address in the current spec,
@@ -95,16 +90,8 @@ var _ = BeforeSuite(func() {
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
 	testenv.CreateCellNamespaces(ctx, k8sClient, "ectobase-cell")
-	for name, recovery := range map[string]*computev1alpha1.MachineClassRecovery{"small": nil, "delegated": {Delegated: true}} {
-		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  recovery,
-			},
-		})).To(Succeed())
-	}
 	for name, modes := range map[string][]computev1alpha1.MigrationMode{
+		"small":   {computev1alpha1.MigrationModeLive, computev1alpha1.MigrationModeOffline},
 		"offline": {computev1alpha1.MigrationModeOffline},
 		"pinned":  {},
 	} {
@@ -137,16 +124,10 @@ var _ = BeforeSuite(func() {
 		CellGrace: cellGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
-	// The network provider of every Machine's interfaces, and the enforcer of
-	// their Fences.
-	network = testnetwork.Start(k8sClient, cfg, "evpn")
-	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
-	// The providers of the delegated Machines.
+	// The providers of the Machines.
 	delegates = testenv.StartDelegates(ctx, k8sClient, cfg, "delegates")
 	delegates.Pool(ctx, "dpool")
 	delegates.Plugin(ctx, "dnet")
-	upool, err = client.New(testenv.RegisterVolumePool(ctx, k8sClient, cfg, "upool", "upool"), client.Options{Scheme: scheme})
-	Expect(err).NotTo(HaveOccurred())
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(cellGrace)
 })
@@ -157,6 +138,7 @@ var _ = BeforeEach(func() {
 	specs++
 	home = nil
 	hostAddress = address(1)
+	DeferCleanup(delegates.Hold, (func(testenv.DelegateStep, client.Object) bool)(nil))
 })
 
 // host names the current spec's host n, and address is an address of its own, in
@@ -236,67 +218,122 @@ func connectedCell(name string, ranges ...string) (cc *computev1alpha1.ComputeCe
 
 func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-// newMachine creates the Machine web of class with the interface eth0 and
-// waits until the instance controller expanded its epoch 1.
-func newMachine(class string) *computev1alpha1.Machine {
-	return newMachineNamed("web", class)
+// newVolume creates the Volume name, placed in dpool.
+func newVolume(name string) *storagev1alpha1.Volume {
+	GinkgoHelper()
+	vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+		Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}}
+	Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+	Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().
+		WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
+	return vol
 }
 
-// newMachineNamed creates the Machine name of class with the interface eth0,
-// as mutate leaves it, and waits until the instance controller expanded its
-// epoch 1.
-func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine)) *computev1alpha1.Machine {
-	m := &computev1alpha1.Machine{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-		Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
-		},
-	}
+// machineNamed creates the Machine name of class with the volume root, which is the Volume
+// name-root, and the interface eth0, as mutate leaves it.
+func machineNamed(name, class string, mutate ...func(*computev1alpha1.Machine)) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
+	GinkgoHelper()
+	vol := newVolume(name + "-root")
+	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
+		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
+	}}
 	for _, f := range mutate {
 		f(m)
 	}
 	Expect(k8sClient.Create(ctx, m)).To(Succeed())
-	Eventually(func(g Gomega) {
-		g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		g.Expect(k8sClient.Get(ctx, key(name+".e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{}
-		g.Expect(k8sClient.Get(ctx, key(name+".e1.eth0"), na)).To(Succeed())
-		g.Expect(na.Status.Phase).NotTo(BeEmpty(), "the network provider constrained the grant, its liveMigration included")
-	}).Should(Succeed())
+	return m, vol
+}
+
+// machine is machineNamed for web of class small.
+func machine() (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
+	GinkgoHelper()
+	return machineNamed("web", "small")
+}
+
+// newMachine is machine once its first range is Active. newMachineNamed is that of
+// machineNamed.
+func newMachine() *computev1alpha1.Machine {
+	GinkgoHelper()
+	return newMachineNamed("web", "small")
+}
+
+func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine)) *computev1alpha1.Machine {
+	GinkgoHelper()
+	m, _ := machineNamed(name, class, mutate...)
+	instanceIn(name+".e1", runtimev1alpha1.DelegationPhaseActive)
 	return m
 }
 
-// noWayToCutOff is what the network says of a Fence after networkCutsOffNoHost.
-const noWayToCutOff = "does not declare subject-fencing"
-
-// networkCutsOffNoHost has the plugin evpn declare no more that it can cut off a lost
-// host, until the end of the spec. A grant that exists keeps what its class asked for.
-func networkCutsOffNoHost() {
+// instanceIn waits until the delegation of the assignment name is in phase.
+func instanceIn(name string, phase runtimev1alpha1.DelegationPhase) *runtimev1alpha1.MachineInstance {
 	GinkgoHelper()
-	declares := func(value string, cuts bool) {
-		network.Backend.SetCapability(capability.SubjectFencing, value)
-		Eventually(func(g Gomega) {
-			p := &networkingv1alpha1.NetworkPlugin{}
-			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: network.Plugin}, p)).To(Succeed())
-			g.Expect(networkingv1alpha1.CutsOffHosts(p.Status.Capabilities)).To(Equal(cuts))
-		}).WithTimeout(time.Minute).Should(Succeed())
-	}
-	declares("", false)
-	DeferCleanup(declares, "true", true)
+	a := &runtimev1alpha1.MachineInstance{}
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, key(name), a)).To(Succeed())
+		g.Expect(instance.DelegationPhaseOf(a)).To(Equal(phase))
+	}).Should(Succeed())
+	return a
+}
+
+// assignment is web's at epoch, inPhase waits for its phase, and active for Active.
+func assignment(g Gomega, epoch int64) *runtimev1alpha1.MachineInstance {
+	a := &runtimev1alpha1.MachineInstance{}
+	g.Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", epoch)), a)).To(Succeed())
+	return a
+}
+
+func inPhase(epoch int64, phase runtimev1alpha1.DelegationPhase) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	return instanceIn(fmt.Sprintf("web.e%d", epoch), phase)
+}
+
+func active(epoch int64) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	return inPhase(epoch, runtimev1alpha1.DelegationPhaseActive)
+}
+
+// hold has the providers leave out steps in the current spec, until release.
+func hold(steps ...testenv.DelegateStep) {
+	spec := ns.Name
+	delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
+		return obj.GetNamespace() == spec && slices.Contains(steps, s)
+	})
+}
+
+func release() { delegates.Hold(nil) }
+
+// lists has the connected cell cc say of its host n, with address(n), whether it is lost.
+func lists(cc *computev1alpha1.ComputeCell, n int, lost bool) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+		cc.Status.Hosts = []computev1alpha1.CellHost{{Name: host(n), UID: types.UID("uid-" + host(n)), Generation: "x", Lost: lost, Addresses: []string{address(n)}}}
+		g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
+	}).Should(Succeed())
+}
+
+// onHost is what a cell says of its execution of epoch, which runs on host(n) at address(n).
+func onHost(epoch int64, n int, conditions ...*metav1ac.ConditionApplyConfiguration) *runtimeac.MachineInstanceStatusApplyConfiguration {
+	return runtimeac.MachineInstanceStatus().WithHost(host(n)).WithHostAddresses(address(n)).WithState(runtimev1alpha1.InstanceStateRunning).
+		WithExecution(runtimeac.InstanceExecution().WithEpoch(epoch).
+			WithHostRef(runtimeac.HostReference().WithName(host(n)).WithUID(types.UID("uid-" + host(n))).WithGeneration("x"))).
+		WithConditions(conditions...)
+}
+
+// heldBack is a cell's word that it starts no recovery although the host is lost, as too many
+// are (hostwatch.Brake).
+func heldBack() *metav1ac.ConditionApplyConfiguration {
+	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
+		WithReason(runtimev1alpha1.ReasonHostsLost).WithMessage("3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())
 }
 
 // asBroker applies status to the central instance name, as the broker
 // reflects its cell copy, under the broker's field manager. A copy that reports
-// a host is bound to it, and one with addresses of its host is in a cell. The interfaces of
-// one whose host is lost stay held (keepsGrants).
+// a host is bound to it, and one with addresses of its host is in a cell.
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
-	if slices.ContainsFunc(status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
-		return *c.Type == runtimev1alpha1.ConditionRecoveryRequested &&
-			(*c.Reason == runtimev1alpha1.ReasonHostLost || *c.Reason == runtimev1alpha1.ReasonHostsLost)
-	}) {
-		keepsGrants(name)
-	}
+	GinkgoHelper()
 	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
 		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)).WithGeneration("x"))
 	}
@@ -309,50 +346,16 @@ func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfigura
 	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }
 
-// requestRecovery puts RecoveryRequested=True/HostLost on the central
-// instance name, as the broker reflects the hostwatch's request: bound to
-// the lost host(1), with its address hostAddress, as a reflected address
-// always comes with the host that reports it.
-func requestRecovery(name string) {
-	requestRecoveryOn(name, host(1), hostAddress)
-}
-
-// requestRecoveryOn is requestRecovery of the central instance name on host,
-// a lost host with the addresses addrs.
-func requestRecoveryOn(name, host string, addrs ...string) {
-	requestRecoveryFor(name, host, runtimev1alpha1.ReasonHostLost, addrs...)
-}
-
-// requestRecoveryFor puts RecoveryRequested=True with reason on the central
-// instance name, bound to host with the addresses addrs, as the broker
-// reflects its cell's request: the hostwatch's for a lost host (HostLost),
-// the computelet's for a machine that terminated (Terminated).
-func requestRecoveryFor(name, host, reason string, addrs ...string) {
-	msg := "host " + host + " is lost"
-	if reason == runtimev1alpha1.ReasonTerminated {
-		msg = "the machine on host " + host + " terminated"
-	}
+// placeLost says of the central instance name, which holds a place on host(n), that the host
+// is lost, as the hostwatch does.
+func placeLost(name string, n int) {
+	GinkgoHelper()
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host).WithHostAddresses(addrs...).WithConditions(metav1ac.Condition().
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(n)).WithConditions(metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
-		WithReason(reason).WithMessage(msg).
+		WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("host "+host(n)+" is lost").
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
-}
-
-// heldBack says of the central instance name, as the broker reflects its cell's word,
-// that host(1) is lost, and that no recovery starts, as too many hosts are
-// (hostwatch.Brake).
-func heldBack(name string) {
-	GinkgoHelper()
-	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
-		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonHostsLost).
-		WithMessage("host a is lost, and 3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())))
-}
-
-// runs reports the central instance name Running on host(2).
-func runs(name string) {
-	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning))
 }
 
 // readyNow is Ready=True at the present generation of the central instance name,
@@ -442,14 +445,6 @@ func fenceOf(g Gomega, name string) *runtimev1alpha1.Fence {
 	return f
 }
 
-// releaseOf returns m's release; it fails g while there is none.
-func releaseOf(g Gomega, m *computev1alpha1.Machine) *computev1alpha1.MachineRelease {
-	got := &computev1alpha1.Machine{}
-	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-	g.Expect(got.Status.Release).NotTo(BeNil())
-	return got.Status.Release
-}
-
 // holdGrant has the broker hold the central grant name, whose host therefore
 // has to let go of it: letGrantGo is that.
 func holdGrant(name string) {
@@ -457,20 +452,6 @@ func holdGrant(name string) {
 	grant := &runtimev1alpha1.NetworkAttachment{}
 	Expect(k8sClient.Get(ctx, key(name), grant)).To(Succeed())
 	holdAsBroker(grant)
-}
-
-// keepsGrants has the broker hold the interfaces that the central instance name has, whose
-// host is lost: it lets go of nothing, so only a Fence ends its closed epoch. Held by nobody,
-// they could go before central looks again, and the epoch would be over without a Fence.
-func keepsGrants(name string) {
-	GinkgoHelper()
-	grants := &runtimev1alpha1.NetworkAttachmentList{}
-	Expect(k8sClient.List(ctx, grants, client.InNamespace(ns.Name))).To(Succeed())
-	for i := range grants.Items {
-		if g := &grants.Items[i]; strings.HasPrefix(g.Name, name+".") && g.DeletionTimestamp.IsZero() {
-			holdAsBroker(g)
-		}
-	}
 }
 
 func letGrantGo(name string) {

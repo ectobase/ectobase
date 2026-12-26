@@ -9,9 +9,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -21,7 +19,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -35,51 +32,6 @@ const w = int64(runtimev1alpha1.DelegatedEpochs)
 
 var _ = Describe("a delegated Machine", func() {
 	const poolEnforcer = runtimev1alpha1.VolumePoolEnforcerPrefix + "dpool"
-
-	newVolume := func(name string) *storagev1alpha1.Volume {
-		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}}
-		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
-		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().
-			WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
-		return vol
-	}
-
-	// machineOf creates Machine web, of class, with volume root and interface
-	// eth0; machine, of class delegated.
-	machineOf := func(class string, change ...func(*computev1alpha1.Machine)) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
-		vol := newVolume("web-root")
-		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-root"}}},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
-		}}
-		for _, c := range change {
-			c(m)
-		}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		return m, vol
-	}
-	machine := func() (*computev1alpha1.Machine, *storagev1alpha1.Volume) { return machineOf("delegated") }
-
-	assignment := func(g Gomega, epoch int64) *runtimev1alpha1.MachineInstance {
-		a := &runtimev1alpha1.MachineInstance{}
-		g.Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", epoch)), a)).To(Succeed())
-		return a
-	}
-	inPhase := func(epoch int64, phase runtimev1alpha1.DelegationPhase) *runtimev1alpha1.MachineInstance {
-		GinkgoHelper()
-		var a *runtimev1alpha1.MachineInstance
-		Eventually(func(g Gomega) {
-			a = assignment(g, epoch)
-			g.Expect(instance.DelegationPhaseOf(a)).To(Equal(phase))
-		}).Should(Succeed())
-		return a
-	}
-	active := func(epoch int64) *runtimev1alpha1.MachineInstance {
-		GinkgoHelper()
-		return inPhase(epoch, runtimev1alpha1.DelegationPhaseActive)
-	}
 
 	// movedTo checks that m runs its next delegation, at epoch next, and that nothing of epoch is left but its Fence.
 	movedTo := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch, next int64) {
@@ -120,20 +72,6 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
 		}).Should(Succeed())
 	}
-
-	hold := func(steps ...testenv.DelegateStep) {
-		spec := ns.Name
-		delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
-			for _, step := range steps {
-				if s == step && obj.GetNamespace() == spec {
-					return true
-				}
-			}
-			return false
-		})
-		DeferCleanup(delegates.Hold, (func(testenv.DelegateStep, client.Object) bool)(nil))
-	}
-	release := func() { delegates.Hold(nil) }
 
 	gives := place // a place, to an instance that holds one
 	place := func(cc *computev1alpha1.ComputeCell) {
@@ -186,32 +124,19 @@ var _ = Describe("a delegated Machine", func() {
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
 		})
 
-		// onHost has the assignment's execution bound to host(1), which its cell lists as
-		// lost or not. reports changes that.
-		ref := func() runtimev1alpha1.HostReference {
-			return runtimev1alpha1.HostReference{Name: host(1), UID: "uid-1", Generation: "x"}
-		}
-		reports := func(cc *computev1alpha1.ComputeCell, lost bool) {
-			GinkgoHelper()
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
-				cc.Status.Hosts = []computev1alpha1.CellHost{{Name: ref().Name, UID: ref().UID, Generation: ref().Generation, Lost: lost, Addresses: []string{address(1)}}}
-				g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
-			}).Should(Succeed())
-		}
-		onHost := func(lost bool) *computev1alpha1.ComputeCell {
+		// placed has the assignment in a cell that never connected, where it runs on host(1).
+		placed := func(lost bool) *computev1alpha1.ComputeCell {
 			GinkgoHelper()
 			active(1)
 			cc := testenv.CreateCell(ctx, k8sClient, "hosts-"+ns.Name, nil, hostRange())
 			place(cc)
-			reports(cc, lost)
-			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)).WithExecution(runtimeac.InstanceExecution().WithEpoch(2).
-				WithHostRef(runtimeac.HostReference().WithName(ref().Name).WithUID(ref().UID).WithGeneration(ref().Generation))))
+			lists(cc, 1, lost)
+			asBroker("web.e1", onHost(2, 1))
 			return cc
 		}
 		It("asks its cell for nothing, and requires the exclusion of its lost host", func() {
 			m, vol := machine()
-			onHost(true) // a cell that never connected
+			placed(true) // a cell that never connected
 			Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed(), "its cell recovers it by itself")
 			annotate(m, "1")
 			Eventually(func(g Gomega) {
@@ -226,7 +151,7 @@ var _ = Describe("a delegated Machine", func() {
 		// Security review, finding 2.
 		It("asks its cell for nothing either if that names a host that is not in its list", func() {
 			m, vol := machine()
-			cc := onHost(false)
+			cc := placed(false)
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
 				cc.Status.Hosts = nil
@@ -239,7 +164,7 @@ var _ = Describe("a delegated Machine", func() {
 
 		It("requires nothing of a host that works for others", func() {
 			m, vol := machine()
-			onHost(false)
+			placed(false)
 			annotate(m, "1")
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
@@ -249,21 +174,34 @@ var _ = Describe("a delegated Machine", func() {
 			movedOn(m, vol, 1)
 		})
 
-		It("has the open Fence require the exclusion of its host once that is lost", func() {
-			hold(testenv.StepFence("dnet"), testenv.StepFence(poolEnforcer))
+		It("has the open Fence require the exclusion of its host once that is lost, and what a backend did before does not count", func() {
+			hold(testenv.StepFence(poolEnforcer))
 			m, vol := machine()
-			cc := onHost(false)
+			cc := placed(false)
 			annotate(m, "1")
-			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeFalse()) }).Should(Succeed())
-			reports(cc, true)
-			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeTrue()) }).Should(Succeed())
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
+				g.Expect(runtimev1alpha1.EnforcerStatus(f, "dnet")).NotTo(BeNil())
+			}).Should(Succeed())
+			hold(testenv.StepFence("dnet"))
+			lists(cc, 1, true)
+			waits := func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+				missing, _ := lifecycle.Unenforced(f)
+				g.Expect(missing).To(ConsistOf("dnet"), "its word was about the Fence as it was")
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}
+			Eventually(waits).Should(Succeed())
+			Consistently(waits).WithTimeout(time.Second).Should(Succeed())
 			release()
 			movedOn(m, vol, 1)
 		})
 
 		It("waits for the operator's word on the cell if that is Lost", func() {
 			m, vol := machine()
-			cc := onHost(true)
+			cc := placed(true)
 			loss := "loss-" + ns.Name
 			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
 			annotate(m, "1")
@@ -382,7 +320,7 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
 		}).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed(), "no fall-back to an undelegated epoch")
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
 		delegates.Says(ctx, "dnet", true, true)
 		movedOn(m, vol, 1)
 	})
@@ -443,19 +381,11 @@ var _ = Describe("a delegated Machine", func() {
 	})
 
 	Describe("with the reschedule annotation", func() {
-		// onHost reports the execution of epoch on host n, which its connected cell cc lists.
-		onHost := func(cc *computev1alpha1.ComputeCell, epoch int64, n int, lost bool, conditions ...*metav1ac.ConditionApplyConfiguration) {
+		// runsOn reports the execution of epoch on host(n), which its connected cell cc lists.
+		runsOn := func(cc *computev1alpha1.ComputeCell, epoch int64, n int, lost bool, conditions ...*metav1ac.ConditionApplyConfiguration) {
 			GinkgoHelper()
-			ref := runtimev1alpha1.HostReference{Name: host(n), UID: types.UID("uid-" + host(n)), Generation: "x"}
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
-				cc.Status.Hosts = []computev1alpha1.CellHost{{Name: ref.Name, UID: ref.UID, Generation: ref.Generation, Lost: lost, Addresses: []string{address(n)}}}
-				g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
-			}).Should(Succeed())
-			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(ref.Name).WithHostAddresses(address(n)).WithState(runtimev1alpha1.InstanceStateRunning).
-				WithExecution(runtimeac.InstanceExecution().WithEpoch(epoch).
-					WithHostRef(runtimeac.HostReference().WithName(ref.Name).WithUID(ref.UID).WithGeneration(ref.Generation))).
-				WithConditions(conditions...))
+			lists(cc, n, lost)
+			asBroker("web.e1", onHost(epoch, n, conditions...))
 		}
 		recorded := func(g Gomega, m *computev1alpha1.Machine) *computev1alpha1.MachineReschedule {
 			got := &computev1alpha1.Machine{}
@@ -486,16 +416,16 @@ var _ = Describe("a delegated Machine", func() {
 						HaveField("Message", "in cell "+cc.Name+": "+what)))
 				}).Should(Succeed())
 			}
-			onHost(cc, 3, 2, false, says(runtimev1alpha1.ReasonReleaseUnsure, "host 1 was not sure"))
+			runsOn(cc, 3, 2, false, says(runtimev1alpha1.ReasonReleaseUnsure, "host 1 was not sure"))
 			shows("host 1 was not sure")
-			onHost(cc, 4, 1, false, says(runtimev1alpha1.ReasonMemoryDropped, "host 2 did not confirm"))
+			runsOn(cc, 4, 1, false, says(runtimev1alpha1.ReasonMemoryDropped, "host 2 did not confirm"))
 			shows("host 2 did not confirm")
 			noFence(Default, "web.e1")
 		})
 
 		DescribeTable("moves as planned while its host works", func(says ...*metav1ac.ConditionApplyConfiguration) {
 			m, _, cc := start()
-			onHost(cc, 2, 1, false, says...)
+			runsOn(cc, 2, 1, false, says...)
 			reschedule(m, "a")
 			Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
 			expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "")
@@ -511,7 +441,7 @@ var _ = Describe("a delegated Machine", func() {
 			m, vol, cc := start()
 			held := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonHostsLost).WithMessage("3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())
-			onHost(cc, 2, 1, true, held)
+			runsOn(cc, 2, 1, true, held)
 			waits := func(g Gomega) {
 				g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
 				noFence(g, "web.e1")
@@ -536,10 +466,10 @@ var _ = Describe("a delegated Machine", func() {
 				return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 					WithReason(reason).WithMessage(message).WithLastTransitionTime(metav1.Now())
 			}
-			onHost(cc, 2, 1, true, says(runtimev1alpha1.ReasonHostsLost, "3 of the cell's 4 hosts are lost"))
+			runsOn(cc, 2, 1, true, says(runtimev1alpha1.ReasonHostsLost, "3 of the cell's 4 hosts are lost"))
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonHostsLost)) }).Should(Succeed())
 
-			onHost(cc, 2, 1, true, says(runtimev1alpha1.ReasonWaitingForFence, "annotate that Fence"))
+			runsOn(cc, 2, 1, true, says(runtimev1alpha1.ReasonWaitingForFence, "annotate that Fence"))
 			waits := func(g Gomega) {
 				g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", computev1alpha1.ReasonFencing),
 					HaveField("Message", "in cell "+cc.Name+": annotate that Fence"))))
@@ -548,7 +478,7 @@ var _ = Describe("a delegated Machine", func() {
 			Eventually(waits).Should(Succeed())
 			Consistently(waits).WithTimeout(time.Second).Should(Succeed())
 
-			onHost(cc, 3, 2, false)
+			runsOn(cc, 3, 2, false)
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
 		})
 
@@ -556,7 +486,7 @@ var _ = Describe("a delegated Machine", func() {
 			m, _, cc := start()
 			back := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonHostFencingUnavailable).WithMessage("epoch 1 waits for its lost host to come back").WithLastTransitionTime(metav1.Now())
-			onHost(cc, 2, 1, true, back)
+			runsOn(cc, 2, 1, true, back)
 			waits := func(g Gomega) {
 				g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Reason", computev1alpha1.ReasonHostFencingUnavailable),
 					HaveField("Message", "epoch 1 waits for its lost host to come back"))))
@@ -583,7 +513,7 @@ var _ = Describe("a delegated Machine", func() {
 		// dnet has no way to cut off a host.
 		fenced := "fenced-" + ns.Name
 		testenv.CreateNetworkClass(ctx, k8sClient, fenced, "dnet", networkingv1alpha1.HostFencingRequired)
-		m, _ := machineOf("delegated", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = fenced })
+		m, vol := machineNamed("web", "small", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = fenced })
 		active(1)
 		hold(testenv.StepFence("dnet")) // it would enforce any Fence
 		cc, _ := connectedCell("hosts-"+ns.Name, hostRange())
@@ -610,6 +540,10 @@ var _ = Describe("a delegated Machine", func() {
 		}
 		Eventually(waits).Should(Succeed())
 		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("the network taking the operator's word on the Fence")
+		release()
+		movedOn(m, vol, 1)
 	},
 		Entry("nobody does yet"),
 		Entry("its cell does, and its list of hosts is older", metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
@@ -1160,15 +1094,4 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(epochOf(Default, m)).To(Equal(int64(1)))
 	})
 
-	It("is a matter of its class: any other Machine is recovered as before", func() {
-		m := newMachine("small")
-		requestRecovery("web.e1")
-		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.DelegatedUpToEpoch).To(BeZero())
-			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
-		}).Should(Succeed())
-		got := &computev1alpha1.Machine{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-		Expect(got.Status.DelegatedUpToEpoch).To(BeZero())
-	})
 })

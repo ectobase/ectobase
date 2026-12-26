@@ -88,7 +88,7 @@ func TestGrantNamesAreUnambiguous(t *testing.T) {
 }
 
 func TestExpandInstance(t *testing.T) {
-	assertJSON(t, ExpandInstance(testMachine(), 2, testClass(), nil), `{
+	assertJSON(t, ExpandInstance(testMachine(), 2, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}), `{
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {
@@ -111,7 +111,7 @@ func TestExpandInstance(t *testing.T) {
 		"spec": {
 			"machineRef": {"name": "web-0", "uid": "m-uid"},
 			"epoch": 2,
-			"role": "Active",
+			"role": "Assignment",
 			"power": "On",
 			"class": {"name": "small", "resources": {"cpu": "2", "memory": "4Gi"}},
 			"cellSelector": {"matchLabels": {"zone": "a"}},
@@ -242,8 +242,8 @@ func TestExpandGrantsVolumes(t *testing.T) {
 }
 
 func TestExpandIsDeterministic(t *testing.T) {
-	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), nil))
-	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), nil))
+	a, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}))
+	b, _ := json.Marshal(ExpandInstance(testMachine(), 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}))
 	if string(a) != string(b) {
 		t.Fatalf("ExpandInstance is not deterministic:\n%s\n%s", a, b)
 	}
@@ -258,22 +258,22 @@ func TestExpandIsDeterministic(t *testing.T) {
 
 func TestExpandInstancePower(t *testing.T) {
 	m := testMachine()
-	if got := *ExpandInstance(m, 1, testClass(), nil).Spec.Power; got != runtimev1alpha1.PowerOn {
+	if got := *ExpandInstance(m, 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}).Spec.Power; got != runtimev1alpha1.PowerOn {
 		t.Fatalf("power of a Machine without one = %q, want On", got)
 	}
 	m.Spec.Power = computev1alpha1.PowerOff
-	if got := *ExpandInstance(m, 1, testClass(), nil).Spec.Power; got != runtimev1alpha1.PowerOff {
+	if got := *ExpandInstance(m, 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment}).Spec.Power; got != runtimev1alpha1.PowerOff {
 		t.Fatalf("power = %q, want Off", got)
 	}
 }
 
 func TestExpandInstanceCarriesThePreviousCell(t *testing.T) {
-	got := ExpandInstance(testMachine(), 2, testClass(), &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"})
+	got := ExpandInstance(testMachine(), 2, testClass(), InstanceOptions{PreviousCell: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}})
 	if p := got.Spec.PreviousCellRef; p == nil || *p.Name != "cell-a" || *p.UID != "c1" {
 		t.Fatalf("previousCellRef = %+v, want cell-a (c1)", p)
 	}
 
-	first := ExpandInstance(testMachine(), 1, testClass(), nil)
+	first := ExpandInstance(testMachine(), 1, testClass(), InstanceOptions{Role: runtimev1alpha1.RoleAssignment})
 	if first.Spec.PreviousCellRef != nil {
 		t.Fatalf("an instance without a previous cell got %+v", first.Spec.PreviousCellRef)
 	}

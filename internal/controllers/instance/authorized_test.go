@@ -47,31 +47,26 @@ func TestVolumesAuthorized(t *testing.T) {
 
 	m := testMachine()
 	now := metav1.NewTime(time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC))
-	got := ProjectStatusWith(m, nil, VolumesReady(nil), nil, refused, now)
+	got := project(m, nil, VolumesReady(nil), nil, refused, now)
 	if got == nil || len(got.Status.Conditions) != 2 || *got.Status.Conditions[0].Status != metav1.ConditionTrue ||
 		*got.Status.Conditions[1].Type != computev1alpha1.ConditionVolumesAuthorized {
-		t.Fatalf("ProjectStatusWith = %+v", got)
+		t.Fatalf("projectStatus = %+v", got)
 	}
 	shown := m.DeepCopy()
 	shown.Status.State = computev1alpha1.MachineStatePending
 	meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionVolumesReady, Status: metav1.ConditionTrue,
 		Reason: computev1alpha1.ReasonVolumesReady, Message: VolumesReady(nil).Message, LastTransitionTime: now})
 	meta.SetStatusCondition(&shown.Status.Conditions, *refused)
-	if got := ProjectStatusWith(shown, nil, VolumesReady(nil), nil, refused, now); got != nil {
-		t.Errorf("ProjectStatusWith of a Machine showing it = %+v, want nil", got)
+	if got := project(shown, nil, VolumesReady(nil), nil, refused, now); got != nil {
+		t.Errorf("projectStatus of a Machine showing it = %+v, want nil", got)
 	}
-	if got := ProjectStatusWith(shown, nil, VolumesReady(nil), nil, nil, now); got == nil || len(got.Status.Conditions) != 1 {
-		t.Errorf("ProjectStatusWith once authorized = %+v, want VolumesAuthorized left out", got)
-	}
-	shown.Status.State, shown.Status.Host = computev1alpha1.MachineStateRunning, "host-1"
-	if got := ProjectFenced(shown, nil); got == nil || len(got.Status.Conditions) != 2 {
-		t.Errorf("ProjectFenced = %+v, want the conditions as shown", got)
+	if got := project(shown, nil, VolumesReady(nil), nil, nil, now); got == nil || len(got.Status.Conditions) != 1 {
+		t.Errorf("projectStatus once authorized = %+v, want VolumesAuthorized left out", got)
 	}
 }
 
 // TestStatusKeepsEveryCondition: an instance without a host, a refused
-// volume and a network problem show at once, and a fenced epoch's frozen
-// status keeps them all.
+// volume and a network problem show at once.
 func TestStatusKeepsEveryCondition(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC))
 	want := []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady, computev1alpha1.ConditionHostScheduled, computev1alpha1.ConditionVolumesAuthorized}
@@ -79,25 +74,13 @@ func TestStatusKeepsEveryCondition(t *testing.T) {
 		Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "no host fits"}}}}
 	refused := &metav1.Condition{Type: computev1alpha1.ConditionVolumesAuthorized, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonIntegrityIncident, Message: "volume data: incident 7"}
 	m := testMachine()
-	got := ProjectStatusWith(m, inst, VolumesReady(nil), &metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonClassNotFound, Message: "interface eth0"}, refused, now)
+	got := project(m, inst, VolumesReady(nil), &metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonClassNotFound, Message: "interface eth0"}, refused, now)
 	if got == nil || len(got.Status.Conditions) != len(want) {
-		t.Fatalf("ProjectStatusWith = %+v, want %v", got, want)
+		t.Fatalf("projectStatus = %+v, want %v", got, want)
 	}
-	shown := m.DeepCopy()
-	shown.Status.State, shown.Status.Host = computev1alpha1.MachineStateRunning, "host-1"
 	for i, c := range got.Status.Conditions {
 		if *c.Type != want[i] {
 			t.Errorf("condition %d = %s, want %s", i, *c.Type, want[i])
-		}
-		meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message, LastTransitionTime: now})
-	}
-	fenced := ProjectFenced(shown, nil)
-	if fenced == nil || len(fenced.Status.Conditions) != len(want) {
-		t.Fatalf("ProjectFenced = %+v, want %v kept", fenced, want)
-	}
-	for i, c := range fenced.Status.Conditions {
-		if *c.Type != want[i] {
-			t.Errorf("fenced: condition %d = %s, want %s", i, *c.Type, want[i])
 		}
 	}
 }

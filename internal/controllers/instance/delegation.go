@@ -35,22 +35,9 @@ const ineligibleRetry = 15 * time.Second
 // not answer for.
 const FinalizerRelease = "compute.ectobase.dev/fence-release"
 
-// startsDelegated reports whether m, which has no epoch yet, is of a class
-// that asks for delegation. The class is read past the cache: one that a
-// lagging cache shows without it, or not at all, would start the Machine
-// undelegated for good.
-func (r *Reconciler) startsDelegated(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
-	class := &computev1alpha1.MachineClass{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: m.Spec.MachineClassRef.Name}, class); err != nil {
-		return false, fmt.Errorf("getting machine class %q: %w", m.Spec.MachineClassRef.Name, err)
-	}
-	return class.Spec.Recovery != nil && class.Spec.Recovery.Delegated, nil
-}
-
-// startDelegated takes the first epoch of the delegated Machine m, and its
-// range, in one write, once m is held and can be delegated. Until then it
-// takes no epoch and says why. It never starts m undelegated.
-func (r *Reconciler) startDelegated(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, bool, error) {
+// start takes the first epoch of m, and its range, in one write, once m is held and can be
+// delegated. Until then it takes no epoch and says why.
+func (r *Reconciler) start(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, bool, error) {
 	epoch := NextEpoch(m)
 	refused, err := r.Ineligible(ctx, m, epoch)
 	if err != nil {
@@ -319,13 +306,10 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	if existing == nil {
 		existing = &runtimev1alpha1.MachineInstance{}
 	}
-	opts, err := r.activeOptions(ctx, m, epoch, existing, a != nil)
+	opts, err := r.carried(ctx, m, existing, a != nil)
 	if err != nil {
 		return nil, err
 	}
-	// The cell picks the host. Of a live migration it needs what its target does.
-	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell, AvoidCells: opts.AvoidCells,
-		MigrationGroup: opts.MigrationGroup, ReceiveAttemptID: opts.ReceiveAttemptID}
 	delegation := runtimeac.EpochDelegation().WithUpToEpoch(m.Status.DelegatedUpToEpoch)
 	if d := existing.Spec.Delegation; d != nil && d.From != nil {
 		delegation.WithFrom(runtimeac.DelegationSource().WithAssignmentUID(d.From.AssignmentUID))
@@ -339,7 +323,7 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	}
 	listed := m.DeepCopy()
 	listed.Spec.Volumes, listed.Spec.Interfaces = volumes, interfaces
-	inst := ExpandInstanceWith(listed, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerDelegation)
+	inst := ExpandInstance(listed, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerDelegation)
 	inst.Spec.WithDelegation(delegation)
 	if a != nil {
 		// Never create it again: its delegation may have ended meanwhile.
@@ -500,7 +484,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			issue(reason, "%s", message)
 			continue
 		}
-		g, unavailable, err := r.allocate(ctx, m, client.ObjectKeyFromObject(vol), runtimev1alpha1.DelegatedEpochs)
+		g, unavailable, err := r.allocate(ctx, m, client.ObjectKeyFromObject(vol))
 		if err != nil {
 			return nil, err
 		}
@@ -660,7 +644,7 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 		}
 		return d
 	}
-	netGrants, volGrants := ExpandGrantsWith(m, a.Spec.Epoch, a.UID, vols, nets, runtimev1alpha1.GrantModeActive)
+	netGrants, volGrants := ExpandGrants(m, a.Spec.Epoch, a.UID, vols, nets)
 	for _, na := range netGrants {
 		na.WithFinalizers(runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation)
 		na.Spec.WithDelegation(delegation(*na.Name, a.Spec.Delegation.UpToEpoch, func(s Subject) bool { return s.Interface == *na.Spec.Interface }))

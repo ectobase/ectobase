@@ -210,14 +210,12 @@ func TestEpochStatus(t *testing.T) {
 }
 
 // TestEpochRange pins that every write of the epoch carries the end of its
-// range: a new one with a delegated Machine's next epoch, else what it shows.
+// range: a new one with the next epoch, else what the Machine shows.
 func TestEpochRange(t *testing.T) {
 	now := metav1.Now()
 	for name, tc := range map[string]struct{ epoch, upTo, next, want int64 }{
-		"the epoch after a delegated one is delegated": {1, 1001, 1002, 2002},
-		"the same epoch keeps its range":               {1, 1001, 1, 1001},
-		"never delegated":                              {1, 0, 2, 0},
-		"not delegated, above an earlier range":        {1002, 1001, 1003, 1001},
+		"the next epoch has a range of its own": {1, 1001, 1002, 2002},
+		"the same epoch keeps its range":        {1, 1001, 1, 1001},
 	} {
 		m := migratingMachine(nil)
 		m.Status.Epoch, m.Status.DelegatedUpToEpoch = tc.epoch, tc.upTo
@@ -229,48 +227,5 @@ func TestEpochRange(t *testing.T) {
 				t.Errorf("%s: %s wrote %d, want %d", name, writer, ptr.Deref(got, 0), tc.want)
 			}
 		}
-	}
-}
-
-// TestSourceCannotAnswer pins when a rollback waiting for its source's
-// answer tells the operator to recover the Machine: the source instance is
-// gone, or its computelet holds it (Superseded, or Invalid at its generation)
-// and so reports nothing more.
-func TestSourceCannotAnswer(t *testing.T) {
-	ready := func(status metav1.ConditionStatus, reason string, observed int64) *runtimev1alpha1.MachineInstance {
-		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Generation: 4}}
-		if reason != "" {
-			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: status, Reason: reason, ObservedGeneration: observed}}
-		}
-		return inst
-	}
-	remedy := computev1alpha1.AnnotationRecover + "=2"
-	for _, tt := range []struct {
-		name   string
-		source *runtimev1alpha1.MachineInstance
-		want   []string
-	}{
-		{name: "gone", want: []string{"the source instance is gone", remedy}},
-		{name: "superseded", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonSuperseded, 3), want: []string{"Superseded", remedy}},
-		{name: "invalid", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 4), want: []string{"Invalid", remedy}},
-		{name: "invalid at an older generation", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 3)},
-		{name: "not ready for another reason", source: ready(metav1.ConditionFalse, runtimev1alpha1.ReasonConflict, 4)},
-		{name: "ready", source: ready(metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 4)},
-		{name: "no report", source: ready("", "", 0)},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			got := SourceCannotAnswer(tt.source, 2)
-			if len(tt.want) == 0 {
-				if got != "" {
-					t.Fatalf("SourceCannotAnswer = %q, want none", got)
-				}
-				return
-			}
-			for _, w := range tt.want {
-				if !strings.Contains(got, w) {
-					t.Errorf("SourceCannotAnswer = %q, want it to contain %q", got, w)
-				}
-			}
-		})
 	}
 }

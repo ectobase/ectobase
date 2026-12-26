@@ -28,7 +28,7 @@ func TestAMachineSaysWhyItsInstanceIsNotReady(t *testing.T) {
 	// after is m once got was applied to it, and says its InstanceReady.
 	after := func(m *computev1alpha1.Machine, i *runtimev1alpha1.MachineInstance) (*computev1alpha1.Machine, *metav1.Condition) {
 		t.Helper()
-		got := ProjectStatusWith(m, i, VolumesReady(nil), nil, nil, now)
+		got := project(m, i, VolumesReady(nil), nil, nil, now)
 		if got == nil {
 			t.Fatal("nothing is written")
 		}
@@ -38,7 +38,7 @@ func TestAMachineSaysWhyItsInstanceIsNotReady(t *testing.T) {
 			meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason,
 				Message: *c.Message, ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: now})
 		}
-		if again := ProjectStatusWith(shown, i, VolumesReady(nil), nil, nil, now); again != nil {
+		if again := project(shown, i, VolumesReady(nil), nil, nil, now); again != nil {
 			t.Fatalf("written again: %+v", again)
 		}
 		return shown, meta.FindStatusCondition(shown.Status.Conditions, computev1alpha1.ConditionInstanceReady)
@@ -61,17 +61,6 @@ func TestAMachineSaysWhyItsInstanceIsNotReady(t *testing.T) {
 	} {
 		if _, c := after(shown, i); c != nil {
 			t.Errorf("%s: InstanceReady = %+v, want none", name, c)
-		}
-	}
-
-	shown.Status.State, shown.Status.Host = computev1alpha1.MachineStateRunning, "host-1"
-	got := ProjectFenced(shown, nil)
-	if got == nil {
-		t.Fatal("the earlier epoch's state stays at a fenced epoch")
-	}
-	for _, c := range got.Status.Conditions {
-		if *c.Type == computev1alpha1.ConditionInstanceReady {
-			t.Errorf("a fenced epoch shows an earlier one's reason: %+v", c)
 		}
 	}
 }

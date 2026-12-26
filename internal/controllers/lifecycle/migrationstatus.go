@@ -82,38 +82,6 @@ func StoppingMessage(st *computev1alpha1.MachineMigrationStatus) string {
 	return msg
 }
 
-// SourceCannotAnswer returns why the source of a rollback waiting for its
-// answer, source (nil if gone) at epoch, can give none, naming the recover
-// annotation that moves the Machine on, or "" while it can. A gone source
-// instance reports nothing. Nor does one its computelet holds (Ready=False
-// Superseded, or Invalid at its generation, as computelet.Held decides): the
-// computelet calls its host no more, so no answer for the withdrawn endpoint
-// comes. Neither shows a recovery trigger of its own.
-func SourceCannotAnswer(source *runtimev1alpha1.MachineInstance, epoch int64) string {
-	var why string
-	switch c := readyOf(source); {
-	case source == nil:
-		why = "the source instance is gone"
-	case c == nil || c.Status != metav1.ConditionFalse:
-		return ""
-	case c.Reason == runtimev1alpha1.ReasonSuperseded,
-		c.Reason == runtimev1alpha1.ReasonInvalid && c.ObservedGeneration == source.Generation:
-		why = fmt.Sprintf("the source instance is held (%s), so its computelet reports no more", c.Reason)
-	default:
-		return ""
-	}
-	return fmt.Sprintf("%s, and only its report could tell whether the Machine was handed over: an operator can annotate %s=%d to recover the Machine",
-		why, computev1alpha1.AnnotationRecover, epoch)
-}
-
-// readyOf returns inst's Ready condition, nil if it has none or inst is nil.
-func readyOf(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
-	if inst == nil {
-		return nil
-	}
-	return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
-}
-
 // MigrationBlocked is the Migration condition of a Machine asked to migrate
 // that cannot: why names the level that refuses.
 func MigrationBlocked(why string) metav1.Condition {

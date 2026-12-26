@@ -12,84 +12,46 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-func TestDecide(t *testing.T) {
-	for why, want := range map[Ending]Action{
-		EndingHostLost: FenceThenAdvance, EndingCellLost: FenceThenAdvance, EndingManual: FenceThenAdvance,
-		EndingTerminated: ReleaseThenAdvance, EndingBindingChanged: ReleaseThenAdvance, EndingMemoryDropped: ReleaseThenAdvance,
+func TestRecoveryAsked(t *testing.T) {
+	for _, tt := range []struct {
+		name, annotation string
+		epoch            int64
+		want             bool
+	}{
+		{"nothing", "", 1, false},
+		{"it names the epoch", "2", 2, true},
+		{"it names an earlier epoch", "1", 2, false},
+		{"it is no number", "now", 2, false},
+		{"it names epoch 0 of a Machine not yet initialised", "0", 0, false},
 	} {
-		if got := Decide(why); got != want {
-			t.Errorf("Decide(%q) = %v, want %v", why, got, want)
+		m := &computev1alpha1.Machine{Status: computev1alpha1.MachineStatus{Epoch: tt.epoch}}
+		if tt.annotation != "" {
+			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: tt.annotation}
+		}
+		if got := RecoveryAsked(m); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
 
-func TestTrigger(t *testing.T) {
-	machine := func(epoch int64, annotation string) *computev1alpha1.Machine {
-		m := &computev1alpha1.Machine{Status: computev1alpha1.MachineStatus{Epoch: epoch}}
-		if annotation != "" {
-			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: annotation}
-		}
-		return m
-	}
-	requested := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
-		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost,
-	}}}}
-	notRequested := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
-		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionFalse, Reason: "Returned",
-	}}}}
-	requestedFor := func(reason string) *runtimev1alpha1.MachineInstance {
-		return &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+// TestRequestedReason: only a reason that this controller knows says that the host is alive.
+func TestRequestedReason(t *testing.T) {
+	for reason, want := range map[string]Ending{
+		runtimev1alpha1.ReasonHostLost:       EndingHostLost,
+		runtimev1alpha1.ReasonTerminated:     EndingTerminated,
+		runtimev1alpha1.ReasonBindingChanged: EndingBindingChanged,
+		runtimev1alpha1.ReasonMemoryDropped:  EndingMemoryDropped,
+		"Unheard":                            EndingHostLost,
+	} {
+		inst := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
 			Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason,
 		}}}}
-	}
-	fenced := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Reason: runtimev1alpha1.FenceReasonCellLost}}
-	// lostTarget is a migration target turned Active at epoch 2 (central
-	// committed), never promoted, whose computelet found its received
-	// execution state lost ([af] §4.22.2, "The recovery path").
-	lostTarget := &runtimev1alpha1.MachineInstance{
-		Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 2, Role: runtimev1alpha1.RoleActive},
-		Status: runtimev1alpha1.MachineInstanceStatus{
-			Migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://t"},
-			Conditions: []metav1.Condition{{
-				Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated, Message: "ExecutionStateLost: the host reports it lost",
-			}},
-		},
-	}
-
-	tests := []struct {
-		name     string
-		m        *computev1alpha1.Machine
-		inst     *runtimev1alpha1.MachineInstance
-		fence    *runtimev1alpha1.Fence
-		cellLost bool
-		want     Ending
-	}{
-		{name: "nothing", m: machine(1, ""), inst: notRequested},
-		{name: "no instance", m: machine(1, "")},
-		{name: "the annotation names the epoch", m: machine(2, "2"), want: EndingManual},
-		{name: "the annotation names an earlier epoch", m: machine(2, "1")},
-		{name: "the annotation is no number", m: machine(2, "now")},
-		{name: "the annotation names epoch 0 of a Machine not yet initialised", m: machine(0, "0")},
-		{name: "the annotation outranks a host loss", m: machine(1, "1"), inst: requested, want: EndingManual},
-		{name: "a Fence of the epoch", m: machine(1, ""), fence: fenced, want: EndingCellLost},
-		{name: "a Fence outranks a host loss", m: machine(1, ""), inst: requested, fence: fenced, want: EndingCellLost},
-		{name: "the cell asks for recovery", m: machine(1, ""), inst: requested, want: EndingHostLost},
-		{name: "the host loss outranks the cell loss", m: machine(1, ""), inst: requested, cellLost: true, want: EndingHostLost},
-		{name: "the cell is lost", m: machine(1, ""), inst: notRequested, cellLost: true, want: EndingCellLost},
-		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: EndingTerminated},
-		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonBindingChanged), want: EndingBindingChanged},
-		{name: "a target lacks its guest's memory", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonMemoryDropped), want: EndingMemoryDropped},
-		{name: "the machine terminated, and the cell is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), cellLost: true, want: EndingTerminated},
-		{name: "a committed, unpromoted target whose received execution state is lost asks for Terminated recovery, not HostLost", m: machine(2, ""),
-			inst: lostTarget, want: EndingTerminated},
-		{name: "a reason this controller does not know reads as a lost host", m: machine(1, ""), inst: requestedFor("Unheard"), want: EndingHostLost},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := Trigger(tt.m, tt.inst, tt.fence, tt.cellLost); got != tt.want {
-				t.Fatalf("Trigger = %q, want %q", got, tt.want)
-			}
-		})
+		if got := RequestedReason(inst); got != want {
+			t.Errorf("%s: %q, want %q", reason, got, want)
+		}
+		if got := HostLossRequested(inst); got != (want == EndingHostLost) {
+			t.Errorf("%s: the host is lost: %v", reason, got)
+		}
 	}
 }
 

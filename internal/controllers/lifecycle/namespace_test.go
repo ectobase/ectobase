@@ -11,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -19,7 +18,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -90,14 +88,6 @@ var _ = Describe("a namespace being deleted", func() {
 		}).Should(Succeed())
 	}
 
-	volume := func(name string) *storagev1alpha1.Volume {
-		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}}
-		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
-		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().
-			WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
-		return vol
-	}
 	read := func(name string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		a := &runtimev1alpha1.MachineInstance{}
@@ -108,13 +98,7 @@ var _ = Describe("a namespace being deleted", func() {
 	// assignment is Active.
 	delegated := func() (*computev1alpha1.Machine, *runtimev1alpha1.MachineInstance) {
 		GinkgoHelper()
-		volume("root")
-		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "delegated"},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "root"}}},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
-		}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		m, _ := machine()
 		a := &runtimev1alpha1.MachineInstance{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), a)).To(Succeed())
@@ -173,7 +157,7 @@ var _ = Describe("a namespace being deleted", func() {
 
 	It("goes although a recorded subject never got its grant", func() {
 		_, a := delegated()
-		data := volume("data")
+		data := newVolume("data")
 		records := instance.Records{Client: k8sClient, Reader: k8sClient, Owner: client.FieldOwner(lifecycle.FieldManager)}
 		hold(func(s testenv.DelegateStep) bool { return s == testenv.StepRelease })
 		terminate()
@@ -189,8 +173,8 @@ var _ = Describe("a namespace being deleted", func() {
 
 	// A Machine that is being deleted itself is never fenced: what its Lost
 	// cell holds waits for that cell. Only a Fence that is due before is.
-	It("still takes the Fence of an undelegated Machine that is not deleted yet, and goes", func() {
-		newMachine("small")
+	It("still takes the Fence of a Machine that is not deleted yet, and goes", func() {
+		_, _ = delegated()
 		cc := testenv.CreateCell(ctx, k8sClient, "plain-"+ns.Name, nil)
 		place("web.e1", cc)
 		holdInterface()

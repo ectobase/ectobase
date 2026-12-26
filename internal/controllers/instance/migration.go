@@ -8,13 +8,10 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// MigrationTarget returns the epoch of the target the instance controller keeps
-// expanded beside m's current one, or 0 (migration spec §3.2, §3.7.3): that of
-// an attempt in progress that is not rolling back, as long as the epoch has not
-// reached it. It holds a place first, with nothing granted to it (see
-// expandTarget). Once the epoch reaches it, the target is the current epoch,
-// expanded Active. A rolling-back target is never expanded again; whether
-// it is kept is KeptTarget's to say.
+// MigrationTarget returns the epoch of the instance that holds a place beside m's current
+// epoch, or 0 (migration spec §3.2, §3.7.3): that of an attempt in progress that is not
+// rolling back, as long as the epoch has not reached it (see expandPlace). Once an attempt
+// rolls back its place is never expanded again; whether it is kept is KeptTarget's to say.
 func MigrationTarget(m *computev1alpha1.Machine) int64 {
 	st := m.Status.Migration
 	if !computev1alpha1.MigrationActive(st) || st.TargetEpoch <= m.Status.Epoch || st.Phase == computev1alpha1.MigrationPhaseRollingBack {
@@ -23,15 +20,13 @@ func MigrationTarget(m *computev1alpha1.Machine) int64 {
 	return st.TargetEpoch
 }
 
-// KeptTarget returns the epoch of the target pruneEpochs keeps for m,
-// or 0 (migration spec §3.8): the target MigrationTarget keeps expanded, and the
-// target of a Live attempt rolling back after its hand-off while the source's
-// outcome for the endpoint it was handed is not known (status.migration
-// .handedOff is set). The transfer may have succeeded: the target is then the
-// only running copy of the Machine, and the lifecycle controller rolls the
-// attempt forward. It clears handedOff once the source reports the migration
-// Failed or Cancelled, or shows none, and the target goes. Before the
-// hand-off a rollback deletes the target at once.
+// KeptTarget returns the epoch of the place pruneEpochs keeps for m, and with it the range
+// prepared for the other cell (PreparedEpoch), or 0 (migration spec §3.8): the one that
+// MigrationTarget keeps expanded, and that of a live attempt rolling back after its guest was
+// ordered there (status.migration.handedOff), while it is not known whether it left. The
+// other cell may be the only one that has the Machine then, and the lifecycle controller
+// follows it. It clears handedOff once the guest stayed. Before the order a rollback deletes
+// both at once.
 func KeptTarget(m *computev1alpha1.Machine) int64 {
 	if target := MigrationTarget(m); target > 0 {
 		return target
@@ -56,17 +51,6 @@ func placeHeld(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) i
 		return 0
 	}
 	return st.TargetEpoch
-}
-
-// TargetOfRelease returns the epoch of the target that stays while m's epoch,
-// which is released, goes, or 0: an offline move released it to run there next.
-// The target only holds its place until then. With an epoch that ends for any
-// other reason, or with the Machine, the target goes too.
-func TargetOfRelease(m *computev1alpha1.Machine) int64 {
-	if !m.DeletionTimestamp.IsZero() || !EpochReleased(m) || m.Status.Release.Reason != computev1alpha1.ReleaseReasonMigration {
-		return 0
-	}
-	return MigrationTarget(m)
 }
 
 // StopsToMove reports whether m's current epoch is powered off by an offline

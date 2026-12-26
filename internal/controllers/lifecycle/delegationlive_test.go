@@ -221,7 +221,7 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		Expect(k8sClient.Status().Apply(ctx, storageac.Volume("web-root", ns.Name).WithStatus(storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
 		m = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "delegated"},
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-root"}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
 		}}
@@ -294,6 +294,39 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		}).WithTimeout(time.Second).Should(Succeed(), "the word that the guest left does not say that it arrived")
 		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
 		runsInTheOtherCell()
+	})
+
+	It("rolls back if the other cell is not ready in time, and moves offline the next time", func() {
+		annotateMigrate(m, "1", nil)
+		Expect(expectMigration(m, computev1alpha1.ReasonPreparing, "").Mode).To(Equal(computev1alpha1.MigrationModeLive))
+		Expect(expectMigration(m, computev1alpha1.ReasonRolledBack, "no compatible target became Ready within "+prepareTimeout.String()).TargetTimedOut).To(BeTrue())
+		const why = "an earlier live attempt from this epoch failed"
+		// The range prepared for the other cell is not used again either.
+		st := expectMigration(m, computev1alpha1.ReasonPreparing, fmt.Sprintf("preparing epoch %d on a target host (offline, %s)", next+w+1, why))
+		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		Expect(st.OfflineReason).To(Equal(why))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled: nothing asks for the migration any more (offline, "+why+")")
+		epochIs(1)(Default)
+	})
+
+	It("has not succeeded if the guest starts again from its volumes in the other cell, and says what may be missing", func() {
+		ordered()
+		theSource(handover(runtimev1alpha1.HandoverLeft, "", ""))
+		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		Eventually(epochIs(next)).Should(Succeed())
+		asBroker(fenceOfNext, runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning).
+			WithExecution(runtimeac.InstanceExecution().WithEpoch(next+2).WithHostRef(runtimeac.HostReference().WithName(host(2)).WithUID("uid-2").WithGeneration("x"))).
+			WithConditions(readyNow(fenceOfNext), metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionTrue).
+				WithReason(runtimev1alpha1.ReasonMemoryDropped).WithMessage("test").WithLastTransitionTime(metav1.Now())))
+		says := lifecycle.NotLiveMessage(host(1), "")
+		Expect(computev1alpha1.MigrationActive(expectMigration(m, computev1alpha1.ReasonRolledBack, says))).To(BeFalse())
+		Consistently(func(g Gomega) {
+			epochIs(next)(g)
+			c, _ := migrationOf(g, m)
+			g.Expect(c.Message).To(Equal(says), "it stays to be read")
+			noFence(g, fenceOfNext)
+		}).WithTimeout(time.Second).Should(Succeed())
 	})
 
 	// notTrusted waits until central hears nothing from the source's cell; back has it renew

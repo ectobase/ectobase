@@ -29,19 +29,13 @@ import (
 // ordered before, or a go-ahead whose host came back first, would otherwise become the
 // order to cut off the host at its next loss.
 
-// runningEpoch is the epoch of inst that has a host now, of an assignment the
-// execution's that its cell last saw on one; 0 if none has.
+// runningEpoch is the epoch of the execution of the assignment inst that its cell last saw
+// on a host, 0 if there was none.
 func runningEpoch(inst *runtimev1alpha1.MachineInstance) int64 {
-	switch {
-	case inst == nil:
-	case inst.Spec.Role != runtimev1alpha1.RoleAssignment:
-		if inst.Status.Host != "" {
-			return inst.Spec.Epoch
-		}
-	case inst.Status.Execution != nil && inst.Status.Execution.HostRef != nil:
-		return inst.Status.Execution.Epoch
+	if inst == nil || inst.Status.Execution == nil || inst.Status.Execution.HostRef == nil {
+		return 0
 	}
-	return 0
+	return inst.Status.Execution.Epoch
 }
 
 // RescheduleAsked reports whether m's reschedule annotation, as it was recorded, asks

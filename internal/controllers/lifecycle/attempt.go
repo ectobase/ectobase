@@ -116,9 +116,10 @@ func (r *Reconciler) heldBeforeHandOff(ctx context.Context, m *computev1alpha1.M
 	return true, res, err
 }
 
-// attempt is what the pass knows of m's attempt in progress, whose source is
-// source (nil if none) and whose source epoch's recovery trigger is trigger, and
-// its target, nil while it is not there.
+// attempt is what the pass knows of m's attempt in progress, whose source is m's
+// assignment source and whose source epoch's recovery trigger is trigger, and the
+// instance that holds its place, nil while it is not there. What the two cells of a live
+// one say is moveLive's to add.
 func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (Attempt, *runtimev1alpha1.MachineInstance, error) {
 	st := m.Status.Migration
 	target, err := r.currentInstance(ctx, m, st.TargetEpoch)
@@ -145,16 +146,12 @@ func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, so
 		Phase:            st.Phase,
 		Mode:             st.Mode,
 		Requested:        StillRequested(m, source, st.Trigger),
-		SourceGone:       source == nil,
 		SourceRecovery:   trigger,
 		MissingCell:      missing,
 		TargetLost:       lost,
 		TargetAway:       away,
-		TargetRefused:    TargetRefusal(target),
 		TargetUnplaced:   TargetUnplaced(target),
 		TargetNoFit:      TargetNoFit(target),
-		Endpoint:         Endpoint(target),
-		AttemptID:        st.AttemptID,
 		Started:          st.StartTime.Time,
 		Now:              r.now(),
 		NoFitTimeout:     r.noFitTimeout(),
@@ -163,17 +160,6 @@ func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, so
 	}
 	if st.Unplaced != nil {
 		a.UnplacedSince = st.Unplaced.Since.Time
-	}
-	if source != nil {
-		a.Source = source.Status.Migration
-		if source.Spec.Migration != nil {
-			a.HandedOff = source.Spec.Migration.TargetEndpoint
-		}
-	}
-	if st.HandedOff != "" {
-		// What was handed off, as recorded before the source was handed it:
-		// the cache may not show the hand-off yet.
-		a.HandedOff = st.HandedOff
 	}
 	return a, target, nil
 }
@@ -227,7 +213,7 @@ func (r *Reconciler) stopForPlace(ctx context.Context, m *computev1alpha1.Machin
 	needsPlace := source.Status.State != runtimev1alpha1.InstanceStatePaused
 	if cause, ok := RollbackCause(a); ok && (needsPlace || !cause.Unplaced) {
 		cause.Cell = cellName(target)
-		res, err := r.startRollback(ctx, m, source, trigger, cause)
+		res, err := r.startRollback(ctx, m, trigger, cause)
 		return false, res, err
 	}
 	if st.Phase == computev1alpha1.MigrationPhasePreparing {
@@ -264,8 +250,6 @@ func placed(target *runtimev1alpha1.MachineInstance) bool {
 func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	switch {
-	case trigger == EndingMemoryDropped:
-		return r.endMigration(ctx, m, MigrationRolledBack(NotLiveMessage(st.SourceHost, inst.Status.Host)))
 	case trigger != "":
 		return r.endMigration(ctx, m, MigrationSucceeded(st, m.Status.Epoch, trigger))
 	case GaveBack(inst):
@@ -279,15 +263,15 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 }
 
 // startRollback moves m's attempt to RollingBack for cause, counting
-// it (liveAttempts, targetTimedOut) and recording a lost target, or a cell
-// without a place, in the same write, then goes on with the rollback (see
+// it (liveAttempts, targetTimedOut) and recording a cell
+// without a place in the same write, then goes on with the rollback (see
 // finishRollback).
-func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending, cause Cause) (ctrl.Result, error) {
+func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, trigger Ending, cause Cause) (ctrl.Result, error) {
 	next := rollingBack(m.Status.Migration, cause)
 	if res, err := r.setMigration(ctx, m, next, ptr.To(MigrationProgress(next))); err != nil || !res.IsZero() {
 		return res, err
 	}
-	return r.finishRollback(ctx, m, source, trigger)
+	return r.finishRollback(ctx, m, trigger)
 }
 
 // rollingBack is st rolling back for cause.
@@ -308,51 +292,19 @@ func rollingBack(st *computev1alpha1.MachineMigrationStatus, cause Cause) *compu
 	if cause.Unplaced {
 		next.Unplaced = Unplaced(&next, cause.Cell)
 	}
-	if cause.TargetLost {
-		next.TargetLost = true
-	}
 	return &next
 }
 
-// finishRollback drives m's attempt rolling back (migration spec §3.8), whose
-// source is source (nil if gone) and whose source epoch's recovery trigger is
-// trigger ("" if none):
-//  1. after the hand-off, while the source's outcome for the endpoint it was
-//     handed is not known, the target is kept (see awaitOutcome): the
-//     transfer may have succeeded, and the attempt then rolls forward
-//  2. it takes the target endpoint back from the source, so its computelet
-//     cancels a migration in flight
-//  3. a recovery trigger of the source epoch ends the attempt at once: the
-//     recovery is not held back by the target's release, and its advance
-//     skips the burned target epoch (NextEpoch). After the hand-off it
-//     fences the epoch first, the kept target with it, or, where the
-//     recovery waits for the operator, keeps waiting (see awaitOutcome)
-//  4. a target seen Lost has the broker's hold on its grants dropped in its
-//     cell's place (see releaseLostTarget)
-//  5. once the apiserver shows nothing of the target epoch, the attempt ends
-//     RolledBack: the instance controller deletes the target, and its
-//     release runs Delete, Detach and Unpublish, whose tombstones stop a
-//     zombie target
-//
-// An offline attempt's target only held its place; leaving Stopping gave the source
-// its power back.
-func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
+// finishRollback drives m's offline attempt rolling back (migration spec §3.8), whose source
+// epoch's recovery trigger is trigger ("" if none). Leaving Stopping gave the source its
+// power back, and its target only held a place, which the instance controller deletes:
+//  1. a recovery trigger ends the attempt at once: the recovery is not held back by the
+//     target, and its advance skips the burned target epoch (NextEpoch)
+//  2. otherwise it ends RolledBack once the apiserver shows nothing of the target epoch
+func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
-	if st.Mode == computev1alpha1.MigrationModeLive && st.HandedOff != "" {
-		return r.awaitOutcome(ctx, m, source, trigger)
-	}
-	if source != nil {
-		if err := r.withdraw(ctx, source, "", ""); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	if trigger != "" {
 		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
-	}
-	if st.TargetLost {
-		if err := r.releaseLostTarget(ctx, m, st.TargetEpoch); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 	left, err := r.epochLeft(ctx, m, st.TargetEpoch)
 	if err != nil {

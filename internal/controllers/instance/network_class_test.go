@@ -6,18 +6,14 @@ package instance_test
 import (
 	"context"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,206 +22,130 @@ import (
 
 var _ = Describe("network classes", func() {
 	ctx := context.Background()
-	var ns *corev1.Namespace
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-	// register creates NetworkPlugin name, which nobody serves, for the spec.
-	register := func(name string) *networkingv1alpha1.NetworkPlugin {
-		p := &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: networkingv1alpha1.NetworkPluginSpec{IdentityRef: networkingv1alpha1.ProviderIdentityReference{Name: "nobody", UID: "nobody"}}}
-		Expect(k8sClient.Create(ctx, p)).To(Succeed())
-		DeferCleanup(func() error { return client.IgnoreNotFound(k8sClient.Delete(ctx, p)) })
-		return p
+	f := newFixture()
+	// newClass makes a class of the spec's plugin.
+	newClass := func(name string, spec networkingv1alpha1.NetworkAttachmentClassSpec) *networkingv1alpha1.NetworkAttachmentClass {
+		GinkgoHelper()
+		spec.Plugin = f.plugin
+		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: name + "-" + f.ns.Name}, Spec: spec}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(k8sClient.Delete(ctx, class)) })
+		return class
 	}
-	deleteClass := func(class *networkingv1alpha1.NetworkAttachmentClass) error {
-		return client.IgnoreNotFound(k8sClient.Delete(ctx, class))
+	granted := func(name string) *runtimev1alpha1.NetworkAttachment {
+		GinkgoHelper()
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, f.key(name), na).Should(Succeed())
+		return na
 	}
-	setEpoch := func(m *computev1alpha1.Machine, epoch int64) {
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(epoch))
-		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
-	}
-
-	BeforeEach(func() {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "netclass-"}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, ns)
-	})
 
 	It("pins the class at an interface's first grant, copies the previous grant at later epochs, and labels the grant with its plugin", func() {
-		pluginProvider := testenv.ProviderClient(testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), "pin.test", testenv.TestProvider), testenv.Scheme())
 		plugin := &networkingv1alpha1.NetworkPlugin{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "pin.test"}, plugin)).To(Succeed())
-		DeferCleanup(func() error { return client.IgnoreNotFound(k8sClient.Delete(ctx, plugin)) })
-		class := &networkingv1alpha1.NetworkAttachmentClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "pinned-" + ns.Name},
-			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{
-				Plugin:      "pin.test",
-				Selectors:   []networkingv1alpha1.NetworkPluginSelector{{CEL: &networkingv1alpha1.CELSelector{Expression: `plugin.name == "pin.test"`}}},
-				DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"},
-				HostFencing: networkingv1alpha1.HostFencingNotRequired,
-			},
-		}
-		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(deleteClass, class)
-		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "pin-small-" + ns.Name}, Spec: computev1alpha1.MachineClassSpec{
-			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-		}})).To(Succeed())
-
-		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "pin-small-" + ns.Name},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class.Name}}},
-		}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-
-		first := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), first).Should(Succeed())
-		Expect(first.Spec.PluginRef).To(Equal(&runtimev1alpha1.NetworkPluginReference{Name: "pin.test", UID: plugin.UID}))
-		Expect(first.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, "pin.test"))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: f.plugin}, plugin)).To(Succeed())
+		class := newClass("pinned", networkingv1alpha1.NetworkAttachmentClassSpec{
+			Selectors:   []networkingv1alpha1.NetworkPluginSelector{{CEL: &networkingv1alpha1.CELSelector{Expression: `plugin.name != ""`}}},
+			DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"},
+			HostFencing: networkingv1alpha1.HostFencingNotRequired,
+		})
+		m := f.started(func(m *computev1alpha1.Machine) {
+			m.Spec.Interfaces = []computev1alpha1.MachineInterface{nic("eth0", class.Name)}
+		})
+		first := granted("web.e1.eth0")
+		Expect(first.Spec.PluginRef).To(Equal(&runtimev1alpha1.NetworkPluginReference{Name: f.plugin, UID: plugin.UID}))
+		Expect(first.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, f.plugin))
 		Expect(first.Spec.LiveMigration).To(BeFalse())
 		Expect(first.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
 		Expect(first.Spec.DeviceKinds).To(ConsistOf(runtimev1alpha1.DeviceKindTAP))
 		Expect(first.Spec.Selectors).To(HaveLen(1))
+		asFirst := func(na *runtimev1alpha1.NetworkAttachment) {
+			GinkgoHelper()
+			Expect(na.Spec.PluginRef).To(Equal(first.Spec.PluginRef))
+			Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, f.plugin))
+			Expect(na.Spec.LiveMigration).To(BeFalse())
+			Expect(na.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
+			Expect(na.Spec.Selectors).To(Equal(first.Spec.Selectors))
+			Expect(na.Spec.DeviceKinds).To(Equal(first.Spec.DeviceKinds))
+		}
 
 		By("editing the class, then adding an interface: the new one pins the edited class, the grant created before keeps what it pinned")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), class)).To(Succeed())
 		class.Spec.LiveMigration, class.Spec.Selectors, class.Spec.DeviceKinds = true, nil, nil
 		class.Spec.HostFencing = networkingv1alpha1.HostFencingRequired
-		testenv.SetHostFencing(ctx, pluginProvider, "pin.test", true)
 		Expect(k8sClient.Update(ctx, class)).To(Succeed())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-		m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class.Name}})
-		Expect(k8sClient.Update(ctx, m)).To(Succeed())
-		third := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, key("web.e1.eth1"), third)).To(Succeed())
-			g.Expect(third.Spec.LiveMigration).To(BeTrue(), "eth1's grant pins the edited class")
-		}).Should(Succeed())
-		Expect(third.Spec.Selectors).To(BeEmpty())
-		Expect(third.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingRequired))
-		// The pass that created eth1's grant, after the edit, applied eth0's too.
-		kept := &runtimev1alpha1.NetworkAttachment{}
-		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), kept)).To(Succeed())
-		Expect(kept.Spec.LiveMigration).To(BeFalse())
-		Expect(kept.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
-		Expect(kept.Spec.Selectors).To(Equal(first.Spec.Selectors))
-		Expect(kept.Spec.DeviceKinds).To(Equal(first.Spec.DeviceKinds))
-
-		By("advancing the epoch: the next grant copies the previous one, not the edited class")
-		setEpoch(m, 2)
-		second := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), second).Should(Succeed())
-		Expect(second.Spec.PluginName()).To(Equal("pin.test"))
-		Expect(second.Spec.LiveMigration).To(BeFalse())
-		Expect(second.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
-		Expect(second.Spec.Selectors).To(Equal(first.Spec.Selectors))
-		Expect(second.Spec.DeviceKinds).To(Equal(first.Spec.DeviceKinds))
-
-		By("deleting the class and registering its plugin again, then advancing the epoch as a recovery does: the grants copy the previous ones, the first registration's UID too, and the host fencing it no longer declares")
-		Expect(k8sClient.Delete(ctx, plugin)).To(Succeed())
-		Expect(register("pin.test").UID).NotTo(Equal(plugin.UID))
-		secondEth1 := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth1"), secondEth1).Should(Succeed())
-		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
-		setEpoch(m, 3)
-		next := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3.eth0"), next).Should(Succeed())
-		Expect(next.Spec.PluginRef).To(Equal(first.Spec.PluginRef))
-		Expect(next.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, "pin.test"))
-		Expect(next.Spec.LiveMigration).To(BeFalse())
-		Expect(next.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
-		Expect(next.Spec.Selectors).To(Equal(first.Spec.Selectors))
-		Expect(next.Spec.DeviceKinds).To(Equal(first.Spec.DeviceKinds))
-		nextEth1 := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3.eth1"), nextEth1).Should(Succeed())
-		Expect(nextEth1.Spec.LiveMigration).To(BeTrue())
-		Expect(nextEth1.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingRequired))
-		Expect(nextEth1.Spec.Selectors).To(BeEmpty())
-	})
-
-	It("shows an interface whose class is gone before its first grant on the Machine, takes no volume epoch, and grants it once the class exists", func() {
-		netClass := "late-net-" + ns.Name
-		machineClass := "late-small-" + ns.Name
-		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: netClass}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "late.test", HostFencing: networkingv1alpha1.HostFencingNotRequired}}
-		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(deleteClass, class)
-		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late-data"}, Spec: storagev1alpha1.VolumeSpec{
-			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi"),
-		}}
-		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
-
-		// The Machine waits for its MachineClass, so the class is gone before
-		// the interface's first grant: admission saw it, the controller does not.
-		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: machineClass},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: netClass}}},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
-		}}
-		Expect(k8sClient.Create(ctx, m)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(class), &networkingv1alpha1.NetworkAttachmentClass{}).Should(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: machineClass}, Spec: computev1alpha1.MachineClassSpec{
-			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-		}})).To(Succeed())
-
-		networkReady := func(g Gomega) *metav1.Condition {
-			got := &computev1alpha1.Machine{}
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			return meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
-		}
-		Eventually(func(g Gomega) {
-			c := networkReady(g)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonClassNotFound))
-			g.Expect(c.Message).To(And(ContainSubstring("interface eth0"), ContainSubstring(netClass)))
-		}).Should(Succeed())
-		Expect(k8sClient.Get(ctx, key("late.e1"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
-		Expect(k8sClient.Get(ctx, key("late.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Get(ctx, key("late.e1.data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		Expect(vol.Status.AttachmentEpoch).To(BeZero(), "a pass that grants nothing takes no volume epoch")
-
-		By("creating the class: its plugin is not registered")
-		Expect(k8sClient.Create(ctx, &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: netClass},
-			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "late.test", HostFencing: networkingv1alpha1.HostFencingNotRequired}})).To(Succeed())
-		Eventually(func(g Gomega) {
-			c := networkReady(g)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
-			g.Expect(c.Message).To(And(ContainSubstring("interface eth0"), ContainSubstring("late.test")))
-		}).Should(Succeed())
-		Expect(k8sClient.Get(ctx, key("late.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
-
-		By("registering the plugin: its watch expands the Machine")
-		plugin := register("late.test")
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1.eth0"), na).Should(Succeed())
-		Expect(na.Spec.PluginRef).To(Equal(&runtimev1alpha1.NetworkPluginReference{Name: "late.test", UID: plugin.UID}))
-		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
-		Eventually(func(g Gomega) { g.Expect(networkReady(g)).To(BeNil()) }).Should(Succeed())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
-	})
-
-	It("grants of a plugin that cannot cut off a lost host, and pins that the class requires it", func() {
-		testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), "unfenced.test", testenv.TestProvider)
-		DeferCleanup(func() error {
-			return client.IgnoreNotFound(k8sClient.Delete(ctx, &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "unfenced.test"}}))
+		f.update(m, func(m *computev1alpha1.Machine) {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", class.Name))
 		})
-		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced-" + ns.Name}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "unfenced.test"}}
+		asEdited := func(na *runtimev1alpha1.NetworkAttachment) {
+			GinkgoHelper()
+			Expect(na.Spec.LiveMigration).To(BeTrue())
+			Expect(na.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingRequired))
+			Expect(na.Spec.RequiresHostFencing()).To(BeTrue())
+			Expect(na.Spec.Selectors).To(BeEmpty())
+			Expect(na.Spec.DeviceKinds).To(BeEmpty())
+		}
+		asEdited(granted("web.e1.eth1"))
+		Eventually(func(g Gomega) { g.Expect(f.instanceAt(g, 1).Spec.Interfaces).To(HaveLen(2)) }).Should(Succeed())
+		asFirst(granted("web.e1.eth0"))
+
+		By("deleting the class, then advancing the epoch as a recovery does: the grants copy the previous ones")
+		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+		f.advance(m, 2+w)
+		f.activeAt(2 + w)
+		asFirst(granted("web.e1002.eth0"))
+		asEdited(granted("web.e1002.eth1"))
+
+		By("registering the plugin anew under its name: it takes over no interface")
+		Expect(k8sClient.Delete(ctx, plugin)).To(Succeed())
+		testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), f.plugin, "another-"+f.plugin)
+		f.advance(m, 3+2*w)
+		f.shows(m, computev1alpha1.ReasonNoProvider, "interface eth0: network plugin "+f.plugin+" is not registered")
+		Expect(k8sClient.Get(ctx, f.key("web.e2003.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("shows an interface whose class is gone before its first grant, takes no volume epoch before the first epoch, and grants it once the class exists", func() {
+		spec := networkingv1alpha1.NetworkAttachmentClassSpec{HostFencing: networkingv1alpha1.HostFencingNotRequired}
+		class := newClass("late", spec)
+		// No Volume yet, so the Machine starts only after the class went: admission saw it.
+		m := f.machine(func(m *computev1alpha1.Machine) {
+			m.Spec.Interfaces = []computev1alpha1.MachineInterface{nic("eth0", class.Name)}
+		})
+		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+		f.newVolume("web-root", f.pool)
+		f.shows(m, computev1alpha1.ReasonNoProvider, "interface eth0: NetworkAttachmentClass \""+class.Name+"\" not found")
+		Expect(f.status(Default, m).Epoch).To(BeZero())
+		Expect(f.counter("web-root")).To(BeZero())
+		newClass("late", spec)
+		f.activeAt(1)
+		Expect(granted("web.e1.eth0").Spec.PluginName()).To(Equal(f.plugin))
+	})
+
+	It("shows an interface added without a class, or whose plugin is not registered, on NetworkReady, and the rest goes on", func() {
+		m := f.started()
+		networkSays := func(reason, message string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				c := f.condition(g, m, computev1alpha1.ConditionNetworkReady)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(c.Reason).To(Equal(reason))
+				g.Expect(c.Message).To(And(ContainSubstring("interface eth1"), ContainSubstring(message)))
+			}).Should(Succeed())
+			f.shows(m, computev1alpha1.ReasonDelegated, "")
+			Expect(f.instanceAt(Default, 1).Spec.Interfaces).To(HaveLen(1))
+		}
+		absent := "absent-" + f.plugin
+		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: absent},
+			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: absent, HostFencing: networkingv1alpha1.HostFencingNotRequired}}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(deleteClass, class)
-		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced-" + ns.Name}, Spec: computev1alpha1.MachineClassSpec{
-			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-		}})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "unfenced-" + ns.Name},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class.Name}}},
-		}})).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-		Expect(na.Spec.HostFencing).To(BeEmpty(), "the grant pins what the class says")
-		Expect(na.Spec.RequiresHostFencing()).To(BeTrue(), "so its Machine waits for a lost host (lifecycle)")
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", absent)) })
+		networkSays(computev1alpha1.ReasonNoProvider, absent)
+		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+		networkSays(computev1alpha1.ReasonClassNotFound, absent)
+
+		By("the plugin registered, with a class of its name")
+		f.d.Plugin(ctx, absent)
+		Expect(granted("web.e1.eth1").Spec.PluginName()).To(Equal(absent))
+		Eventually(func(g Gomega) {
+			g.Expect(meta.FindStatusCondition(f.status(g, m).Conditions, computev1alpha1.ConditionNetworkReady)).To(BeNil())
+		}).Should(Succeed())
 	})
 })

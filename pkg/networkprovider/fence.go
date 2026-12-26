@@ -129,7 +129,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // Only a Fence with hostExclusionRequired waits for the cut, until an operator
 // confirms the host's exclusion on it. A CellLost one exists only once the
 // operator confirmed the exclusion of the cell for that loss (the lifecycle
-// controller's createFence), which stands for it.
+// controller's exclusionHold), which stands for it.
 func hostCut(f *runtimev1alpha1.Fence, plugin string, subjects bool) (cut bool, says string) {
 	if subjects {
 		return true, "its interfaces were cut off from the network, on whatever host"

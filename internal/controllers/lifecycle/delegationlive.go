@@ -315,7 +315,7 @@ func (r *Reconciler) handedTo(ctx context.Context, m *computev1alpha1.Machine, p
 // Machine runs on in the cell that has it.
 func (r *Reconciler) tookOverUnasked(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, why string) (ctrl.Result, error) {
 	msg := fmt.Sprintf("the backend of volume grant %s says that cell %s has the Machine, although its guest was not ordered there (%s)", decidingGrant(p), cellName(p), why)
-	_, err := r.exclusionHold(ctx, m, p.Spec.Epoch, nil, nil)
+	_, err := r.exclusionHold(ctx, m, p.Spec.Epoch)
 	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
 		next := *m.Status.Migration
 		next.Message = fmt.Sprintf("%s. That cell is Lost (loss %s), and nothing is cut off. To start the Machine anew from its disks, make sure that nothing runs there and annotate the ComputeCell %s=%s",
@@ -436,8 +436,7 @@ func (r *Reconciler) preparedStateOf(ctx context.Context, m *computev1alpha1.Mac
 
 // endPrepared ends a's range, which was prepared in vain, by its release. The broker of
 // a's cell holds the grants until nothing of them is left there. If that cell is Lost,
-// central lets go in its place, as it does for a live target that it manages itself
-// (releaseLostTarget): nothing there ever had the right to write, so no word of it is
+// central lets go in its place: nothing there ever had the right to write, so no word of it is
 // needed, nor of an operator.
 func (r *Reconciler) endPrepared(ctx context.Context, a *runtimev1alpha1.MachineInstance) (endState, error) {
 	lost, err := r.onLostCell(ctx, a)

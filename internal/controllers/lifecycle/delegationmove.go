@@ -52,7 +52,7 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 			res, err = r.moveLive(ctx, m, a, recovery)
 			return false, res, true, err
 		case st.Phase == computev1alpha1.MigrationPhaseRollingBack:
-			res, err = r.finishRollback(ctx, m, a, recovery)
+			res, err = r.finishRollback(ctx, m, recovery)
 			return false, res, true, err
 		}
 		stopped, res, err = r.stopForPlace(ctx, m, a, recovery)
@@ -74,6 +74,9 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 		return false, ctrl.Result{RequeueAfter: wait}, true, nil
 	}
 	blocked, mode, offlineReason := req.Blocked, computev1alpha1.MigrationMode(""), ""
+	if blocked == "" && a.Status.State == runtimev1alpha1.InstanceStatePaused && req.Mode != computev1alpha1.MigrationModeOffline {
+		blocked = PausedMessage
+	}
 	if blocked == "" && req.Host != "" {
 		blocked = delegatedHostRefusal
 	}
@@ -116,12 +119,12 @@ func cellMoves(a *runtimev1alpha1.MachineInstance) bool {
 const ExecutionFieldManager = FieldManager + "-execution"
 
 // showExecution shows in m's status.executionEpoch the epoch of the execution
-// a's cell reported last, and in status.responsible who has m. a is nil for a Machine
-// that is not delegated, and p is the assignment that a live migration to another cell
-// prepared, if any. They are observations: nothing is decided by them.
+// a's cell reported last, and in status.responsible who has m. p is the assignment that a
+// live migration to another cell prepared, if any. They are observations: nothing is decided
+// by them.
 func (r *Reconciler) showExecution(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance) error {
 	var epoch int64
-	if a != nil && a.Status.Execution != nil {
+	if a.Status.Execution != nil {
 		epoch = a.Status.Execution.Epoch
 	}
 	responsible := Responsible(m, a, p)
@@ -157,7 +160,7 @@ const ResponsibleCentral = "central"
 // from the time that cell gave m back.
 func Responsible(m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance) *computev1alpha1.MachineResponsibility {
 	central := &computev1alpha1.MachineResponsibility{Name: ResponsibleCentral, SinceEpoch: m.Status.Epoch}
-	if a == nil || cellName(a) == "" || instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseActive {
+	if cellName(a) == "" || instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseActive {
 		return central
 	}
 	if GaveBack(a) {
