@@ -50,7 +50,7 @@ func metricFamilies(text, prefix string) []string {
 var _ = Describe("the boundary's metrics", func() {
 	It("keeps their names after a hypervisor watch", func(ctx SpecContext) {
 		ns := "ecto-" + uuidShort()
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		grantFor(ctx, inst, "a", "eth0")
 		a := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
 
@@ -63,7 +63,7 @@ var _ = Describe("the boundary's metrics", func() {
 		By("a resume from before a revocation of the host (a refusal)")
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
-		bindInstance(ctx, ns, "web.e1", "b")
+		bindInstance(ctx, ns, "web", "b")
 		Eventually(func() error {
 			w, err := a.Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: list.ResourceVersion})
 			if err == nil {

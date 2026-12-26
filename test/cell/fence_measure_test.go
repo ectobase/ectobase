@@ -68,9 +68,9 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		ns = "fmeasure-" + uuidShort()
 		for i := range clients {
 			h := fmt.Sprintf("fm%d", i)
-			grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, fmt.Sprintf("web%d.e1", i), h), h, "eth0")
+			grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, fmt.Sprintf("web%d", i), h), h, "eth0")
 		}
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "solo.e1", host), host, "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "solo", host), host, "eth0")
 	})
 	AfterAll(func() {
 		if rep.Len() == 0 {
@@ -137,7 +137,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 				// its own grants.
 				op := func(g, _ int) error {
 					if kind == "GET" {
-						_, err := hs[g].RuntimeV1alpha1().MachineInstances(ns).Get(ctx, fmt.Sprintf("web%d.e1", g), metav1.GetOptions{})
+						_, err := hs[g].RuntimeV1alpha1().MachineInstances(ns).Get(ctx, fmt.Sprintf("web%d.e2", g), metav1.GetOptions{})
 						return err
 					}
 					_, err := hs[g].RuntimeV1alpha1().NetworkAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + fmt.Sprintf("fm%d", g)})
@@ -150,7 +150,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 				reads := metric(after, prefix+"barrier_reads_total") - metric(before, prefix+"barrier_reads_total")
 				base, _ := run(conc, n, func(g, _ int) error {
 					if kind == "GET" {
-						return adm.Get(ctx, client.ObjectKey{Namespace: ns, Name: fmt.Sprintf("web%d.e1", g)}, &runtimev1alpha1.MachineInstance{})
+						return adm.Get(ctx, client.ObjectKey{Namespace: ns, Name: fmt.Sprintf("web%d.e2", g)}, &runtimev1alpha1.MachineInstance{})
 					}
 					return adm.List(ctx, &runtimev1alpha1.NetworkAttachmentList{}, client.InNamespace(ns),
 						client.MatchingLabels{runtimev1alpha1.LabelHost: fmt.Sprintf("fm%d", g)})
@@ -201,7 +201,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 			mu.Unlock()
 			patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{"measure":%q}}}`, tag))
 			start := time.Now()
-			Expect(adm.Patch(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "solo.e1"}},
+			Expect(adm.Patch(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "solo.e2"}},
 				client.RawPatch(types.MergePatchType, patch))).To(Succeed())
 			select {
 			case at := <-ch:
@@ -221,7 +221,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		end := time.Now().Add(d)
 		for time.Now().Before(end) {
 			at := time.Now()
-			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e1", metav1.GetOptions{})
+			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e2", metav1.GetOptions{})
 			slowest = max(slowest, time.Since(at))
 			total++
 			switch {
@@ -244,8 +244,8 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		sick := testenv.StartCell(testenv.WithFaults("ECTOBASE_CELL_INTERRUPT_REVOCATIONS_AFTER=6s", "ECTOBASE_CELL_INTERRUPT_FOR=4s"))
 		sadm := cellAdmin(sick)
 		sns := ns
-		bindInstanceIn(ctx, sadm, sns, "solo.e1", host)
-		churn := bindInstanceIn(ctx, sadm, sns, "churn.e1", "fm-other")
+		bindInstanceIn(ctx, sadm, sns, "solo", host)
+		churn := bindInstanceIn(ctx, sadm, sns, "churn", "fm-other")
 		// Writes move etcd's revision past the stalled follower's
 		// progress: a barrier then waits for it.
 		wctx, stop := context.WithCancel(ctx)
@@ -270,7 +270,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = etcd.Close() }()
 		for i := range 50 {
-			Expect(adm.Patch(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "solo.e1"}},
+			Expect(adm.Patch(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "solo.e2"}},
 				client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf(`{"metadata":{"annotations":{"churn":"%d"}}}`, i))))).To(Succeed())
 		}
 		status, err := etcd.Status(ctx, c.EtcdURL)
@@ -279,7 +279,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		_, err = etcd.Compact(ctx, status.Header.Revision)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() error {
-			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e1", metav1.GetOptions{})
+			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e2", metav1.GetOptions{})
 			return err
 		}).WithTimeout(time.Minute).WithPolling(20 * time.Millisecond).Should(Succeed())
 		get := time.Since(start)
@@ -296,7 +296,7 @@ var _ = Describe("the fenced boundary's measurement", Ordered, func() {
 		c.Restart()
 		restarted := time.Since(start)
 		Eventually(func() error {
-			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e1", metav1.GetOptions{})
+			_, err := h.RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "solo.e2", metav1.GetOptions{})
 			return err
 		}).WithTimeout(time.Minute).WithPolling(20 * time.Millisecond).Should(Succeed())
 		report("replica restart: ready after %v, hypervisor GET served again %v after the restart began", restarted, time.Since(start))

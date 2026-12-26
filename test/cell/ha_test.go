@@ -117,14 +117,14 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 	// past what happened before, and a bookmark it sends names a later
 	// revision.
 	moveOn := func(ctx context.Context) {
-		other := bindInstanceIn(ctx, adm, "ha-other-"+uuidShort(), "x.e1", "c")
+		other := bindInstanceIn(ctx, adm, "ha-other-"+uuidShort(), "x", "c")
 		grantForIn(ctx, adm, other, "c", "eth0")
 	}
 
 	It("A1: a late replica delivers nothing, event or bookmark, at or past a revocation it has not applied, and ends the watch once it has", func(ctx SpecContext) {
 		ns := "ha-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
-		stays := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
+		stays := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "db", "a"), "a", "eth0")
 		list, err := nas(late, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(list.Items).To(HaveLen(2))
@@ -134,11 +134,11 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		defer w.Stop()
 
-		rebound := bindInstanceIn(ctx, adm, ns, "web.e1", "b") // its grant is unchanged
+		rebound := bindInstanceIn(ctx, adm, ns, "web", "b") // its grant is unchanged
 		moveOn(ctx)
 		// A change a still sees, after the rebind: delivered before the late
 		// replica applied the rebind, it would carry the client past it, and
-		// a resume elsewhere would keep web.e1.eth0 in its cache.
+		// a resume elsewhere would keep web.e2.eth0 in its cache.
 		annotate(ctx, adm, stays, "after", "rebind")
 
 		evs, closed := collect(w, 15*time.Second)
@@ -158,7 +158,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 		}{{"normal, then late", normal, late}, {"late, then normal", late, normal}} {
 			By(pair.name)
 			ns := "ha-" + uuidShort()
-			g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+			g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 			list, err := nas(pair.delivered, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 			Expect(err).NotTo(HaveOccurred())
 			w, err := resumeNAs(ctx, pair.delivered, "a", ns, list.ResourceVersion)
@@ -169,7 +169,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 			last := ev.Object.(client.Object).GetResourceVersion()
 			w.Stop()
 
-			bindInstanceIn(ctx, adm, ns, "web.e1", "b")
+			bindInstanceIn(ctx, adm, ns, "web", "b")
 			start := time.Now()
 			_, err = resumeNAs(ctx, pair.resumeOn, "a", ns, last)
 			Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
@@ -182,7 +182,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 
 	It("lets a host resume on either replica when it lost nothing", func(ctx SpecContext) {
 		ns := "ha-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		list, err := nas(normal, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		moveOn(ctx)
@@ -195,7 +195,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 
 	It("forwards a relabel followed at once by a deletion to the old host by its payload alone, on time or late", func(ctx SpecContext) {
 		ns := "ha-" + uuidShort()
-		g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		var ws []watch.Interface
 		for _, c := range []*testenv.Cell{normal, late} {
 			w := watchList(ctx, c, "a", ns)
@@ -208,7 +208,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 		// The label goes, with a change a never had; the copy goes at once.
 		patch := []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{%q:null,"after":"relabel"}}}`, runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID))
 		Expect(adm.Patch(ctx, g, client.RawPatch(types.MergePatchType, patch))).To(Succeed())
-		Expect(adm.Delete(ctx, g)).To(Succeed())
+		Expect(testenv.ReleaseGrant(ctx, adm, g)).To(Succeed())
 
 		for i, w := range ws {
 			evs, closed := changes(w, 6*time.Second)
@@ -223,7 +223,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 
 	It("forwards a deletion and never the re-creation under the same name for another host, on time or late", func(ctx SpecContext) {
 		ns := "ha-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
+		inst := bindInstanceIn(ctx, adm, ns, "web", "a")
 		g := grantForIn(ctx, adm, inst, "a", "eth0")
 		type pair struct{ inst, na watch.Interface }
 		var ws []pair
@@ -242,25 +242,28 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 			changes(p.na, 100*time.Millisecond)
 		}
 
-		Expect(adm.Delete(ctx, g)).To(Succeed())
+		Expect(testenv.ReleaseGrant(ctx, adm, g)).To(Succeed())
 		Expect(adm.Delete(ctx, inst)).To(Succeed())
-		again := bindInstanceIn(ctx, adm, ns, "web.e1", "b")
+		again := bindInstanceIn(ctx, adm, ns, "web", "b")
 		grantForIn(ctx, adm, again, "b", "eth0")
 
 		for i, p := range ws {
 			for _, w := range []watch.Interface{p.inst, p.na} {
 				evs, closed := changes(w, 6*time.Second)
 				Expect(closed).To(BeFalse(), "replica %d", i)
-				Expect(evs).To(HaveLen(1), "replica %d: %v", i, names(evs))
-				Expect(evs[0].Type).To(Equal(watch.Deleted))
-				Expect(evs[0].Object.(client.Object).GetUID()).NotTo(Equal(again.UID))
+				// A grant is let go of first, by its provider and the cell's controllers.
+				Expect(evs).NotTo(BeEmpty(), "replica %d", i)
+				for k, ev := range evs {
+					Expect(ev.Object.(client.Object).GetUID()).To(BeElementOf(inst.UID, g.UID), "replica %d: what is there no more, not what b has now", i)
+					Expect(ev.Type == watch.Deleted).To(Equal(k == len(evs)-1), "replica %d: %v", i, names(evs))
+				}
 			}
 		}
 	})
 
 	It("forwards the label removal of a takeback that crashed before its unbind, and revokes once the unbind comes", func(ctx SpecContext) {
 		ns := "ha-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
+		inst := bindInstanceIn(ctx, adm, ns, "web", "a")
 		g := grantForIn(ctx, adm, inst, "a", "eth0")
 		w := watchList(ctx, normal, "a", ns)
 		defer w.Stop()
@@ -279,7 +282,7 @@ var _ = Describe("two replicas of a cell, one of them late", Ordered, func() {
 		Expect(evs).To(BeEmpty())
 
 		By("the restarted host scheduler unbinding")
-		bindInstanceIn(ctx, adm, ns, "web.e1", "")
+		bindInstanceIn(ctx, adm, ns, "web", "")
 		_, closed = collect(w, 10*time.Second)
 		Expect(closed).To(BeTrue())
 		for _, c := range []*testenv.Cell{normal, late} {
@@ -301,13 +304,13 @@ var _ = Describe("a restarted cell-apiserver", Ordered, func() {
 
 	It("refuses a resume from before its restart (its floor), and serves fresh watches and later resumes", func(ctx SpecContext) {
 		ns := "restart-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		before, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 
 		// Something changes after the client's revision: the restarted
 		// replica's history (its floor) starts after it.
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "db", "a"), "a", "eth0")
 		c.Restart()
 		_, err = resumeNAs(ctx, c, "a", ns, before.ResourceVersion)
 		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
@@ -339,13 +342,13 @@ var _ = Describe("a cell whose revocation watch is interrupted across an etcd co
 
 	It("answers retryably while it lags, degrades /readyz, then rebuilds: history below the new floor is 410", func(ctx SpecContext) {
 		ns := "interrupt-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		before, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("the interruption: /readyz fails, a resume is retryable (never 410)")
 		Eventually(readyz, 30*time.Second, 200*time.Millisecond).WithArguments(c).ShouldNot(Equal(http.StatusOK))
-		moveOn := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
+		moveOn := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "db", "a"), "a", "eth0")
 		_, err = resumeNAs(ctx, c, "a", ns, before.ResourceVersion)
 		Expect(retryable(err)).To(BeTrue(), "%v", err)
 
@@ -362,7 +365,7 @@ var _ = Describe("a cell whose revocation watch is interrupted across an etcd co
 		Expect(apierrors.IsResourceExpired(err)).To(BeTrue(), "%v", err)
 		w := watchList(ctx, c, "a", ns)
 		evs, _ := changes(w, 3*time.Second)
-		Expect(names(evs)).To(ConsistOf("ADDED web.e1.eth0", "ADDED web.e2.eth0"))
+		Expect(names(evs)).To(ConsistOf("ADDED web.e2.eth0", "ADDED db.e2.eth0"))
 		w.Stop()
 		after, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
@@ -384,7 +387,7 @@ var _ = Describe("a cell whose revocation watch stalls for good", Ordered, func(
 
 	It("degrades /readyz, refuses fence-needing hypervisor watches retryably, and ends open ones without delivering", func(ctx SpecContext) {
 		ns := "stall-" + uuidShort()
-		g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		g := grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		list, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		w := watchList(ctx, c, "a", ns)
@@ -394,7 +397,7 @@ var _ = Describe("a cell whose revocation watch stalls for good", Ordered, func(
 
 		// etcd moves on (here: an unrelated instance) while nothing is applied.
 		Eventually(func() int {
-			bindInstanceIn(ctx, adm, "stall-other-"+uuidShort(), "x.e1", "c")
+			bindInstanceIn(ctx, adm, "stall-other-"+uuidShort(), "x", "c")
 			return readyz(c)
 		}, 30*time.Second, time.Second).ShouldNot(Equal(http.StatusOK))
 		Consistently(readyz, 3*time.Second, 200*time.Millisecond).WithArguments(c).ShouldNot(Equal(http.StatusOK))
@@ -426,14 +429,14 @@ var _ = Describe("a cell whose replicas are replaced one by one", Ordered, func(
 		for i, r := range replicas {
 			adm := cellAdmin(replicas[1-i]) // the replica that stays
 			ns := "rolling-" + uuidShort()
-			grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+			grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 			f := externalversions.NewSharedInformerFactoryWithOptions(versioned.NewForConfigOrDie(r.HostConfig("a")), 0,
 				externalversions.WithNamespace(ns),
 				externalversions.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = hostSel + "a" }))
 			inf := f.Runtime().V1alpha1().NetworkAttachments().Informer()
 			ictx, cancel := context.WithCancel(ctx)
 			f.Start(ictx.Done())
-			Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e1.eth0"))
+			Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e2.eth0"))
 
 			By(fmt.Sprintf("replica %d restarting while a loses the instance", i))
 			done := make(chan struct{})
@@ -443,7 +446,7 @@ var _ = Describe("a cell whose replicas are replaced one by one", Ordered, func(
 				defer close(done)
 				r.Restart()
 			}()
-			bindInstanceIn(ctx, adm, ns, "web.e1", "b")
+			bindInstanceIn(ctx, adm, ns, "web", "b")
 			<-done
 			Eventually(inf.GetStore().ListKeys, time.Minute).Should(BeEmpty())
 			Consistently(inf.GetStore().ListKeys, 2*time.Second).Should(BeEmpty())
@@ -496,7 +499,7 @@ var _ = Describe("a host's informer under churn", func() {
 			name := fmt.Sprintf("fg%d", i)
 			start := time.Now()
 			inst := bindInstance(ctx, ns, name, "churn")
-			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + name); return ok }).
+			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + inst.Name); return ok }).
 				WithTimeout(time.Minute).WithPolling(10 * time.Millisecond).Should(BeTrue())
 			lags = append(lags, time.Since(start))
 			Expect(admin.Delete(ctx, inst)).To(Succeed())
@@ -514,7 +517,7 @@ var _ = Describe("a host's informer under churn", func() {
 
 	It("delivers busy grant updates promptly while the instance collection is idle: progress keeps advancing", func(ctx SpecContext) {
 		ns := "idle-" + uuidShort()
-		g := grantFor(ctx, bindInstance(ctx, ns, "web.e1", "a"), "a", "eth0")
+		g := grantFor(ctx, bindInstance(ctx, ns, "web", "a"), "a", "eth0")
 		w := watchList(ctx, cell, "a", ns)
 		defer w.Stop()
 		_, ok := nextEvent(w, 10*time.Second)

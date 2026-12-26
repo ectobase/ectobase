@@ -17,7 +17,7 @@ import (
 var _ = Describe("a finalizer written while its object is deleted, on a cell", func() {
 	It("holds a grant", func(ctx SpecContext) {
 		ns := "ecto-" + uuidShort()
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		testenv.FinalizerHoldsAgainstDelete(ctx, admin, func(name string) client.Object {
 			return &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"},

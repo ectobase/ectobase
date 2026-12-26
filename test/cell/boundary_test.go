@@ -41,23 +41,24 @@ func hostClient(h string) *versioned.Clientset {
 	return versioned.NewForConfigOrDie(cell.HostConfig(h))
 }
 
-// bind creates or rebinds an instance to host, as the host scheduler does:
-// through a reservation on the host's record (testenv.Bind), the binding's
-// spec.hostRef and host label in one write.
-func bindInstance(ctx context.Context, ns, name, host string) *runtimev1alpha1.MachineInstance {
-	return bindInstanceIn(ctx, admin, ns, name, host)
+// bindInstance creates the execution of machine, or rebinds it, to host, as the host
+// scheduler does: through a reservation on the host's record (testenv.Bind), the
+// binding's spec.hostRef and host label in one write. The instance is called
+// testenv.ExecutionName(machine): <machine>.e2.
+func bindInstance(ctx context.Context, ns, machine, host string) *runtimev1alpha1.MachineInstance {
+	return bindInstanceIn(ctx, admin, ns, machine, host)
 }
 
 // bindInstanceIn is bindInstance with the cell admin client admin.
-func bindInstanceIn(ctx context.Context, admin client.Client, ns, name, host string) *runtimev1alpha1.MachineInstance {
+func bindInstanceIn(ctx context.Context, admin client.Client, ns, machine, host string) *runtimev1alpha1.MachineInstance {
 	inst := &runtimev1alpha1.MachineInstance{}
-	err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)
+	err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: testenv.ExecutionName(machine)}, inst)
 	if apierrors.IsNotFound(err) {
 		// Instances are never created bound: create it unbound, then bind.
-		inst = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
-		Expect(admin.Create(ctx, inst)).To(Succeed())
+		inst = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: machine},
+				Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
+		Expect(testenv.CreateExecution(ctx, admin, inst)).To(Succeed())
 	} else {
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -104,7 +105,8 @@ func grantFor(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host, 
 	return grantForIn(ctx, admin, inst, host, iface)
 }
 
-// grantForIn is grantFor with the cell admin client admin.
+// grantForIn is grantFor with the cell admin client admin. The grant is Ready: the cell
+// reserves no host for an execution with one that is not.
 func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.MachineInstance, host, iface string) *runtimev1alpha1.NetworkAttachment {
 	uid := hostUIDIn(ctx, admin, host)
 	if ref := inst.Spec.HostRef; ref != nil && ref.Name == host {
@@ -115,8 +117,10 @@ func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.
 		Annotations: map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 			Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive}}
 	Expect(testenv.CreateGrant(ctx, admin, na)).To(Succeed())
+	na.Status.Phase = runtimev1alpha1.GrantPhaseReady
+	Expect(admin.Status().Update(ctx, na)).To(Succeed())
 	return na
 }
 
@@ -143,27 +147,27 @@ var _ = Describe("the resource boundary", func() {
 	BeforeEach(func() { ns = "ecto-" + uuidShort() })
 
 	It("shows a host only what it is bound to, by hostRef and owner UID (§8.2)", func(ctx SpecContext) {
-		mine := bindInstance(ctx, ns, "mine.e1", "a")
-		// A stale label: theirs.e1.eth1 labelled a while its owner was bound
+		mine := bindInstance(ctx, ns, "mine", "a")
+		// A stale label: theirs.e2.eth1 labelled a while its owner was bound
 		// to a, the owner then rebound to b (the cell labels a grant copy
 		// only for its owner's current binding).
-		theirs := bindInstance(ctx, ns, "theirs.e1", "a")
+		theirs := bindInstance(ctx, ns, "theirs", "a")
 		grantFor(ctx, theirs, "a", "eth1")
-		theirs = bindInstance(ctx, ns, "theirs.e1", "b")
-		target := bindInstance(ctx, ns, "target.e1", "")
+		theirs = bindInstance(ctx, ns, "theirs", "b")
+		target := bindInstance(ctx, ns, "target", "")
 		target.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "a"}
 		Expect(admin.Update(ctx, target)).To(Succeed())
 		grantFor(ctx, mine, "a", "eth0")
 		grantFor(ctx, theirs, "b", "eth0")
 
 		a := hostClient("a").RuntimeV1alpha1()
-		_, err := a.MachineInstances(ns).Get(ctx, "mine.e1", metav1.GetOptions{})
+		_, err := a.MachineInstances(ns).Get(ctx, "mine.e2", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
-		for _, n := range []string{"theirs.e1", "target.e1"} {
+		for _, n := range []string{"theirs.e2", "target.e2"} {
 			_, err = a.MachineInstances(ns).Get(ctx, n, metav1.GetOptions{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s: %v", n, err)
 		}
-		_, err = a.NetworkAttachments(ns).Get(ctx, "theirs.e1.eth0", metav1.GetOptions{})
+		_, err = a.NetworkAttachments(ns).Get(ctx, "theirs.e2.eth0", metav1.GetOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "B's grant: %v", err)
 
 		for _, sel := range []string{"", runtimev1alpha1.LabelHost + " in (a, b)", runtimev1alpha1.LabelHost + "!=b", hostSel + "b"} {
@@ -172,20 +176,21 @@ var _ = Describe("the resource boundary", func() {
 		}
 		list, err := a.NetworkAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(list.Items).To(ConsistOf(HaveField("Name", "mine.e1.eth0")), "the grant labelled a but owned by B's instance is filtered")
+		Expect(list.Items).To(ConsistOf(HaveField("Name", "mine.e2.eth0")), "the grant labelled a but owned by B's instance is filtered")
 	})
 
 	It("does not transfer an old UID's access to a replacement with the same name (§8.2)", func(ctx SpecContext) {
-		old := bindInstance(ctx, ns, "web.e1", "a")
+		old := bindInstance(ctx, ns, "web", "a")
 		grantFor(ctx, old, "a", "eth0")
 		Expect(admin.Delete(ctx, old)).To(Succeed())
 		Eventually(func() bool {
 			return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKeyFromObject(old), &runtimev1alpha1.MachineInstance{}))
 		}).Should(BeTrue())
-		bindInstance(ctx, ns, "web.e1", "a") // new UID, bound to a again
+		Expect(testenv.Release(ctx, admin, old, "a")).To(Succeed()) // no scheduler runs here
+		bindInstance(ctx, ns, "web", "a")                           // new UID, bound to a again
 
 		a := hostClient("a").RuntimeV1alpha1()
-		_, err := a.NetworkAttachments(ns).Get(ctx, "web.e1.eth0", metav1.GetOptions{})
+		_, err := a.NetworkAttachments(ns).Get(ctx, "web.e2.eth0", metav1.GetOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
 		list, err := a.NetworkAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
@@ -193,16 +198,16 @@ var _ = Describe("the resource boundary", func() {
 	})
 
 	It("answers a watch resumed from before a reassignment with 410 Gone and never discloses history (§8.2)", func(ctx SpecContext) {
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		grantFor(ctx, inst, "a", "eth0")
 		a := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		from := list.ResourceVersion
 
-		bindInstance(ctx, ns, "web.e1", "b") // rebound; the grant is unchanged
+		bindInstance(ctx, ns, "web", "b") // rebound; the grant is unchanged
 		g := &runtimev1alpha1.NetworkAttachment{}
-		Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web.e1.eth0"}, g)).To(Succeed())
+		Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web.e2.eth0"}, g)).To(Succeed())
 		g.Annotations["touched"] = "after-rebind" // a later change the old host must not see
 		Expect(admin.Update(ctx, g)).To(Succeed())
 
@@ -237,7 +242,7 @@ var _ = Describe("the resource boundary", func() {
 	})
 
 	It("answers a watch resumed from after etcd's current revision with 410 Gone: a reassignment before it would not end it", func(ctx SpecContext) {
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		g := grantFor(ctx, inst, "a", "eth0")
 		a := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
@@ -257,7 +262,7 @@ var _ = Describe("the resource boundary", func() {
 			close(done)
 		}
 
-		bindInstance(ctx, ns, "web.e1", "b") // rebound before future; the grant is unchanged
+		bindInstance(ctx, ns, "web", "b") // rebound before future; the grant is unchanged
 		var at uint64
 		for i := 0; at <= future; i++ {
 			// Later changes the old host must not see.
@@ -273,7 +278,7 @@ var _ = Describe("the resource boundary", func() {
 	})
 
 	It("closes the previous host's watch when the owner is rebound with the grant unchanged; its relist drops the grant (§8.2)", func(ctx SpecContext) {
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		grantFor(ctx, inst, "a", "eth0")
 		f := externalversions.NewSharedInformerFactoryWithOptions(hostClient("a"), 0, externalversions.WithNamespace(ns),
 			externalversions.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = hostSel + "a" }))
@@ -293,24 +298,24 @@ var _ = Describe("the resource boundary", func() {
 		defer cancel()
 		f.Start(ictx.Done())
 		Eventually(inf.HasSynced).Should(BeTrue())
-		Expect(inf.GetStore().ListKeys()).To(ConsistOf(ns + "/web.e1.eth0"))
+		Expect(inf.GetStore().ListKeys()).To(ConsistOf(ns + "/web.e2.eth0"))
 
-		bindInstance(ctx, ns, "web.e1", "b")
+		bindInstance(ctx, ns, "web", "b")
 		Eventually(inf.GetStore().ListKeys).Should(BeEmpty())
-		Eventually(func() []string { mu.Lock(); defer mu.Unlock(); return deleted }).Should(ConsistOf("web.e1.eth0"),
+		Eventually(func() []string { mu.Lock(); defer mu.Unlock(); return deleted }).Should(ConsistOf("web.e2.eth0"),
 			"the informer emitted the deletion from its own cache")
 		Consistently(inf.GetStore().ListKeys, 2*time.Second).Should(BeEmpty())
 	})
 
 	It("ends a host's instance watch when the instance is unbound, without a DELETED event (§4.5)", func(ctx SpecContext) {
-		bindInstance(ctx, ns, "web.e1", "a")
+		bindInstance(ctx, ns, "web", "a")
 		a := hostClient("a").RuntimeV1alpha1().MachineInstances(ns)
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		// A watch from "" starts from current state: no resume.
 		w, err := a.Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
-		bindInstance(ctx, ns, "web.e1", "")
+		bindInstance(ctx, ns, "web", "")
 		evs, closed := collect(w, 10*time.Second)
 		Expect(closed).To(BeTrue())
 		for _, ev := range evs {
@@ -321,7 +326,7 @@ var _ = Describe("the resource boundary", func() {
 	})
 
 	It("forwards the genuine deletion of a host's instance and grant copy, and keeps its watches open (§10a.2)", func(ctx SpecContext) {
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		g := grantFor(ctx, inst, "a", "eth0")
 		a := hostClient("a").RuntimeV1alpha1()
 		wi, err := a.MachineInstances(ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
@@ -332,14 +337,14 @@ var _ = Describe("the resource boundary", func() {
 		defer wg.Stop()
 
 		Expect(admin.Delete(ctx, inst)).To(Succeed())
-		Expect(admin.Delete(ctx, g)).To(Succeed()) // its owner is gone: still the host's to see go
+		Expect(testenv.ReleaseGrant(ctx, admin, g)).To(Succeed()) // its owner is gone: still the host's to see go
 		for _, w := range []watch.Interface{wi, wg} {
 			var ev watch.Event
 			Eventually(func() watch.EventType {
 				Eventually(w.ResultChan()).WithTimeout(10 * time.Second).Should(Receive(&ev))
 				return ev.Type
 			}).WithTimeout(20*time.Second).Should(Equal(watch.Deleted), "the initial events, then the deletion")
-			Expect(ev.Object.(client.Object).GetName()).To(HavePrefix("web.e1"))
+			Expect(ev.Object.(client.Object).GetName()).To(HavePrefix("web.e2"))
 			Consistently(w.ResultChan(), time.Second).ShouldNot(BeClosed(), "a deletion is no revocation")
 		}
 	})
@@ -358,21 +363,21 @@ var _ = Describe("the resource boundary", func() {
 			name := fmt.Sprintf("i%d", i)
 			start := time.Now()
 			inst := bindInstance(ctx, ns, name, "lag")
-			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + name); return ok }).
+			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + inst.Name); return ok }).
 				WithTimeout(time.Minute).WithPolling(20 * time.Millisecond).Should(BeTrue())
 			lag := time.Since(start)
 			GinkgoWriter.Printf("binding %d seen after %v\n", i, lag)
 			Expect(lag).To(BeNumerically("<", 2*time.Second), "binding %d", i)
 			Expect(admin.Delete(ctx, inst)).To(Succeed())
-			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + name); return ok }).Should(BeFalse())
+			Eventually(func() bool { _, ok, _ := inf.GetStore().GetByKey(ns + "/" + inst.Name); return ok }).Should(BeFalse())
 		}
 	})
 
 	It("refuses a host's writes outside its binding", func(ctx SpecContext) {
-		bindInstance(ctx, ns, "theirs.e1", "b")
-		mine := bindInstance(ctx, ns, "mine.e1", "a")
+		bindInstance(ctx, ns, "theirs", "b")
+		mine := bindInstance(ctx, ns, "mine", "a")
 		a := hostClient("a").RuntimeV1alpha1().MachineInstances(ns)
-		theirs, err := hostClient("b").RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "theirs.e1", metav1.GetOptions{})
+		theirs, err := hostClient("b").RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "theirs.e2", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = a.UpdateStatus(ctx, theirs, metav1.UpdateOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
@@ -385,7 +390,7 @@ var _ = Describe("the resource boundary", func() {
 	// that sits only in the update validation answers differently depending
 	// on the content of an object the host must not see.
 	It("answers a host's write to another host's object NotFound, whatever the request asserts about it", func(ctx SpecContext) {
-		theirs := bindInstance(ctx, ns, "theirs.e1", "b")
+		theirs := bindInstance(ctx, ns, "theirs", "b")
 		a := hostClient("a").RuntimeV1alpha1().MachineInstances(ns)
 		code := func(err error) int32 {
 			GinkgoHelper()
@@ -417,13 +422,13 @@ var _ = Describe("the resource boundary", func() {
 				`"metadata":{"name":"`+name+`","namespace":"`+ns+`"}}`), metav1.PatchOptions{FieldManager: "computelet"})
 			return err
 		}
-		Expect(code(apply(theirs.Name))).To(Equal(code(apply("absent.e1"))), "an apply to an existing and to an absent instance")
+		Expect(code(apply(theirs.Name))).To(Equal(code(apply("absent.e2"))), "an apply to an existing and to an absent instance")
 	})
 
 	// Found at the checkpoint: the scope check of the new object looked the
 	// instance up in storage, so it judged the stored (old) binding.
 	It("refuses a host's change that moves its own instance or grant out of its scope", func(ctx SpecContext) {
-		mine := bindInstance(ctx, ns, "mine.e1", "a")
+		mine := bindInstance(ctx, ns, "mine", "a")
 		grantFor(ctx, mine, "a", "eth0")
 		a := hostClient("a").RuntimeV1alpha1()
 		for _, patch := range []string{`{"spec":{"hostRef":{"name":"b"}}}`, `{"spec":{"hostRef":null}}`} {
@@ -432,7 +437,7 @@ var _ = Describe("the resource boundary", func() {
 			// an unbind is the host's to make for no instance.
 			Expect(apierrors.IsForbidden(err) || apierrors.IsInvalid(err)).To(BeTrue(), "%s: %v", patch, err)
 		}
-		_, err := a.NetworkAttachments(ns).Patch(ctx, "mine.e1.eth0", types.MergePatchType,
+		_, err := a.NetworkAttachments(ns).Patch(ctx, "mine.e2.eth0", types.MergePatchType,
 			[]byte(`{"metadata":{"labels":{"`+runtimev1alpha1.LabelHost+`":"b"}}}`), metav1.PatchOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "grant relabelled: %v", err)
 		got := &runtimev1alpha1.MachineInstance{}
@@ -456,7 +461,7 @@ var _ = Describe("the resource boundary", func() {
 	})
 
 	It("lets an informer on watch-list follow a rebind without a relist loop (§10a.2)", func(ctx SpecContext) {
-		inst := bindInstance(ctx, ns, "web.e1", "a")
+		inst := bindInstance(ctx, ns, "web", "a")
 		grantFor(ctx, inst, "a", "eth0")
 		var watches, watchLists atomic.Int64
 		cfg := cell.HostConfig("a")
@@ -477,9 +482,9 @@ var _ = Describe("the resource boundary", func() {
 		ictx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		f.Start(ictx.Done())
-		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e1.eth0"))
+		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e2.eth0"))
 
-		bindInstance(ctx, ns, "web.e1", "b")
+		bindInstance(ctx, ns, "web", "b")
 		Eventually(inf.GetStore().ListKeys).Should(BeEmpty())
 		before := watches.Load()
 		Expect(before).To(BeNumerically(">=", 1), "the informer watches")

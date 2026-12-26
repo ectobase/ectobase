@@ -31,18 +31,18 @@ var _ = Describe("the hypervisor boundary per Host incarnation", func() {
 	It("shows a host nothing of its Host's earlier incarnation, by GET, LIST, open watch or resume", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
-		inst := bindInstance(ctx, ns, "web.e1", h)
+		inst := bindInstance(ctx, ns, "web", h)
 		grantForIn(ctx, admin, inst, h, "eth0")
 		hc := versioned.NewForConfigOrDie(cell.HostConfig(h)).RuntimeV1alpha1()
 
 		By("the current incarnation sees its instance and grant")
-		_, err := hc.MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+		_, err := hc.MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		w := watchList(ctx, cell, h, ns)
 		defer w.Stop()
 		evs, closed := changes(w, 3*time.Second)
 		Expect(closed).To(BeFalse())
-		Expect(names(evs)).To(ConsistOf("ADDED web.e1.eth0"))
+		Expect(names(evs)).To(ConsistOf("ADDED web.e2.eth0"))
 		list, err := hc.NetworkAttachments(ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + h})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(list.Items).To(HaveLen(1))
@@ -63,9 +63,9 @@ var _ = Describe("the hypervisor boundary per Host incarnation", func() {
 		Expect(evs).To(BeEmpty())
 
 		By("a GET of the unchanged instance and grant is 404: the barrier decides, not their revisions")
-		_, err = hc.MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+		_, err = hc.MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "instance: %v", err)
-		_, err = hc.NetworkAttachments(ns).Get(ctx, "web.e1.eth0", metav1.GetOptions{})
+		_, err = hc.NetworkAttachments(ns).Get(ctx, "web.e2.eth0", metav1.GetOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "grant: %v", err)
 
 		By("a LIST omits them; a resume from before the recreation is 410")
@@ -103,7 +103,7 @@ var _ = Describe("a retired hypervisor credential", func() {
 	It("ends the host's open watches and refuses the certificate, not a renewed one", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
-		inst := bindInstance(ctx, ns, "web.e1", h)
+		inst := bindInstance(ctx, ns, "web", h)
 		grantForIn(ctx, admin, inst, h, "eth0")
 		old, renewed := cell.HostConfig(h), cell.HostConfig(h)
 		oldClient := versioned.NewForConfigOrDie(old).RuntimeV1alpha1()
@@ -112,7 +112,7 @@ var _ = Describe("a retired hypervisor credential", func() {
 		defer w.Stop()
 		evs, closed := changes(w, 2*time.Second)
 		Expect(closed).To(BeFalse())
-		Expect(names(evs)).To(ConsistOf("ADDED web.e1.eth0"))
+		Expect(names(evs)).To(ConsistOf("ADDED web.e2.eth0"))
 
 		By("a cell admin retiring the old certificate")
 		cred := &runtimev1alpha1.RevokedHostCredential{ObjectMeta: metav1.ObjectMeta{Name: fingerprintOf(old)},
@@ -134,11 +134,11 @@ var _ = Describe("a retired hypervisor credential", func() {
 		}).Should(Equal(200))
 
 		By("the old certificate refused for reads and writes, the renewed one served")
-		_, err = oldClient.MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+		_, err = oldClient.MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 		Expect(apierrors.IsUnauthorized(err)).To(BeTrue(), "a read: %v", err)
 		_, err = oldClient.Hosts().Get(ctx, h, metav1.GetOptions{})
 		Expect(apierrors.IsUnauthorized(err)).To(BeTrue(), "a read of its own Host: %v", err)
-		_, err = versioned.NewForConfigOrDie(renewed).RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+		_, err = versioned.NewForConfigOrDie(renewed).RuntimeV1alpha1().MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred(), "the renewed certificate")
 
 		By("the retirement deleted only after the certificate expired")

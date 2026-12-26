@@ -55,7 +55,7 @@ var _ = Describe("field ownership on a cell", func() {
 	It("lets no host keep a binding by its managed fields: the takeback unbinds it (§4.2 field ownership)", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
-		inst := bindInstance(ctx, ns, "web.e1", h)
+		inst := bindInstance(ctx, ns, "web", h)
 		na := grantFor(ctx, inst, h, "eth0")
 		instances := hostClient(h).RuntimeV1alpha1().MachineInstances(ns)
 

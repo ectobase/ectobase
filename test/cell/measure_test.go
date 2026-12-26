@@ -117,7 +117,7 @@ var _ = Describe("the HA watch measurement", Ordered, func() {
 		grants := make([]*runtimev1alpha1.NetworkAttachment, hosts)
 		for i := range hosts {
 			h := fmt.Sprintf("h%d", i)
-			grants[i] = grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web"+strconv.Itoa(i)+".e1", h), h, "eth0")
+			grants[i] = grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web"+strconv.Itoa(i), h), h, "eth0")
 			Expect(adm.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-system", Name: h},
 				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To(h)}})).To(Succeed())
 		}

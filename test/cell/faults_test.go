@@ -110,7 +110,7 @@ var _ = Describe("a cell whose revocation watch is late", Ordered, func() {
 
 	It("discloses no grant to a host it is not bound to while the revocation is late (§8.2)", func(ctx SpecContext) {
 		ns := "ecto-" + uuidShort()
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", "a")
+		inst := bindInstanceIn(ctx, adm, ns, "web", "a")
 		grantForIn(ctx, adm, inst, "a", "eth0")
 		w := watchList(ctx, delayed, "a", ns)
 		defer w.Stop()
@@ -118,11 +118,11 @@ var _ = Describe("a cell whose revocation watch is late", Ordered, func() {
 		// fence, spec §10a.2): the initial event comes about 3 s late.
 		evs, closed := changes(w, 6*time.Second)
 		Expect(closed).To(BeFalse())
-		Expect(names(evs)).To(ConsistOf("ADDED web.e1.eth0"))
+		Expect(names(evs)).To(ConsistOf("ADDED web.e2.eth0"))
 
-		bindInstanceIn(ctx, adm, ns, "web.e1", "b") // the grant is unchanged
+		bindInstanceIn(ctx, adm, ns, "web", "b") // the grant is unchanged
 		a := versioned.NewForConfigOrDie(delayed.HostConfig("a")).RuntimeV1alpha1().NetworkAttachments(ns)
-		_, err := a.Get(ctx, "web.e1.eth0", metav1.GetOptions{})
+		_, err := a.Get(ctx, "web.e2.eth0", metav1.GetOptions{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Get during the delay: %v", err)
 		list, err := a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
@@ -160,11 +160,11 @@ var _ = Describe("a cell whose owner reads fail", Ordered, func() {
 		GinkgoWriter.Printf("events before the watch ended: %v\n", names(evs))
 
 		a := versioned.NewForConfigOrDie(failing.HostConfig("a")).RuntimeV1alpha1().NetworkAttachments(ns)
-		_, err := a.Get(ctx, "victim-1.eth0", metav1.GetOptions{})
+		_, err := a.Get(ctx, "victim-1.e2.eth0", metav1.GetOptions{})
 		Expect(apierrors.IsInternalError(err)).To(BeTrue(), "Get: %v", err)
 		_, err = a.List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(apierrors.IsInternalError(err)).To(BeTrue(), "List: %v", err)
-		_, err = a.Get(ctx, "ok-1.eth0", metav1.GetOptions{})
+		_, err = a.Get(ctx, "ok-1.e2.eth0", metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred(), "another owner's grant")
 	})
 })

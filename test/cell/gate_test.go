@@ -90,7 +90,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 	It("ends a host's grant watches on both replicas at its recreation, refuses resumes across it, and shows nothing of the old incarnation (§7 #25, #37 (a))", func(ctx SpecContext) {
 		ns, h := "g25-"+uuidShort(), "g25-"+uuidShort()
 		register(ctx, h)
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", h)
+		inst := bindInstanceIn(ctx, adm, ns, "web", h)
 		g := grantForIn(ctx, adm, inst, h, "eth0")
 		var ws []watch.Interface
 		for _, r := range []*testenv.Cell{r1, r2} {
@@ -98,7 +98,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 			DeferCleanup(w.Stop)
 			evs, closed := changes(w, 3*time.Second)
 			Expect(closed).To(BeFalse())
-			Expect(names(evs)).To(ConsistOf("ADDED web.e1.eth0"))
+			Expect(names(evs)).To(ConsistOf("ADDED web.e2.eth0"))
 			ws = append(ws, w)
 		}
 		list, err := nas(r1, h, ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + h})
@@ -131,9 +131,9 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 			Expect(apierrors.IsResourceExpired(err) || apierrors.IsGone(err)).To(BeTrue(), "replica %d: a resume from before: %v", i+1, err)
 			By("#37 (a): a GET of the unchanged instance and grant is 404 on each replica: the barrier decides")
 			hc := on(r, r.HostConfig(h))
-			_, err = hc.MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+			_, err = hc.MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "replica %d, instance: %v", i+1, err)
-			_, err = hc.NetworkAttachments(ns).Get(ctx, "web.e1.eth0", metav1.GetOptions{})
+			_, err = hc.NetworkAttachments(ns).Get(ctx, "web.e2.eth0", metav1.GetOptions{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "replica %d, grant: %v", i+1, err)
 			w := watchList(ctx, r, h, ns)
 			evs, closed := changes(w, 2*time.Second)
@@ -148,7 +148,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 	It("serves and admits a host only what its current incarnation holds, by GET, LIST, status write and finalizer add (§7 #31)", func(ctx SpecContext) {
 		ns, h := "g31-"+uuidShort(), "g31-"+uuidShort()
 		register(ctx, h)
-		old := bindInstanceIn(ctx, adm, ns, "web.e1", h)
+		old := bindInstanceIn(ctx, adm, ns, "web", h)
 		grantForIn(ctx, adm, old, h, "eth0")
 		for i, r := range []*testenv.Cell{r1, r2} {
 			hc := on(r, r.HostConfig(h))
@@ -165,7 +165,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 
 		By("H is recreated: nothing recorded with the old UID is returned or writable")
 		recreate(ctx, h)
-		current := bindInstanceIn(ctx, adm, ns, "web.e2", h)
+		current := bindInstanceIn(ctx, adm, ns, "db", h)
 		grantForIn(ctx, adm, current, h, "eth0")
 		for i, r := range []*testenv.Cell{r1, r2} {
 			hc := on(r, r.HostConfig(h))
@@ -182,7 +182,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 			for _, o := range grants.Items {
 				got = append(got, o.Name)
 			}
-			Expect(got).To(ConsistOf("web.e2", "web.e2.eth0"), "replica %d: the new incarnation's, and only those", i+1)
+			Expect(got).To(ConsistOf("db.e2", "db.e2.eth0"), "replica %d: the new incarnation's, and only those", i+1)
 			err = statusWrite(ctx, hc, old)
 			Expect(apierrors.IsNotFound(err) || apierrors.IsForbidden(err)).To(BeTrue(), "replica %d, status write: %v", i+1, err)
 			err = finalizerAdd(ctx, hc, old)
@@ -200,7 +200,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 	It("ends credential A's watches on both replicas at its retirement, refuses A on each once past it, reports completion only once both are, and never refuses a renewed B (§7 #36)", func(ctx SpecContext) {
 		ns, h := "g36-"+uuidShort(), "g36-"+uuidShort()
 		register(ctx, h)
-		inst := bindInstanceIn(ctx, adm, ns, "web.e1", h)
+		inst := bindInstanceIn(ctx, adm, ns, "web", h)
 		grantForIn(ctx, adm, inst, h, "eth0")
 		a, b := r1.HostConfig(h), r1.HostConfig(h)
 		b2 := func() *rest.Config {
@@ -209,7 +209,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 			return cfg
 		}
 		served := func(cfg *rest.Config, r *testenv.Cell) error {
-			_, err := on(r, cfg).MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+			_, err := on(r, cfg).MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 			return err
 		}
 		var ws []watch.Interface
@@ -248,7 +248,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		// The held replica answers B retryably (a raw request: client-go
 		// would retry the 503): its table lags, and it never serves a stale
 		// answer nor refuses B.
-		code, body, err := testenv.HTTPDo(b2(), http.MethodGet, "/apis/"+runtimev1alpha1.SchemeGroupVersion.String()+"/namespaces/"+ns+"/machineinstances/web.e1")
+		code, body, err := testenv.HTTPDo(b2(), http.MethodGet, "/apis/"+runtimev1alpha1.SchemeGroupVersion.String()+"/namespaces/"+ns+"/machineinstances/web.e2")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusServiceUnavailable), "B on the held replica 2: %s", body)
 		Expect(hold.Held()).To(BeTrue())
@@ -273,9 +273,9 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 	It("answers 503, never stale, while a replica's Host table lags, and serves again only from a relisted table, after a compaction and a restart (§7 #37 (b)–(d))", func(ctx SpecContext) {
 		ns, h := "g37-"+uuidShort(), "g37-"+uuidShort()
 		register(ctx, h)
-		bindInstanceIn(ctx, adm, ns, "web.e1", h)
+		bindInstanceIn(ctx, adm, ns, "web", h)
 		getOn := func(r *testenv.Cell) error {
-			_, err := on(r, r.HostConfig(h)).MachineInstances(ns).Get(ctx, "web.e1", metav1.GetOptions{})
+			_, err := on(r, r.HostConfig(h)).MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
 			return err
 		}
 		Expect(getOn(r1)).To(Succeed())
@@ -287,7 +287,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		Expect(apierrors.IsNotFound(getOn(r2))).To(BeTrue(), "replica 2 applied the recreation: 404")
 		// Raw requests: client-go would retry a 503 with Retry-After.
 		base := "/apis/" + runtimev1alpha1.SchemeGroupVersion.String() + "/namespaces/" + ns + "/machineinstances"
-		for what, path := range map[string]string{"a GET": base + "/web.e1", "a LIST": base + "?labelSelector=" + hostSel + h} {
+		for what, path := range map[string]string{"a GET": base + "/web.e2", "a LIST": base + "?labelSelector=" + hostSel + h} {
 			code, body, err := testenv.HTTPDo(r1.HostConfig(h), http.MethodGet, path)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusServiceUnavailable), "%s on the lagging replica, never a stale answer: %s", what, body)
@@ -306,7 +306,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		Expect(apierrors.IsNotFound(getOn(r1))).To(BeTrue(), "replica 1 serves the recreation, never the old incarnation's")
 
 		By("(d) replica 2 restarts across another recreation: never a stale answer while it starts")
-		bindInstanceIn(ctx, adm, ns, "web.e2", h)
+		bindInstanceIn(ctx, adm, ns, "db", h)
 		done := make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
@@ -315,7 +315,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		}()
 		recreate(ctx, h)
 		_ = wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
-			_, err := on(r2, r2.HostConfig(h)).MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
+			_, err := on(r2, r2.HostConfig(h)).MachineInstances(ns).Get(ctx, "db.e2", metav1.GetOptions{})
 			Expect(err).To(HaveOccurred(), "replica 2 served an instance of an earlier incarnation")
 			select {
 			case <-done:
@@ -326,7 +326,7 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		})
 		<-done
 		Eventually(func() error {
-			_, err := on(r2, r2.HostConfig(h)).MachineInstances(ns).Get(ctx, "web.e2", metav1.GetOptions{})
+			_, err := on(r2, r2.HostConfig(h)).MachineInstances(ns).Get(ctx, "db.e2", metav1.GetOptions{})
 			return err
 		}).Should(Satisfy(apierrors.IsNotFound))
 	})

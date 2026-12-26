@@ -102,7 +102,7 @@ var _ = Describe("a cell whose owner reads fail, under a host's informer", Order
 		ictx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		f.Start(ictx.Done())
-		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/ok-1.eth0"))
+		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/ok-1.e2.eth0"))
 
 		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "victim-1", "a"), "a", "eth0")
 		start := requests.Load()
@@ -134,7 +134,7 @@ var _ = Describe("a cell's per-host bounds", Ordered, func() {
 
 	It("caps a host's open watches of a resource (429), not another resource's or another host's", func(ctx SpecContext) {
 		ns := "cap-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		list, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		var open []watch.Interface
@@ -169,8 +169,8 @@ var _ = Describe("a cell's per-host bounds", Ordered, func() {
 
 	It("counts a watch from resourceVersion 0 as a relist: it takes one of the host's relist slots", func(ctx SpecContext) {
 		ns := "rv0-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "other.e1", "b"), "b", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "other", "b"), "b", "eth0")
 		start := time.Now()
 		w, err := nas(c, "a", ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", ResourceVersion: "0"})
 		Expect(err).NotTo(HaveOccurred())
@@ -181,7 +181,7 @@ var _ = Describe("a cell's per-host bounds", Ordered, func() {
 		ev, ok := nextEvent(w, 10*time.Second)
 		Expect(ok).To(BeTrue())
 		Expect(ev.Type).To(Equal(watch.Added), "its initial events go through the boundary")
-		Expect(ev.Object.(*runtimev1alpha1.NetworkAttachment).Name).To(Equal("web.e1.eth0"))
+		Expect(ev.Object.(*runtimev1alpha1.NetworkAttachment).Name).To(Equal("web.e2.eth0"))
 		GinkgoWriter.Printf("the watch from 0's first event after %v\n", time.Since(start))
 		Eventually(func() error { return listOnce(ctx, c, "a", ns) }, 15*time.Second, 200*time.Millisecond).Should(Succeed(), "the watch from 0 gives its slot back (legacyRelistHold)")
 	})
@@ -199,7 +199,7 @@ var _ = Describe("a cell whose revocation watch is interrupted without a compact
 
 	It("watches on from its progress: no host's resume is refused, no open watch ended for it", func(ctx SpecContext) {
 		ns := "blip-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
 		before, err := nas(c, "a", ns).List(ctx, metav1.ListOptions{LabelSelector: hostSel + "a"})
 		Expect(err).NotTo(HaveOccurred())
 		w := watchList(ctx, c, "a", ns)
@@ -210,7 +210,7 @@ var _ = Describe("a cell whose revocation watch is interrupted without a compact
 
 		By("the interruption (8 s after the start, for 2 s), while etcd moves on")
 		time.Sleep(12 * time.Second)
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "db", "a"), "a", "eth0")
 		Eventually(readyz, 30*time.Second, 200*time.Millisecond).WithArguments(c).Should(Equal(http.StatusOK))
 
 		Eventually(func() error {
@@ -222,7 +222,7 @@ var _ = Describe("a cell whose revocation watch is interrupted without a compact
 		}, 10*time.Second, 200*time.Millisecond).Should(Succeed(), "a resume from before the interruption is no 410")
 		ev, ok := nextEvent(w, 10*time.Second)
 		Expect(ok).To(BeTrue(), "the open watch goes on")
-		Expect(ev.Object.(*runtimev1alpha1.NetworkAttachment).Name).To(Equal("web.e2.eth0"))
+		Expect(ev.Object.(*runtimev1alpha1.NetworkAttachment).Name).To(Equal("db.e2.eth0"))
 		Expect(replicaMetric(c, "ectobase_cell_boundary_watch_ends_total", `reason="revocation"`)).To(Equal(revocationsBefore),
 			"no watch ended as a revocation")
 	})
@@ -241,9 +241,9 @@ var _ = Describe("a late replica's watch-lists", Ordered, func() {
 
 	It("deliver their initial events and initial-events-end bookmark only once the replica has applied every revocation before them", func(ctx SpecContext) {
 		ns := "wl-" + uuidShort()
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e1", "a"), "a", "eth0")
-		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web.e2", "a"), "a", "eth0")
-		rebound := bindInstanceIn(ctx, adm, ns, "web.e1", "b") // its grant still carries a's label
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "web", "a"), "a", "eth0")
+		grantForIn(ctx, adm, bindInstanceIn(ctx, adm, ns, "db", "a"), "a", "eth0")
+		rebound := bindInstanceIn(ctx, adm, ns, "web", "b") // its grant still carries a's label
 
 		start := time.Now()
 		w, err := nas(late, "a", ns).Watch(ctx, metav1.ListOptions{LabelSelector: hostSel + "a", SendInitialEvents: ptr.To(true),
@@ -275,7 +275,7 @@ var _ = Describe("a late replica's watch-lists", Ordered, func() {
 			}
 		}
 		GinkgoWriter.Printf("initial events %v, end bookmark at %s after %v (rebind at %s)\n", added, end.GetResourceVersion(), endAt, rebound.ResourceVersion)
-		Expect(added).To(ConsistOf("web.e2.eth0"), "the rebound instance's grant is not a's")
+		Expect(added).To(ConsistOf("db.e2.eth0"), "the rebound instance's grant is not a's")
 		Expect(rvOf(end.(client.Object))).To(BeNumerically(">=", rvOf(rebound)))
 		Expect(endAt).To(BeNumerically(">=", 2*time.Second), "the end bookmark waited for the late replica to apply the rebind")
 		evs, closed := changes(w, time.Second)
@@ -350,7 +350,7 @@ var _ = Describe("a cell with a replica that becomes unhealthy", Ordered, func()
 	It("sends its hosts' clients, through the Service, to a healthy replica", func(ctx SpecContext) {
 		lb := newBalancer(sick, healthy)
 		ns := "sick-" + uuidShort()
-		bindInstanceIn(ctx, adm, ns, "web.e1", "a")
+		bindInstanceIn(ctx, adm, ns, "web", "a")
 		cfg := sick.HostConfig("a")
 		cfg.Host = lb.URL()
 		cfg.QPS = -1
@@ -360,13 +360,13 @@ var _ = Describe("a cell with a replica that becomes unhealthy", Ordered, func()
 		ictx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		f.Start(ictx.Done())
-		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e1"))
+		Eventually(inf.GetStore().ListKeys).Should(ConsistOf(ns + "/web.e2"))
 		Expect(lb.conns[0].Load()).To(BeNumerically(">=", 1), "the host's client starts on the replica that will fail")
 		Expect(lb.conns[1].Load()).To(BeZero())
 
 		By("the replica's revocation watch stalling: unready, then degraded")
 		Eventually(func() int {
-			bindInstanceIn(ctx, adm, "sick-other-"+uuidShort(), "x.e1", "c") // etcd moves on
+			bindInstanceIn(ctx, adm, "sick-other-"+uuidShort(), "x", "c") // etcd moves on
 			return readyz(sick)
 		}, time.Minute, time.Second).ShouldNot(Equal(http.StatusOK))
 
@@ -375,8 +375,8 @@ var _ = Describe("a cell with a replica that becomes unhealthy", Ordered, func()
 			Should(BeNumerically(">=", 1), "the host's watch is served by the healthy replica")
 		Expect(lb.conns[1].Load()).To(BeNumerically(">=", 1))
 		Eventually(func() float64 { return replicaMetric(sick, "ectobase_cell_boundary_open_watches") }, 30*time.Second).Should(BeZero())
-		bindInstanceIn(ctx, adm, ns, "web.e2", "a")
-		Eventually(inf.GetStore().ListKeys, 30*time.Second).Should(ConsistOf(ns+"/web.e1", ns+"/web.e2"))
+		bindInstanceIn(ctx, adm, ns, "db", "a")
+		Eventually(inf.GetStore().ListKeys, 30*time.Second).Should(ConsistOf(ns+"/web.e2", ns+"/db.e2"))
 		GinkgoWriter.Printf("connections: sick %d, healthy %d\n", lb.conns[0].Load(), lb.conns[1].Load())
 
 		By("the degraded replica refusing a host's list retryably, with nothing internal in the answer")
@@ -407,7 +407,7 @@ var _ = Describe("deletions in a cell, which runs no garbage collector", func() 
 	It("never hang on a foreground or orphan propagation policy", func(ctx SpecContext) {
 		ns := "gc-" + uuidShort()
 		for _, policy := range []metav1.DeletionPropagation{metav1.DeletePropagationForeground, metav1.DeletePropagationOrphan} {
-			name := fmt.Sprintf("web-%s.e1", strings.ToLower(string(policy)))
+			name := fmt.Sprintf("web-%s", strings.ToLower(string(policy)))
 			inst := bindInstance(ctx, ns, name, "a")
 			grantFor(ctx, inst, "a", "eth0")
 			Expect(admin.Delete(ctx, inst, client.PropagationPolicy(policy))).To(Succeed())
