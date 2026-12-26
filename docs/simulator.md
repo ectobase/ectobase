@@ -98,10 +98,10 @@ On the command line this is `up --external network/net.example.com,service-accou
 A cell runs each Machine, so your provider has to [serve the cells](deployment.md#a-provider-that-serves-cells-directly) as well, and finds them in central. The simulator gives it a certificate for them and the ConfigMap of the cells that it knows:
 
 ```go
-opts.Cells = providercell.New(env.Provider("bridge.ectobase.dev").Cells())
+opts.Cells = providercell.New(env.Provider("evpn.ectobase.dev").Cells())
 ```
 
-For a provider that runs as a program, the same is in the environment's directory: `--cell-certificate-dir=provider-bridge.ectobase.dev-cells/certificate`, `--known-cells=provider-bridge.ectobase.dev-cells/known` and `--known-cells-configmap=ectobase-providers/bridge.ectobase.dev-known-cells`.
+For a provider that runs as a program, the same is in the environment's directory: `--cell-certificate-dir=provider-evpn.ectobase.dev-cells/certificate`, `--known-cells=provider-evpn.ectobase.dev-cells/known` and `--known-cells-configmap=ectobase-providers/evpn.ectobase.dev-known-cells`.
 
 If something is missing, a Machine with an interface of your network does not start, and says why:
 
