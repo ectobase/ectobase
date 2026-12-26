@@ -28,13 +28,15 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // CellDelegates plays, for the delegated Machines of one cell, what Delegates
 // plays in central, and a host: the providers in the cell, which accept and
 // release the executions' grants and enforce the cell's Fences, and the
-// computelet that runs the executions and lets go of their volumes. The cell's
+// computelet that runs the executions and lets go of them and of their volumes. The cell's
 // own controllers are not part of it (StartCellControllers). The providers say of
 // every host that has a report of theirs that they are ready for it. Central makes
 // the reports: where its controllers do not run there is none, and no scheduler
@@ -261,6 +263,12 @@ func (d *CellDelegates) pass(ctx context.Context) error {
 	}
 	for i := range instances.Items {
 		x := &instances.Items[i]
+		if !x.DeletionTimestamp.IsZero() && x.Spec.Reservation == nil && binding.Holds(x) {
+			// The scheduler held it for the host with the binding, and it ends only once that
+			// lets go. One that only holds a place the scheduler lets go of itself.
+			did(x, applyutil.DropFinalizer(ctx, d.c, d.c, x, runtimev1alpha1.FinalizerComputelet))
+			continue
+		}
 		if !x.DeletionTimestamp.IsZero() || x.Spec.Role != runtimev1alpha1.RoleExecution && x.Spec.Reservation == nil {
 			continue
 		}

@@ -98,7 +98,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}), vol
 	}
 
-	// waitsFor is what far waits for: why it has no cell, and what each of its grants says.
+	// waitsFor is what far waits for: how far its move is, why it has no cell, and what each
+	// of its grants says.
 	waitsFor := func() string {
 		var out []string
 		insts, vols, nets := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
@@ -114,6 +115,11 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			}
 			out = append(out, line)
 		}
+		m := &computev1alpha1.Machine{}
+		if err := central.Get(ctx, key("far"), m); err != nil {
+			return err.Error()
+		}
+		add("machine", fmt.Sprintf("far at epoch %d, migration %+v", m.Status.Epoch, m.Status.Migration), nil, m.Status.Conditions)
 		for _, i := range insts.Items {
 			add("instance", i.Name, i.Spec.CellRef, i.Status.Conditions)
 		}
@@ -130,7 +136,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		GinkgoHelper()
 		a := &runtimev1alpha1.MachineInstance{}
 		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, key(fmt.Sprintf("far.e%d", epoch)), a)).To(Succeed())
+			g.Expect(central.Get(ctx, key(fmt.Sprintf("far.e%d", epoch)), a)).To(Succeed(), waitsFor)
 			g.Expect(a.Spec.Role).To(Equal(runtimev1alpha1.RoleAssignment))
 			g.Expect(a.Status.Delegation).NotTo(BeNil())
 			g.Expect(a.Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive), waitsFor)
