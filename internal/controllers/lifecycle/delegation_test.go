@@ -967,6 +967,13 @@ var _ = Describe("a delegated Machine", func() {
 			noFence(Default, "web.e1")
 
 			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
+				d := assignment(g, 1).Status.Delegation
+				g.Expect(d.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
+				g.Expect(d.RevokeReason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			}).Should(Succeed(), "nothing was released, and the range is over")
+			release() // the grants are the providers' to let go of, also after the Fence
 			gone()
 		})
 

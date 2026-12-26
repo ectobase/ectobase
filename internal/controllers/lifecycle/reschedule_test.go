@@ -130,6 +130,13 @@ var _ = Describe("the reschedule annotation", func() {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		return got.Status.Reschedule
 	}
+	// runs has web's first run of the range of epoch on host(1), which its cell lists as
+	// alive: central moves none whose host its cell does not list.
+	runs := func(epoch int64) {
+		GinkgoHelper()
+		lists(atHome(), 1, false)
+		asBroker(fmt.Sprintf("web.e%d", epoch), onHost(epoch+1, 1))
+	}
 	// moved plays the cells while web moves offline from the range of epoch, whose run on
 	// host(1) is the first one, to the next range, whose first run is on host(1) again.
 	moved := func(m *computev1alpha1.Machine, epoch int64) {
@@ -137,7 +144,8 @@ var _ = Describe("the reschedule annotation", func() {
 		from := fmt.Sprintf("web.e%d", epoch)
 		place(fmt.Sprintf("web.e%d", epoch+w+1))
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
-		stops(from)
+		toldToStop(from)
+		asBroker(from, onHost(epoch+1, 1, readyNow(from)).WithState(runtimev1alpha1.InstanceStateStopped))
 		to := epoch + w + 2
 		active(to)
 		noFence(Default, from)
@@ -159,7 +167,7 @@ var _ = Describe("the reschedule annotation", func() {
 
 	It("moves a Machine that runs as planned, once for each value, and fences nothing", func() {
 		m := newMachine()
-		asBroker("web.e1", onHost(2, 1))
+		runs(1)
 		reschedule(m, "a")
 		Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
 		moved(m, 1)
@@ -194,7 +202,7 @@ var _ = Describe("the reschedule annotation", func() {
 
 	It("does not become the order to cut the VM off once too many hosts are lost, but a new value does", func() {
 		m := newMachine()
-		asBroker("web.e1", onHost(2, 1))
+		runs(1)
 		reschedule(m, "a")
 		expectMigration(m, computev1alpha1.ReasonPreparing, "")
 		lists(home, 1, true)
