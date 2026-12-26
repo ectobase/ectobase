@@ -1252,13 +1252,15 @@ type MachineKey struct {
 //     and epoch is prepared for it, and is accounted as the target it is.
 //   - an AttachVolume whose machine, of the call's ERI id, Machine UID and epoch,
 //     has the volume of the call's name and attachment, and a power-on whose
-//     machine is on. The call took effect and its answer was lost, so no pass
-//     makes it again. A copy of it may still be on its way. So the runtime's
-//     provider must have promised safe retry of the call when it was made, and
-//     still promise it: then no copy undoes a later DetachVolume (models/tla,
-//     JournalResolution) or a power-off, which has a higher generation. given
-//     are the entries that were unresolved before the list was asked for: the
-//     list tells nothing of a call that was given up later.
+//     machine is on. The call took effect and its answer was lost, or an earlier
+//     power-on did and this one may be still to come: the list does not tell which.
+//     While it is on no pass makes the call again, but a copy of it may still be on its way.
+//     So the runtime's provider must have promised safe retry of the call when it
+//     was made, and still promise it: then no copy undoes a later DetachVolume
+//     (models/tla, JournalResolution) or a power-off that was sent, which has a
+//     higher generation (PowerOrder). given are the entries that were
+//     unresolved before the list was asked for: the list tells nothing of a call that
+//     was given up later.
 //
 // promises is the provider that promises safe retry of an operation now, or "". It is
 // asked only if a call of given needs it.
