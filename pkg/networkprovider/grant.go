@@ -525,9 +525,6 @@ func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.Networ
 func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (ctrl.Result, error) {
 	delegated := na.Spec.Delegation != nil || r.inCell
 	req, err := WithdrawRequest(na)
-	if err == nil && na.Spec.Delegation != nil && !r.eps.delegates() {
-		err = cellconn.ErrUnsupported
-	}
 	if err == nil {
 		_, err = eriCall(ctx, r.callTimeout, r.network.Withdraw, req)
 		if !delegated {

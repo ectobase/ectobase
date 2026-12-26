@@ -95,7 +95,7 @@ func (d *Delegates) Pool(ctx context.Context, name string) {
 	d.mu.Lock()
 	d.pools = append(d.pools, name)
 	d.mu.Unlock()
-	d.Says(ctx, name, true, true)
+	d.Says(ctx, name, true)
 }
 
 // Plugin registers NetworkPlugin name, served by d and Ready, with a class of
@@ -106,11 +106,11 @@ func (d *Delegates) Plugin(ctx context.Context, name string) {
 	d.mu.Lock()
 	d.plugins = append(d.plugins, name)
 	d.mu.Unlock()
-	d.Says(ctx, name, true, true)
+	d.Says(ctx, name, true)
 }
 
-// Says sets whether d's pool or plugin name supports delegation and is Ready.
-func (d *Delegates) Says(ctx context.Context, name string, supports, ready bool) {
+// Says sets whether d's pool or plugin name is Ready.
+func (d *Delegates) Says(ctx context.Context, name string, ready bool) {
 	d.mu.Lock()
 	isPool := slices.Contains(d.pools, name)
 	d.mu.Unlock()
@@ -122,20 +122,12 @@ func (d *Delegates) Says(ctx context.Context, name string, supports, ready bool)
 		if isPool {
 			p := &storagev1alpha1.VolumePool{}
 			g.Expect(d.provider.Get(ctx, client.ObjectKey{Name: name}, p)).To(gomega.Succeed())
-			p.Status.Capabilities = nil
-			if supports {
-				p.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityDelegation}
-			}
 			meta.SetStatusCondition(&p.Status.Conditions, cond)
 			g.Expect(d.provider.Status().Update(ctx, p)).To(gomega.Succeed())
 			return
 		}
 		p := &networkingv1alpha1.NetworkPlugin{}
 		g.Expect(d.provider.Get(ctx, client.ObjectKey{Name: name}, p)).To(gomega.Succeed())
-		p.Status.Capabilities = nil
-		if supports {
-			p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
-		}
 		cond.Type = networkingv1alpha1.ConditionNetworkPluginReady
 		meta.SetStatusCondition(&p.Status.Conditions, cond)
 		g.Expect(d.provider.Status().Update(ctx, p)).To(gomega.Succeed())

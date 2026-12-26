@@ -38,8 +38,6 @@ func (r *reached) Invoke(_ context.Context, _ string, args, _ any, _ ...grpc.Cal
 
 var cellA = providercell.Cell{Name: "a", UID: "cell-a", HostRanges: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24")}}
 
-func yes() bool { return true }
-
 // calls are the methods a cell may call, by service.
 var calls = map[string][]string{
 	volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName:   {"AssessHosts", "AuthorizeHost", "Fence", "Promote", "Publish", "Unpublish"},
@@ -85,7 +83,7 @@ func field(req proto.Message, name protoreflect.Name) protoreflect.FieldDescript
 func TestEveryCallOfACell(t *testing.T) {
 	each(t, func(t *testing.T, service, method string, req proto.Message) {
 		r := &reached{}
-		conn := cellconn.Conn(cellA, r, yes)
+		conn := cellconn.Conn(cellA, r)
 		// What the caller claims is replaced.
 		if f := field(req, "delegation"); f != nil && method != "Delegate" {
 			req.ProtoReflect().Set(f, protoreflect.ValueOfMessage((&corev1alpha1.DelegationRef{AssignmentUid: "other", CellUid: "cell-b"}).ProtoReflect()))
@@ -130,7 +128,7 @@ func TestEveryCallOfACell(t *testing.T) {
 		nameless.UID = ""
 		for what, err := range map[string]error{
 			"without an assignment": conn.Invoke(t.Context(), "/"+service+"/"+method, req, nil),
-			"without a cell":        cellconn.Conn(nameless, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil),
+			"without a cell":        cellconn.Conn(nameless, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil),
 		} {
 			if !errors.Is(err, cellconn.ErrNotACells) || len(r.got) != 0 {
 				t.Errorf("%s: %v, reached %v", what, err, r.got)
@@ -150,7 +148,7 @@ func TestNoCallOfACellEndsADelegation(t *testing.T) {
 		n++
 		req.ProtoReflect().Set(f, protoreflect.ValueOfMessage((&corev1alpha1.EndedDelegation{AssignmentUid: "asg", UpToEpoch: 1005}).ProtoReflect()))
 		r := &reached{}
-		err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil)
+		err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil)
 		if !errors.Is(err, cellconn.ErrNotACells) || len(r.got) != 0 {
 			t.Errorf("%v, reached %v", err, r.got)
 		}
@@ -191,7 +189,7 @@ func TestEveryAddressOfACell(t *testing.T) {
 			n++
 			for address, own := range map[string]bool{"10.1.0.9": true, "10.2.0.9": false, "nonsense": false} {
 				r := &reached{}
-				err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, with(address), nil)
+				err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, with(address), nil)
 				if own && (err != nil || len(r.got) != 1) || !own && (!errors.Is(err, cellconn.ErrAddress) || len(r.got) != 0) {
 					t.Errorf("%s of %s: %v, reached %v", address, f.Name(), err, r.got)
 				}
@@ -233,7 +231,7 @@ func TestAddressesOfOneHost(t *testing.T) {
 			}
 			n++
 			r := &reached{}
-			err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, m, nil)
+			err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, m, nil)
 			if ok && (err != nil || len(r.got) != 1) || !ok && (!errors.Is(err, cellconn.ErrAddress) || len(r.got) != 0) {
 				t.Errorf("%d addresses: %v, reached %d", count, err, len(r.got))
 			}
@@ -260,7 +258,7 @@ func TestHostOfACell(t *testing.T) {
 				m.ProtoReflect().Set(f, protoreflect.ValueOfMessage(h.ProtoReflect()))
 			}
 			r := &reached{}
-			err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, m, nil)
+			err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, m, nil)
 			if !errors.Is(err, cellconn.ErrNotACells) || len(r.got) != 0 {
 				t.Errorf("host %v: %v, reached %v", h, err, r.got)
 			}
@@ -284,7 +282,7 @@ func TestReasonOfACellsFence(t *testing.T) {
 			"Migration": false, "Terminated": false, "BindingChanged": false, "": false, "hostlost": false, "HostLost-1": false} {
 			req.ProtoReflect().Set(f, protoreflect.ValueOfString(reason))
 			r := &reached{}
-			err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil)
+			err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil)
 			if ok && (err != nil || len(r.got) != 1) || !ok && (!errors.Is(err, cellconn.ErrNotACells) || len(r.got) != 0) {
 				t.Errorf("reason %q: %v, reached %v", reason, err, r.got)
 			}
@@ -301,7 +299,7 @@ func TestExclusionOfACellsFence(t *testing.T) {
 	for _, required := range []bool{true, false} {
 		r := &reached{}
 		req := &volumeruntimev1alpha1.FenceRequest{Reason: "HostLost", HostExclusionRequired: required}
-		if err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName, req, nil); err != nil {
+		if err := cellconn.Conn(cellA, r).Invoke(cellconn.WithAssignment(t.Context(), "asg"), volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName, req, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(r.got) != 1 || r.got[0].(*volumeruntimev1alpha1.FenceRequest).GetHostExclusionRequired() != required {
@@ -310,13 +308,10 @@ func TestExclusionOfACellsFence(t *testing.T) {
 	}
 }
 
-func TestConnWithoutDelegation(t *testing.T) {
+// TestConnBesideTheCalls: Identity's calls name no object, and a cell makes no stream.
+func TestConnBesideTheCalls(t *testing.T) {
 	r := &reached{}
-	conn := cellconn.Conn(cellA, r, func() bool { return false })
-	_, err := volumeruntimev1alpha1.NewVolumeRuntimeClient(conn).Publish(cellconn.WithAssignment(t.Context(), "asg"), &volumeruntimev1alpha1.PublishRequest{})
-	if !errors.Is(err, cellconn.ErrUnsupported) || len(r.got) != 0 {
-		t.Errorf("a backend that does not advertise delegation: %v, reached %v", err, r.got)
-	}
+	conn := cellconn.Conn(cellA, r)
 	if _, err := identityv1alpha1.NewIdentityClient(conn).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{}); err != nil || len(r.got) != 1 {
 		t.Errorf("Identity: %v", err)
 	}

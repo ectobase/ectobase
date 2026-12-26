@@ -166,9 +166,6 @@ func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (
 		ctx = cellconn.WithAssignment(ctx, f.Spec.AssignmentRef.UID)
 	}
 	for _, fr := range FenceRequests(f, r.plugin) {
-		if fr.GetEndsDelegation() != nil && !r.eps.delegates() {
-			return subjects, cellconn.ErrUnsupported
-		}
 		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = r.done(f, err); err != nil {
 			return subjects, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
@@ -197,7 +194,7 @@ func (r *fenceReconciler) done(f *runtimev1alpha1.Fence, err error) error {
 func fencesSubjects(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	caps, err := computelet.CheckEndpoint(ctx, conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+	caps, err := checkEndpoint(ctx, conn)
 	if err != nil {
 		return false, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
 	}

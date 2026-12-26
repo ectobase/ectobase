@@ -44,7 +44,7 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 	if err != nil {
 		return nil, fmt.Errorf("creating the manager: %w", err)
 	}
-	backend := networkruntimev1alpha1.NewNetworkRuntimeClient(cellconn.Conn(cell, opts.NetworkRuntime, eps.delegates))
+	backend := networkruntimev1alpha1.NewNetworkRuntimeClient(cellconn.Conn(cell, opts.NetworkRuntime))
 	if err := (&grantReconciler{
 		Client: mgr.GetClient(), reader: mgr.GetAPIReader(), inCell: true, plugin: opts.Plugin,
 		resync: opts.ResyncInterval, callTimeout: opts.CallTimeout, eps: eps, network: backend,

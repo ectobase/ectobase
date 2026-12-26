@@ -15,6 +15,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeclient "github.com/ectobase/ectobase/client-go/clientset/versioned/typed/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
@@ -25,6 +26,17 @@ var wrongCell = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 }, []string{"cell"})
 
 func init() { metrics.Registry.MustRegister(wrongCell) }
+
+// CheckDelegation is the part of an endpoint's check that both libraries share: caps, the
+// capabilities a VolumeRuntime or a NetworkRuntime advertises, must have delegation, as every
+// Machine runs in a range of epochs that its cell has. A backend from before it would not see
+// the delegation of a call.
+func CheckDelegation(caps map[string]string) error {
+	if caps[capability.Delegation] != "true" {
+		return fmt.Errorf("does not advertise %s", capability.Delegation)
+	}
+	return nil
+}
 
 // Connect asks the API at cfg, the configuration of a new connection to cell,
 // whether it is cell's. Until it is, nothing is written there and no call goes to

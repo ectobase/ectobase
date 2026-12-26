@@ -72,21 +72,11 @@ var _ = Describe("a delegated Machine", func() {
 	}
 
 	Describe("eligibility", func() {
-		It("starts once its provider supports delegation, and never undelegated", func() {
+		It("needs the plugin to be ready too", func() {
 			newVolume("web-root", f.pool)
-			f.d.Says(ctx, f.pool, false, true)
+			f.d.Says(ctx, f.plugin, false)
 			m := machine()
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "volume root: pool "+f.pool)
-			Consistently(func(Gomega) { notStarted(m) }).WithTimeout(time.Second).Should(Succeed())
-			f.d.Says(ctx, f.pool, true, true)
-			shows(m, computev1alpha1.ReasonDelegated, "epochs 2 to 1001")
-		})
-
-		It("needs the plugin's support too", func() {
-			newVolume("web-root", f.pool)
-			f.d.Says(ctx, f.plugin, false, true)
-			m := machine()
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "interface eth0: network plugin "+f.plugin)
+			shows(m, computev1alpha1.ReasonProviderUnavailable, "interface eth0: network plugin "+f.plugin)
 			notStarted(m)
 		})
 
@@ -120,18 +110,18 @@ var _ = Describe("a delegated Machine", func() {
 			m := machine()
 			shows(m, computev1alpha1.ReasonNoProvider, "is not registered")
 			testenv.RegisterVolumePool(ctx, k8sClient, testenv.CentralConfig(), "absent-"+f.pool, "nobody-runs")
-			shows(m, computev1alpha1.ReasonProviderDoesNotSupportDelegation, "absent-"+f.pool)
+			shows(m, computev1alpha1.ReasonNoProvider, "pool absent-"+f.pool+" has no running provider")
 			notStarted(m)
 		})
 
-		It("waits for a provider that is not ready", func() {
+		It("starts once its provider is ready, and never undelegated", func() {
 			newVolume("web-root", f.pool)
-			f.d.Says(ctx, f.pool, true, false)
+			f.d.Says(ctx, f.pool, false)
 			m := machine()
-			shows(m, computev1alpha1.ReasonProviderUnavailable, "told to be unavailable")
-			notStarted(m)
-			f.d.Says(ctx, f.pool, true, true)
-			shows(m, computev1alpha1.ReasonDelegated, "")
+			shows(m, computev1alpha1.ReasonProviderUnavailable, "volume root: pool "+f.pool+" is not ready: told to be unavailable")
+			Consistently(func(Gomega) { notStarted(m) }).WithTimeout(time.Second).Should(Succeed())
+			f.d.Says(ctx, f.pool, true)
+			shows(m, computev1alpha1.ReasonDelegated, "epochs 2 to 1001")
 		})
 
 		It("waits while a volume, or a provider as a whole, has an open integrity incident", func() {
@@ -315,19 +305,19 @@ var _ = Describe("a delegated Machine", func() {
 		Eventually(names).Should(ConsistOf("root", "data", "eth0"))
 	})
 
-	It("refuses a volume whose pool does not support delegation, and goes on", func() {
+	It("refuses a volume whose pool is not ready, and goes on", func() {
 		newVolume("web-root", f.pool)
 		m := machine()
 		active()
 		other := f.pool + "-plain"
 		f.d.Pool(ctx, other)
-		f.d.Says(ctx, other, false, true)
+		f.d.Says(ctx, other, false)
 		newVolume("data", other)
 		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
 		Eventually(func(g Gomega) {
 			c := condition(g, m, computev1alpha1.ConditionVolumesReady)
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderUnavailable))
 			g.Expect(c.Message).To(ContainSubstring(other))
 		}).Should(Succeed())
 		shows(m, computev1alpha1.ReasonDelegated, "")
@@ -336,8 +326,8 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(assignment(Default).Spec.Volumes).To(HaveLen(1))
 		Expect(k8sClient.Get(ctx, key("web.e1.data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
 
-		By("its pool gaining the capability")
-		f.d.Says(ctx, other, true, true)
+		By("its pool getting ready")
+		f.d.Says(ctx, other, true)
 		Eventually(entries).Should(HaveLen(3))
 	})
 

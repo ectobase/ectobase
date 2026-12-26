@@ -79,8 +79,7 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 // cellReconcilers makes the reconcilers of cell's grants and Fences, and the backend as
 // they reach it.
 func (o *Options) cellReconcilers(mgr apis, cell providercell.Cell, eps *endpoints) (volumeruntimev1alpha1.VolumeRuntimeClient, *grantReconciler, *fenceReconciler) {
-	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(
-		cellconn.Conn(cell, o.VolumeRuntime, func() bool { return eps.load().delegates() }))
+	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cell, o.VolumeRuntime))
 	return backend, o.grantReconciler(mgr, true, eps, backend), o.fenceReconciler(mgr, true, eps, backend)
 }
 

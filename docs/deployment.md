@@ -1709,8 +1709,8 @@ host that had it. The provider needs to know nothing of the lost host. The
 guest may still reach others on its own host. The lost host's other Machines
 keep their network until they recover too.
 
-evpn withdraws the routes, but does not stop a host from sending ([The cell
-PoC](poc.md#known-limitations)).
+evpn withdraws the routes, but does not stop a host from sending. Every host that
+follows the fabric drops those frames ([The cell PoC](poc.md#known-limitations)).
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
 [confirmation of its exclusion](#a-cells-loss)
@@ -1727,13 +1727,12 @@ provider's to say.
 
 ### A provider that serves cells directly
 
-By default a provider talks to central only, and a cell gets its volumes and
-interfaces through central's grants. A provider can also serve the cells directly:
-with `--cell-certificate-dir`, its client certificate for them. It then serves the
-grants and Fences of the Machines that central delegated to a cell, over the cell's
-own API, also while central is away. Its backend has to advertise delegation for that,
-which the charts switch on with `enableDelegation` (false by default).
-[Turning on delegation](#turning-on-delegation) has every step, in order.
+A provider talks to central, and to every cell directly: with
+`--cell-certificate-dir`, its client certificate for them. Central's grants only
+delegate a volume or an interface to a cell. The grants and Fences that the cell makes
+of it are in the cell's own API, and the provider serves them there, also while central
+is away. No Machine that needs a provider starts in a cell which that provider does not
+serve. [Before the first Machine](#before-the-first-machine) has every step, in order.
 
 **Which cells there are** the provider reads in central, from the ComputeCells. It
 needs no list and no restart. It serves each cell that publishes where its API is
@@ -1863,17 +1862,18 @@ start on an empty state while central still has one.
 To remove a cell, retire and delete its ComputeCell ([Cells](#cells)). The providers
 need no change.
 
-### Turning on delegation
+### Before the first Machine
 
 **Every Machine is delegated to its cell**: the cell runs it, recovers it and moves it
 off a drained host by itself, also while central is away. Central picks the cell and
 gives it a range of epochs for each Machine
-([what the cell does with it](#the-cells-processes)). A Machine starts only if all of its
-providers support that, and their charts still have it switched off by default. This
+([what the cell does with it](#the-cells-processes)). There is nothing to switch on. This
 section lists all it takes; the details are behind the links.
 
-- **The provider offers it**, with `--enable-delegation`. That counts for its whole
-  pool or plugin and says nothing about cells.
+- **The provider's backend takes delegations.** It has to advertise
+  `eri.ectobase.dev/delegation`, as Ceph and evpn do. Without it the VolumePool or the
+  NetworkPlugin is not Ready and says why, and its backend gets no call for a grant or a
+  Fence.
 - **The Machine has a persistent volume.** Without one, nothing would keep two runs of
   it apart.
 - **The provider's certificate** for the cells lets it connect to them. Each cell reports
@@ -1889,9 +1889,7 @@ the providers, or when it is deleted.
 
 **In this order:**
 
-1. **Check the providers.** Every interface and every persistent volume of the
-   Machine needs a provider that supports delegation. Ceph and evpn do. With
-   evpn, decide first where the controller keeps its state: by default a cell
+1. **With evpn, decide where the controller keeps its state.** By default a cell
    recovers nothing while central's kube-apiserver is away, and the state
    cannot be moved later
    ([One process for all cells](#a-provider-that-serves-cells-directly)).
@@ -1915,27 +1913,10 @@ the providers, or when it is deleted.
    provider's `egressPolicy` is set
    ([The network](#a-provider-that-serves-cells-directly)).
 
-5. **Set the providers' values** and upgrade their releases:
-
-   ```yaml
-   # the Ceph chart
-   volumeprovider:
-     enableDelegation: true      # for all pools of the release
-   volumePools:
-     - name: ceph-a
-       # ... as before
-   ---
-   # the evpn chart
-   controller:
-     enableDelegation: true
-   ```
-
-6. **Check both sides before you go on.** In central, each provider says what it
-   supports. The list has to contain `delegation`:
+5. **Check both sides before you go on.** In central, each provider is `Ready`:
 
    ```sh
-   kubectl get volumepool ceph-a -o jsonpath='{.status.capabilities}'
-   kubectl get networkplugin evpn.ectobase.dev -o jsonpath='{.status.capabilities}'
+   kubectl wait volumepool/ceph-a networkplugin/evpn.ectobase.dev --for=condition=Ready --timeout=10s
    ```
 
    In each cell, every provider renews a Lease:
@@ -1945,7 +1926,7 @@ the providers, or when it is deleted.
      volume-pool.ceph-a network-plugin.evpn.ectobase.dev
    ```
 
-7. **Make a MachineClass.** `spec.migration` can stay unset: that
+6. **Make a MachineClass.** `spec.migration` can stay unset: that
    allows `Live` and `Offline`. When a host is drained, its Machine then moves live
    if the volumes, the networks and both hosts allow that, and offline otherwise.
    With `Live` alone it never moves offline. That holds inside the cell and, if the
@@ -1960,7 +1941,7 @@ the providers, or when it is deleted.
      resources: {cpu: "1", memory: 1Gi}
    ```
 
-8. **Create a Machine of this class** with at least one persistent volume
+7. **Create a Machine of this class** with at least one persistent volume
    (`volumeRef`).
 
 **How you see that it works.** A healthy delegated Machine shows:
@@ -1980,7 +1961,8 @@ goes up and `status.epoch` stays.
 
 | Forgotten | What you see |
 |---|---|
-| `enableDelegation` of a provider, or a provider that cannot do it | `DelegationReady=False/ProviderDoesNotSupportDelegation`; the message names the pool or plugin. The Machine does not start. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
+| a provider that runs | `DelegationReady=False/NoProvider`; the message names the pool or plugin. The Machine does not start. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
+| a backend that the provider reaches and that takes delegations | the same with the reason `ProviderUnavailable`; the message has what the provider's check found |
 | a persistent volume | `DelegationReady=False/NoPersistentVolume` |
 | the provider's certificate for the cells, a valid one, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/Unschedulable`, and the message names the provider that does not serve the cell ([Provider readiness and placement](#provider-readiness-and-placement)). It is missing in the ComputeCell's `status.servingProviders`, and the provider's log names the cell and the cause |
 | a host's address in the provider's `hostRanges` | the provider refuses the host: `HostScheduled=False/ProviderIneligible` if no other host takes the Machine; the message names the provider and why |
@@ -1995,11 +1977,8 @@ evpn's own state: it is what keeps a fenced epoch out. After every restore of a 
 etcd, [the procedure for it](operations.md#restoring-a-cells-etcd) comes before anything
 else of that cell runs.
 
-**Do not turn it off again** while a Machine uses the provider. One whose switch is off
-refuses every call of a cell, and also the end of a delegation. The Machines then run
-on, but nobody recovers them and none can be deleted. They still show
-`DelegationReady=True`. If that has happened, turn the switch on again. Before you retire
-a provider, delete its Machines and wait until this lists none of them:
+**Before you retire a provider**, delete its Machines and wait until this lists none of
+them. Without their provider nobody recovers them, and none can be deleted:
 
 ```sh
 kubectl get machineinstances -A -o json |

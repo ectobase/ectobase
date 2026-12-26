@@ -6,23 +6,14 @@ package volumeprovider
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
 )
-
-// delegates reports whether the backend advertised delegation at the last
-// check that passed; false before the first. It is no word on whether the
-// backend is there: see ready.
-func (s endpointState) delegates() bool {
-	return slices.Contains(s.capabilities, storagev1alpha1.VolumePoolCapabilityDelegation)
-}
 
 // delegate drives va, the base grant of an assignment: no host ever holds it.
 // Once it is placed, the backend is asked to take its cell's delegation
@@ -49,9 +40,6 @@ func (r *grantReconciler) delegate(ctx context.Context, va *runtimev1alpha1.Volu
 }
 
 func (r *grantReconciler) callDelegate(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
-	if !r.eps.load().delegates() {
-		return cellconn.ErrUnsupported
-	}
 	req, err := DelegateRequest(va)
 	if err != nil {
 		return err

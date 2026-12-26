@@ -6,7 +6,6 @@ package instance
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +39,6 @@ func NextEpoch(m *computev1alpha1.Machine) int64 {
 var refusalOrder = []string{
 	computev1alpha1.ReasonEpochsExhausted,
 	computev1alpha1.ReasonNoPersistentVolume,
-	computev1alpha1.ReasonProviderDoesNotSupportDelegation,
 	computev1alpha1.ReasonNoProvider,
 	computev1alpha1.ReasonProviderUnavailable,
 	computev1alpha1.ReasonIntegrityIncident,
@@ -85,7 +83,8 @@ func (r refusals) condition() *metav1.Condition {
 //   - the ranges of the Machine and of every volume fit
 //   - there is a persistent volume, which is what keeps two executions apart
 //   - the pool of every persistent volume, and the plugin of every interface,
-//     supports delegation, runs, is Ready and has no open integrity incident
+//     runs, is Ready and has no open integrity incident. One whose backend does not
+//     advertise delegation is not Ready
 //
 // A Volume that does not exist or is on no pool yet has no provider to ask,
 // so it counts as NoProvider. Everything is read past the cache but the
@@ -160,10 +159,9 @@ func (r *Reconciler) volumeRefusals(ctx context.Context, name string, vol *stora
 	}
 	return out, r.providerRefusals(ctx, out, provider{
 		what: fmt.Sprintf("volume %s: pool %s", name, poolName), found: found,
-		supports: slices.Contains(pool.Status.Capabilities, storagev1alpha1.VolumePoolCapabilityDelegation),
-		ready:    meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady),
-		lease:    runtimev1alpha1.VolumeProviderLeaseName(poolName),
-		ref:      runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: poolName, UID: pool.UID},
+		ready: meta.FindStatusCondition(pool.Status.Conditions, storagev1alpha1.ConditionReady),
+		lease: runtimev1alpha1.VolumeProviderLeaseName(poolName),
+		ref:   runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: poolName, UID: pool.UID},
 	})
 }
 
@@ -179,31 +177,25 @@ func (r *Reconciler) pluginRefusals(ctx context.Context, name string, ref runtim
 	return out, r.providerRefusals(ctx, out, provider{
 		// A plugin registered anew under its name takes over no interface.
 		what: fmt.Sprintf("interface %s: network plugin %s", name, ref.Name), found: found && plugin.UID == ref.UID,
-		supports: slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation),
-		ready:    meta.FindStatusCondition(plugin.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady),
-		lease:    runtimev1alpha1.ProviderLeaseName(ref.Name),
-		ref:      runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: ref.Name, UID: ref.UID},
+		ready: meta.FindStatusCondition(plugin.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady),
+		lease: runtimev1alpha1.ProviderLeaseName(ref.Name),
+		ref:   runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: ref.Name, UID: ref.UID},
 	})
 }
 
 // provider is what a VolumePool or a NetworkPlugin says of itself.
 type provider struct {
-	what     string
-	found    bool
-	supports bool
-	ready    *metav1.Condition
-	lease    string
-	ref      runtimev1alpha1.ProviderReference
+	what  string
+	found bool
+	ready *metav1.Condition
+	lease string
+	ref   runtimev1alpha1.ProviderReference
 }
 
 func (r *Reconciler) providerRefusals(ctx context.Context, out refusals, p provider) error {
 	if !p.found {
 		out.add(computev1alpha1.ReasonNoProvider, "%s is not registered", p.what)
 		return nil
-	}
-	if !p.supports {
-		// The capability survives an outage, so this holds whether it runs or not.
-		out.add(computev1alpha1.ReasonProviderDoesNotSupportDelegation, "%s does not support delegation", p.what)
 	}
 	lease := &coordinationv1.Lease{}
 	key := client.ObjectKey{Namespace: r.leaseNamespace(), Name: p.lease}
@@ -243,7 +235,7 @@ func (r *Reconciler) leaseNamespace() string {
 }
 
 // awaitsProvider reports whether m, or a volume or interface of it, may wait
-// for a provider to support, or serve, its delegation.
+// for a provider to serve its delegation.
 func awaitsProvider(m *computev1alpha1.Machine) bool {
 	conds := m.Status.Conditions
 	return meta.FindStatusCondition(conds, computev1alpha1.ConditionDelegationReady) != nil &&
@@ -253,26 +245,20 @@ func awaitsProvider(m *computev1alpha1.Machine) bool {
 }
 
 // providerChanged lets through a VolumePool's or NetworkPlugin's events that
-// can change whether it takes delegations: its registration, its
-// capabilities and its Ready status.
+// can change whether it takes delegations: its registration and its Ready
+// status.
 func providerChanged() predicate.Predicate {
-	says := func(obj client.Object) (capabilities []string, conds []metav1.Condition) {
+	ready := func(obj client.Object) bool {
 		switch o := obj.(type) {
 		case *storagev1alpha1.VolumePool:
-			return o.Status.Capabilities, o.Status.Conditions
+			return meta.IsStatusConditionTrue(o.Status.Conditions, storagev1alpha1.ConditionReady)
 		case *networkingv1alpha1.NetworkPlugin:
-			return o.Status.Capabilities, o.Status.Conditions
+			return meta.IsStatusConditionTrue(o.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)
 		}
-		return nil, nil
+		return false
 	}
 	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			was, before := says(e.ObjectOld)
-			is, now := says(e.ObjectNew)
-			// Both kinds name it Ready.
-			return !slices.Equal(was, is) ||
-				meta.IsStatusConditionTrue(before, storagev1alpha1.ConditionReady) != meta.IsStatusConditionTrue(now, storagev1alpha1.ConditionReady)
-		},
+		UpdateFunc: func(e event.UpdateEvent) bool { return ready(e.ObjectOld) != ready(e.ObjectNew) },
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	}
 }

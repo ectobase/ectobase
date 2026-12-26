@@ -2489,7 +2489,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref common.Refe
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) and delegation. They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
+							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing). They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

@@ -35,7 +35,7 @@ var _ = Describe("NetworkPlugin status", func() {
 		plugin := &networkingv1alpha1.NetworkPlugin{}
 		ready := func(g Gomega) metav1.ConditionStatus {
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
-			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityDelegation}))
+			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilitySubjectFencing}))
 			c := meta.FindStatusCondition(plugin.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)
 			g.Expect(c).NotTo(BeNil())
 			return c.Status
@@ -50,7 +50,7 @@ var _ = Describe("NetworkPlugin status", func() {
 		b.network.SetCapability(capability.SubjectFencing, "")
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
-			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilityDelegation}))
+			g.Expect(plugin.Status.Capabilities).To(BeEmpty())
 		}).Should(Succeed())
 	})
 })

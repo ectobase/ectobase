@@ -136,8 +136,8 @@ type Options struct {
 //
 // It has to serve the cells too (Provider.Cells), and its backend has to declare delegation:
 // a cell runs the Machines of MachineClass, and gets their grants from the provider itself.
-// Without the capability a Machine says so (DelegationReady=False,
-// ProviderDoesNotSupportDelegation), and does not start.
+// Without the capability its NetworkPlugin is not Ready, and a Machine says so
+// (DelegationReady=False, ProviderUnavailable), and does not start.
 type Network struct {
 	// Plugin is the name of its NetworkPlugin.
 	Plugin string

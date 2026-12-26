@@ -15,8 +15,8 @@
 //     it fenced stays fenced for good
 //   - it prepares a base grant and delegates its epochs to the assignment's cell
 //     with the stored context (Delegate), and ends the delegation with the
-//     grant's release or a Fence of the whole range, if the backend declares
-//     eri.ectobase.dev/delegation
+//     grant's release or a Fence of the whole range. The backend has to declare
+//     eri.ectobase.dev/delegation, or it fails its check
 //
 // One instance per plugin is active (leader election).
 //

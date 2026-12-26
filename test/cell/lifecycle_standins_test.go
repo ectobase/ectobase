@@ -273,8 +273,6 @@ func (l *lab) deliver(ctx context.Context, change ...func(*runtimev1alpha1.Machi
 	m := &labMachine{delegated: deliverCopies(ctx, l.c, change...), volumes: fake.NewVolumeRuntime(), networks: fake.NewNetworkRuntime(),
 		away: map[string]bool{}, answers: map[string]int{}, arrives: map[string]bool{}, fencedUpTo: map[string]int64{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
 	m.broker, m.pool, m.evpn = fast(l.c.BrokerConfig()), fast(l.c.ProviderConfig(ssd)), fast(l.c.ProviderConfig(evpn))
-	m.volumes.SetCapability("eri.ectobase.dev/delegation", "true")
-	m.networks.SetCapability("eri.ectobase.dev/delegation", "true")
 	if !l.wordless {
 		m.volumes.NeedStatements(l.cas.Roots)
 	}

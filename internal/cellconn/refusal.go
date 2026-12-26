@@ -47,8 +47,8 @@ func RefusalOf(err error) (Refusal, bool) {
 		return Refusal{Reason: runtimev1alpha1.ReasonInUse}, true
 	}
 	switch {
-	case errors.Is(err, ErrUnsupported), status.Code(err) == codes.Unimplemented:
-		return Refusal{Reason: runtimev1alpha1.ReasonDelegationUnsupported}, true
+	case status.Code(err) == codes.Unimplemented:
+		return Refusal{Reason: runtimev1alpha1.ReasonProviderNotReady}, true
 	case errors.Is(err, ErrAddress), errors.Is(err, ErrNotACells):
 		return Refusal{Reason: runtimev1alpha1.ReasonInvalid}, true
 	}

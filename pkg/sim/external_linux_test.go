@@ -6,6 +6,7 @@ package sim_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,7 +129,7 @@ func TestNetworks(t *testing.T) {
 		return ""
 	})
 
-	// The provider itself. At first its backend does not take delegations.
+	// The provider itself. At first its backend does not take delegations, so it is not ready.
 	backend := fake.NewNetworkRuntime()
 	backend.SetCapability(capability.Delegation, "")
 	runCtx, cancel := context.WithCancel(ctx)
@@ -148,9 +149,10 @@ func TestNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := create(t, central, cell, "own", sim.MachineClass, "own")
-	becomes(t, central, m, "say that its network cannot be delegated", func() bool {
+	becomes(t, central, m, "say what its network's backend lacks", func() bool {
 		c := apimeta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionDelegationReady)
-		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonProviderDoesNotSupportDelegation && m.Status.Epoch == 0
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonProviderUnavailable &&
+			strings.Contains(c.Message, capability.Delegation) && m.Status.Epoch == 0
 	})
 
 	// Now it does, and the provider serves the cell. The cell runs the Machine, and gets the

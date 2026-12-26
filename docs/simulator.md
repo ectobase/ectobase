@@ -105,7 +105,7 @@ For a provider that runs as a program, the same is in the environment's director
 
 If something is missing, a Machine with an interface of your network does not start, and says why:
 
-- Without the capability `eri.ectobase.dev/delegation` of your backend, it shows `DelegationReady=False` with the reason `ProviderDoesNotSupportDelegation`, and names the interface and the plugin.
+- Without the capability `eri.ectobase.dev/delegation` of your backend, your NetworkPlugin is not Ready. The Machine shows `DelegationReady=False` with the reason `ProviderUnavailable`, and its message names the interface, the plugin and the capability.
 - If your provider serves no cell, the Machine stays `Pending` with `HostScheduled=False/Unschedulable`, and the message names a cell and the plugin.
 
 `ectobase-sim run` has no such flag, because the scenarios must know how a Machine uses your network. Run them from Go, with `simtest.Run` and a `scenarios.Fixture`: its `Network` makes your network in the scenario's namespace and returns the attachment of an interface. In a program, use `scenarios.Run`.

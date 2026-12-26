@@ -77,7 +77,7 @@ const (
 	//
 	// A volume or interface added later that cannot be delegated is not
 	// added, and does not change this condition: VolumesReady or NetworkReady
-	// is False with ReasonProviderDoesNotSupportDelegation.
+	// is False with the reason why.
 	ConditionDelegationReady = "DelegationReady"
 	// ReasonDelegated (True): every backend holds the delegation, and the
 	// assignment is Active.
@@ -90,10 +90,6 @@ const (
 	// Machine away from its cell or to delete it, and a backend has not
 	// confirmed it yet.
 	ReasonDelegationRevoking = "DelegationRevoking"
-	// ReasonProviderDoesNotSupportDelegation: the provider of a persistent
-	// volume or an interface does not advertise the delegation capability.
-	// No instance is created until it does, or the Machine changes.
-	ReasonProviderDoesNotSupportDelegation = "ProviderDoesNotSupportDelegation"
 	// ReasonNoPersistentVolume: the Machine has no persistent volume, so
 	// nothing would keep two executions of it apart.
 	ReasonNoPersistentVolume = "NoPersistentVolume"

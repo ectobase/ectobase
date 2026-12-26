@@ -28,6 +28,15 @@ func TestCheckEndpoint(t *testing.T) {
 		t.Fatalf("an endpoint without volume drivers: got %v", err)
 	}
 
+	// Every Machine is delegated, so no other value of it is as good as "true" either.
+	for _, value := range []string{"", "false", "TRUE"} {
+		undelegated := fake.NewVolumeRuntime()
+		undelegated.Capabilities[capability.Delegation] = value
+		if _, err := CheckEndpoint(t.Context(), fake.Serve(t, undelegated.Register)); err == nil || !strings.Contains(err.Error(), capability.Delegation) {
+			t.Fatalf("an endpoint with %s=%q: got %v", capability.Delegation, value, err)
+		}
+	}
+
 	if _, err := CheckEndpoint(t.Context(), fake.Serve(t, fake.NewNetworkPlugin().Register)); err == nil {
 		t.Fatal("an endpoint that does not serve VolumeRuntime passed")
 	}
@@ -75,7 +84,6 @@ func TestWriterHandoff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fake.NewVolumeRuntime()
-			delete(f.Capabilities, capability.Delegation)
 			if tc.set {
 				f.Capabilities[CapabilityVolumeWriterHandoff] = tc.value
 			}

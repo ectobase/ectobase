@@ -73,7 +73,6 @@ func delegating(ctx context.Context) {
 	Eventually(func(g Gomega) {
 		p := &storagev1alpha1.VolumePool{}
 		g.Expect(provider.Get(ctx, client.ObjectKey{Name: "vpool-crash"}, p)).To(Succeed())
-		p.Status.Capabilities = []string{storagev1alpha1.VolumePoolCapabilityDelegation}
 		ready.Type = storagev1alpha1.ConditionReady
 		meta.SetStatusCondition(&p.Status.Conditions, ready)
 		g.Expect(provider.Status().Update(ctx, p)).To(Succeed())
@@ -81,7 +80,6 @@ func delegating(ctx context.Context) {
 	Eventually(func(g Gomega) {
 		p := &networkingv1alpha1.NetworkPlugin{}
 		g.Expect(provider.Get(ctx, client.ObjectKey{Name: "evpn"}, p)).To(Succeed())
-		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
 		ready.Type = networkingv1alpha1.ConditionNetworkPluginReady
 		meta.SetStatusCondition(&p.Status.Conditions, ready)
 		g.Expect(provider.Status().Update(ctx, p)).To(Succeed())

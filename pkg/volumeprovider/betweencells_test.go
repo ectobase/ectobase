@@ -56,7 +56,7 @@ func newBetweenCells(t *testing.T) *betweenCells {
 	}
 	vol, class := placedVolume(), standardClass()
 	vol.Status.Phase, class.Spec.LiveMigration = storagev1alpha1.VolumePhaseAvailable, true
-	capabilities := []string{storagev1alpha1.VolumePoolCapabilityWriterHandoff, storagev1alpha1.VolumePoolCapabilityDelegation}
+	capabilities := []string{storagev1alpha1.VolumePoolCapabilityWriterHandoff}
 	pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: testPool}, Status: storagev1alpha1.VolumePoolStatus{Capabilities: capabilities}}
 	b := &betweenCells{t: t, backend: fake.NewVolumeRuntime(), cells: map[string]*grantReconciler{},
 		Client: crfake.NewClientBuilder().WithScheme(scheme).WithObjects(vol, class, pool).
@@ -81,7 +81,7 @@ func newBetweenCells(t *testing.T) *betweenCells {
 		cell := providercell.Cell{Name: name, UID: types.UID(name + "-uid"), HostRanges: []netip.Prefix{netip.MustParsePrefix(fmt.Sprintf("192.0.2.%d/28", 16*i))}}
 		b.cells[name] = &grantReconciler{
 			Client: b, reader: b, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout, handoverDeadline: DefaultHandoverDeadline,
-			eps: eps, inCell: true, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cell, conn, func() bool { return true })),
+			eps: eps, inCell: true, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cell, conn)),
 		}
 	}
 	if _, err := side.volumes.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {

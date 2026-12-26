@@ -14,6 +14,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -58,8 +59,6 @@ type EndpointInfo struct {
 	Sources []string
 	// WriterHandoff: it advertises CapabilityVolumeWriterHandoff "true".
 	WriterHandoff bool
-	// Delegation: it advertises capability.Delegation "true".
-	Delegation bool
 }
 
 // CapabilityVolumeWriterHandoff is the Identity capability by which a
@@ -68,24 +67,20 @@ type EndpointInfo struct {
 const CapabilityVolumeWriterHandoff = capability.VolumeWriterHandoff
 
 // Capabilities are the VolumePool capabilities what the endpoint
-// advertises gives its pool: PoolCapabilities of its sources,
-// writer-handoff when it advertises the writer handoff, and delegation when
-// it takes delegations.
+// advertises gives its pool: PoolCapabilities of its sources, and
+// writer-handoff when it advertises the writer handoff.
 func (i EndpointInfo) Capabilities() []string {
 	caps := PoolCapabilities(i.Sources)
 	if i.WriterHandoff {
 		caps = append(caps, storagev1alpha1.VolumePoolCapabilityWriterHandoff)
 	}
-	if i.Delegation {
-		caps = append(caps, storagev1alpha1.VolumePoolCapabilityDelegation)
-	}
 	return caps
 }
 
 // CheckEndpoint probes conn's Identity and checks its GetInfo answer: the
-// contract version, the VolumeRuntime service, and a non-empty list of
-// volume drivers. It returns what the endpoint advertises, the writer
-// handoff and delegation only for the value "true".
+// contract version, the VolumeRuntime service, a non-empty list of
+// volume drivers, and delegation (cellconn.CheckDelegation). It returns what the endpoint advertises, the writer handoff only for the value
+// "true".
 func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface) (EndpointInfo, error) {
 	caps, err := computelet.CheckEndpoint(ctx, conn, volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName)
 	if err != nil {
@@ -95,8 +90,10 @@ func CheckEndpoint(ctx context.Context, conn grpc.ClientConnInterface) (Endpoint
 	if len(drivers) == 0 {
 		return EndpointInfo{}, fmt.Errorf("advertises no %s", CapabilityVolumeDrivers)
 	}
-	return EndpointInfo{Drivers: drivers, Sources: VolumeSources(caps), WriterHandoff: caps[CapabilityVolumeWriterHandoff] == "true",
-		Delegation: caps[capability.Delegation] == "true"}, nil
+	if err := cellconn.CheckDelegation(caps); err != nil {
+		return EndpointInfo{}, err
+	}
+	return EndpointInfo{Drivers: drivers, Sources: VolumeSources(caps), WriterHandoff: caps[CapabilityVolumeWriterHandoff] == "true"}, nil
 }
 
 // PoolCapabilities are the VolumePool capabilities a backend importing

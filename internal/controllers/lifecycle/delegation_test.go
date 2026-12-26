@@ -308,8 +308,8 @@ var _ = Describe("a delegated Machine", func() {
 	It("is resumed after Revoked, and waits there while it cannot be delegated again", func() {
 		m, vol := machine()
 		active(1)
-		delegates.Says(ctx, "dnet", false, true)
-		DeferCleanup(func() { delegates.Says(ctx, "dnet", true, true) })
+		delegates.Says(ctx, "dnet", false)
+		DeferCleanup(func() { delegates.Says(ctx, "dnet", true) })
 		annotate(m, "1")
 		inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
 		Eventually(func(g Gomega) {
@@ -317,11 +317,11 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionDelegationReady)
 			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
-			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderUnavailable))
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonProviderUnavailable))
 		}).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
-		delegates.Says(ctx, "dnet", true, true)
+		delegates.Says(ctx, "dnet", true)
 		movedOn(m, vol, 1)
 	})
 

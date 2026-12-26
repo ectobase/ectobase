@@ -99,9 +99,8 @@ func fixtures(t *testing.T, env *sim.Env) {
 		want    scenarios.Outcome
 		reason  string
 	}{
-		// Delegation is asked for first, and only the provider may say what it can.
-		"a class whose provider can neither delegate nor cut off a host": {network("unfenced", nil), scenarios.Unsupported, "does not declare delegation"},
-		"a server that is missing":                                       {network("", scenarios.ErrUnavailable), scenarios.Skipped, "the fixture's network: unavailable"},
+		"a class whose provider lacks host fencing": {network("unfenced", nil), scenarios.Unsupported, "does not declare subject-fencing"},
+		"a server that is missing":                  {network("", scenarios.ErrUnavailable), scenarios.Skipped, "the fixture's network: unavailable"},
 		"a fixture that fails": {scenarios.Fixture{Volume: func(context.Context, *sim.Env, string) (string, error) {
 			return "", errors.New("no pool")
 		}}, scenarios.Fail, "the fixture's volume class: no pool"},

@@ -10,7 +10,8 @@
 //     the backend (recovery spec §6)
 //   - it delegates the epochs of a base grant to the assignment's cell
 //     (Delegate), and ends the delegation with the grant's release or a Fence of
-//     the whole range, if the backend declares eri.ectobase.dev/delegation
+//     the whole range. The backend has to declare eri.ectobase.dev/delegation, or it
+//     fails its check
 //
 // With Options.Cells it also finds the cells in central (pkg/providercell) and serves each
 // straight from its API:

@@ -43,8 +43,3 @@ const VolumePoolCapabilityOCIDisk = "oci-disk"
 // and only when its VolumeClass allows it too (cell allocation and fencing
 // design §4.24).
 const VolumePoolCapabilityWriterHandoff = "writer-handoff"
-
-// VolumePoolCapabilityDelegation is the VolumePool capability of a pool
-// whose VolumeRuntime advertises eri.ectobase.dev/delegation: a Machine that
-// its cell recovers by itself has its volumes on such pools only.
-const VolumePoolCapabilityDelegation = "delegation"

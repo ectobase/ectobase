@@ -87,12 +87,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	reqs := FenceRequests(f, r.pool)
 	var open []string
 	for _, fr := range reqs {
-		var err error
-		if fr.GetEndsDelegation() != nil && !r.eps.load().delegates() {
-			err = cellconn.ErrUnsupported
-		} else {
-			_, err = eriCall(ctx, r.callTimeout, r.volumes.Fence, fr)
-		}
+		_, err := eriCall(ctx, r.callTimeout, r.volumes.Fence, fr)
 		if err = ignoreERINotFound(err); err == nil || r.inCell && cellconn.Over(err) {
 			continue
 		}

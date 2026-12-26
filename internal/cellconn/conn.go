@@ -27,9 +27,6 @@ import (
 )
 
 var (
-	// ErrUnsupported: the backend does not advertise delegation. An older one
-	// would not see the delegation of a call, and take it for central's.
-	ErrUnsupported = errors.New("the provider's backend does not advertise delegation (eri.ectobase.dev/delegation)")
 	// ErrAddress: a call names an address that is not one of the cell's hosts.
 	ErrAddress = errors.New("refused a host address")
 	// ErrNotACells: a call a cell never makes, or one without what every call
@@ -71,17 +68,15 @@ func WithAssignment(ctx context.Context, uid types.UID) context.Context {
 //   - AuthorizeHost, a volume's Promote and Commit name the host incarnation,
 //     with its UID: the backend cannot judge a binding without it.
 //   - A Fence's reason is one the API has, or ReasonHandover.
-//   - The backend advertises delegation (delegates).
 //
 // A refused call does not reach the backend.
-func Conn(cell providercell.Cell, backend grpc.ClientConnInterface, delegates func() bool) grpc.ClientConnInterface {
-	return &conn{cell: cell, backend: backend, delegates: delegates}
+func Conn(cell providercell.Cell, backend grpc.ClientConnInterface) grpc.ClientConnInterface {
+	return &conn{cell: cell, backend: backend}
 }
 
 type conn struct {
-	cell      providercell.Cell
-	backend   grpc.ClientConnInterface
-	delegates func() bool
+	cell    providercell.Cell
+	backend grpc.ClientConnInterface
 }
 
 var identityPrefix = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + "/"
@@ -107,9 +102,6 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 	msg, ok := args.(proto.Message)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotACells, method)
-	}
-	if !c.delegates() {
-		return nil, ErrUnsupported
 	}
 	msg = proto.Clone(msg)
 	cellUID := string(c.cell.UID)

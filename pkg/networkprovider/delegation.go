@@ -57,9 +57,6 @@ func (r *grantReconciler) delegate(ctx context.Context, na *runtimev1alpha1.Netw
 }
 
 func (r *grantReconciler) callDelegate(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
-	if !r.eps.delegates() {
-		return cellconn.ErrUnsupported
-	}
 	req, err := DelegateRequest(na)
 	if err != nil {
 		return err

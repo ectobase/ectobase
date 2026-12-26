@@ -25,10 +25,9 @@ import (
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
-// scenario is a Scenario whose steps run in a world. A cell runs each of its Machines, so
-// the providers have to delegate.
+// scenario is a Scenario whose steps run in a world. A cell runs each of its Machines.
 func scenario(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
-	return Scenario{Name: name, About: about, Needs: append(needs, Delegation),
+	return Scenario{Name: name, About: about, Needs: needs,
 		Run: func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, false, steps) }}
 }
 

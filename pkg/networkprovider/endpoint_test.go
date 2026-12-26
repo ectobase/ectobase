@@ -5,6 +5,7 @@ package networkprovider
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +25,10 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
-// TestDelegatesAfterAFailedCheck: whether the backend delegates is the word of the last
-// check that passed. A failed one takes the readiness and nothing else: a cell asks an
-// endpoint that is not ready about its hosts.
-func TestDelegatesAfterAFailedCheck(t *testing.T) {
+// TestACheckAndWhatIsKnownAfterIt: a failed check takes the readiness and nothing else.
+// What the backend supports is the word of the last one that passed. One that does not
+// advertise delegation fails, and says so on the NetworkPlugin (PluginStatus).
+func TestACheckAndWhatIsKnownAfterIt(t *testing.T) {
 	backend := fake.NewNetworkRuntime()
 	backend.SetUnready(true)
 	e := &endpoint{conn: fake.Serve(t, backend.Register), interval: 10 * time.Millisecond, timeout: 10 * time.Second}
@@ -40,9 +41,9 @@ func TestDelegatesAfterAFailedCheck(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	// checked waits until the endpoint is ready or not, and wants delegates then and
+	// checked waits until the endpoint is ready or not, and wants the rest then and
 	// some checks later.
-	checked := func(when string, ready, delegates bool) {
+	checked := func(when string, ready, subjects, known bool) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); e.Ready() != ready; time.Sleep(time.Millisecond) {
 			if time.Now().After(end) {
@@ -50,21 +51,26 @@ func TestDelegatesAfterAFailedCheck(t *testing.T) {
 			}
 		}
 		for range 2 {
-			if e.Ready() != ready || e.delegates() != delegates {
-				t.Fatalf("%s: ready %t, delegates %t; want %t, %t", when, e.Ready(), e.delegates(), ready, delegates)
+			if s, k := e.fencesSubjects(); e.Ready() != ready || s != subjects || k != known {
+				t.Fatalf("%s: ready %t, fences subjects %t, known %t; want %t, %t, %t", when, e.Ready(), s, k, ready, subjects, known)
 			}
 			time.Sleep(10 * e.interval)
 		}
 	}
-	checked("before a check passed", false, false)
+	checked("before a check passed", false, false, false)
 	backend.SetUnready(false)
-	checked("after a check that passed", true, true)
+	checked("after a check that passed", true, true, true)
 	backend.SetUnready(true)
-	checked("after a failed check", false, true)
+	checked("after a failed check", false, true, true)
+	backend.SetCapability(capability.SubjectFencing, "")
 	backend.SetCapability(capability.Delegation, "")
-	checked("while the checks fail, whatever the backend supports now", false, true)
 	backend.SetUnready(false)
-	checked("after a check that passed without delegation", true, false)
+	checked("while it does not advertise delegation", false, true, true)
+	if _, err := checkEndpoint(t.Context(), e.conn); err == nil || !strings.Contains(err.Error(), capability.Delegation) {
+		t.Errorf("a check without delegation: %v", err)
+	}
+	backend.SetCapability(capability.Delegation, "true")
+	checked("after one that passed again", true, false, true)
 }
 
 // TestShowEndpointRegistration: once the endpoint is back, a grant that showed the

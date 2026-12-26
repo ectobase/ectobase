@@ -119,15 +119,13 @@ func (p *Provider) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(reconcile.Func(p.reconcileNetwork))
 }
 
-// Serve has the NetworkPlugin name say, as its provider identity, that it is Ready and
-// supports delegation, and gives it a provider Lease that outlives the suite. admin
+// Serve has the NetworkPlugin name say, as its provider identity, that it is Ready, and gives it a provider Lease that outlives the suite. admin
 // writes the Lease.
 func (p *Provider) Serve(ctx context.Context, admin, identity client.Client, name string) error {
 	plugin := &networkingv1alpha1.NetworkPlugin{}
 	if err := identity.Get(ctx, client.ObjectKey{Name: name}, plugin); err != nil {
 		return err
 	}
-	plugin.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
 	meta.SetStatusCondition(&plugin.Status.Conditions, metav1.Condition{Type: networkingv1alpha1.ConditionNetworkPluginReady,
 		Status: metav1.ConditionTrue, Reason: "Ready"})
 	if err := identity.Status().Update(ctx, plugin); err != nil {

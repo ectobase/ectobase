@@ -314,10 +314,6 @@ const (
 	ConditionDelegated = "Delegated"
 	// ReasonDelegated (True): the backend holds the delegation.
 	ReasonDelegated = "Delegated"
-	// ReasonDelegationUnsupported: the provider's backend does not advertise
-	// eri.ectobase.dev/delegation. Central creates no such grant; one seen
-	// anyway was created before the backend changed.
-	ReasonDelegationUnsupported = "ProviderDoesNotSupportDelegation"
 	// ReasonDelegationEnded: the delegation was ended, for good
 	// (DELEGATION_ENDED); never retried.
 	ReasonDelegationEnded = "DelegationEnded"

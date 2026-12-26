@@ -262,7 +262,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonInUse},
 			{eristatus.NotDelegated("none"), runtimev1alpha1.ReasonNotDelegated},
 			{eristatus.DelegatedToAnother("other"), runtimev1alpha1.ReasonDelegatedToAnother},
-			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonDelegationUnsupported},
+			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonProviderNotReady},
 		} {
 			b.volumes.FailCall("Publish", i.volume, c.err)
 			Eventually(func(g Gomega) {

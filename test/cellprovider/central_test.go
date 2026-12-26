@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -206,14 +207,6 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 			first[s.service] = s
 		}
 		Expect(b.hooks.count(c.eth0.Name)).To(Equal(1))
-
-		pool, plugin := &storagev1alpha1.VolumePool{}, &networkingv1alpha1.NetworkPlugin{}
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.pool}, pool)).To(Succeed())
-			g.Expect(pool.Status.Capabilities).To(ContainElement(storagev1alpha1.VolumePoolCapabilityDelegation))
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
-			g.Expect(plugin.Status.Capabilities).To(ContainElement(networkingv1alpha1.NetworkPluginCapabilityDelegation))
-		}).Should(Succeed())
 	})
 
 	It("shows every refusal, and asks again until the answer is yes", func() {
@@ -231,7 +224,7 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 		}{
 			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonInUse},
 			{eristatus.DelegatedToAnother("other"), runtimev1alpha1.ReasonDelegatedToAnother},
-			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonDelegationUnsupported},
+			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonProviderNotReady},
 		} {
 			c.fail("Delegate", "Delegate", r.err)
 			c.show(r.reason)
@@ -251,25 +244,30 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 		}
 	})
 
-	It("asks nothing of a backend without the capability", func() {
+	It("asks nothing of a backend without the capability, which is not ready and says why, and serves it once it has it", func() {
 		b := newBackends()
 		b.volumes.SetCapability(capability.Delegation, "")
 		b.network.SetCapability(capability.Delegation, "")
 		b.start(nil)
 		c := newCentral(b).create()
-		c.show(runtimev1alpha1.ReasonDelegationUnsupported)
+		Eventually(c.kept(runtimev1alpha1.ReasonProviderUnavailable)).Should(Succeed())
 		pool, plugin := &storagev1alpha1.VolumePool{}, &networkingv1alpha1.NetworkPlugin{}
-		Expect(central.Get(ctx, client.ObjectKey{Name: b.pool}, pool)).To(Succeed())
-		Expect(pool.Status.Capabilities).NotTo(ContainElement(storagev1alpha1.VolumePoolCapabilityDelegation))
-		Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
-		Expect(plugin.Status.Capabilities).NotTo(ContainElement(networkingv1alpha1.NetworkPluginCapabilityDelegation))
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.pool}, pool)).To(Succeed())
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
+			for _, conditions := range [][]metav1.Condition{pool.Status.Conditions, plugin.Status.Conditions} {
+				g.Expect(meta.FindStatusCondition(conditions, runtimev1alpha1.ConditionReady)).To(SatisfyAll(
+					HaveField("Status", metav1.ConditionFalse), HaveField("Message", ContainSubstring(capability.Delegation))))
+			}
+		}).Should(Succeed())
 
 		f := c.whole(machEnd, diskEnd)
-		for _, message := range entries(central, f, runtimev1alpha1.FenceEnforcerFailed) {
-			Expect(message).To(HavePrefix(runtimev1alpha1.ReasonDelegationUnsupported))
-		}
 		c.remove()
-		Consistently(c.kept(runtimev1alpha1.ReasonDelegationUnsupported)).WithTimeout(settle).Should(Succeed())
+		Consistently(func(g Gomega) {
+			c.kept(runtimev1alpha1.ReasonProviderUnavailable)(g)
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+			g.Expect(f.Status.Enforcers).To(BeEmpty())
+		}).WithTimeout(settle).Should(Succeed())
 		Expect(b.calls.mutating()).To(BeEmpty())
 
 		By("which it gets")

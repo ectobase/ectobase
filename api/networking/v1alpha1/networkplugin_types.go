@@ -33,11 +33,6 @@ func CutsOffHosts(capabilities []string) bool {
 	return slices.Contains(capabilities, NetworkPluginCapabilitySubjectFencing)
 }
 
-// NetworkPluginCapabilityDelegation is the capability of a plugin whose
-// NetworkRuntime advertises eri.ectobase.dev/delegation: a Machine that its
-// cell recovers by itself has interfaces of such plugins only.
-const NetworkPluginCapabilityDelegation = "delegation"
-
 // NetworkPluginSpec is the operator's registration of a network plugin's
 // provider: identity only. The provider's own configuration stays in the
 // provider's API.
@@ -61,8 +56,7 @@ type ProviderIdentityReference struct {
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatus struct {
 	// Capabilities are what the plugin's NetworkRuntime supports, as it
-	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing)
-	// and delegation.
+	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing).
 	// They do not change with its readiness: one that cannot be reached keeps
 	// the last it advertised.
 	// +optional

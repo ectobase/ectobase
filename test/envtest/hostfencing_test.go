@@ -31,9 +31,9 @@ var _ = Describe("host fencing", func() {
 
 	subjectFencing := func(declared bool) {
 		GinkgoHelper()
-		value, want := "", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation)
+		value, want := "", BeEmpty()
 		if declared {
-			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
+			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
 		}
 		network.Backend.SetCapability(capability.SubjectFencing, value)
 		Eventually(func(g Gomega) {

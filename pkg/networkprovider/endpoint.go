@@ -19,6 +19,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -26,9 +27,8 @@ import (
 // backend's endpoint is not ready.
 const endpointsRetry = time.Second
 
-// endpoint checks the backend's NetworkRuntime endpoint (its Identity: the
-// contract version and the NetworkRuntime service) when the networkprovider
-// starts and every interval after, and reports the outcome on its
+// endpoint checks the backend's NetworkRuntime endpoint (see checkEndpoint) when the
+// networkprovider starts and every interval after, and reports the outcome on its
 // NetworkPlugin's status (PluginStatus). Grants and Fences are reconciled
 // only while the last check passed. It runs only while the networkprovider
 // leads.
@@ -53,17 +53,9 @@ type endpoint struct {
 // Ready reports whether the last check passed; false before the first.
 func (e *endpoint) Ready() bool { return e.ready.Load() }
 
-// delegates reports whether the backend advertised delegation at the last
-// check that passed; false before the first. A failed check says nothing of
-// what the backend supports, so this is no word on whether it is there: see
-// Ready.
-func (e *endpoint) delegates() bool {
-	caps := e.caps.Load()
-	return caps != nil && (*caps)[capability.Delegation] == "true"
-}
-
-// fencesSubjects is delegates for subject-fencing. known is false before the first check that
-// passed.
+// fencesSubjects reports whether the backend advertised subject-fencing at the last
+// check that passed. A failed check says nothing of what the backend supports. known is
+// false before the first one that passed.
 func (e *endpoint) fencesSubjects() (subjects, known bool) {
 	caps := e.caps.Load()
 	if caps == nil {
@@ -77,7 +69,7 @@ func (e *endpoint) Start(ctx context.Context) error {
 	log := ctrl.Log.WithName("networkprovider-endpoint")
 	for {
 		cctx, cancel := context.WithTimeout(ctx, e.timeout)
-		caps, err := computelet.CheckEndpoint(cctx, e.conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+		caps, err := checkEndpoint(cctx, e.conn)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			log.Info("the NetworkRuntime endpoint failed its check", "error", err.Error())
@@ -97,6 +89,17 @@ func (e *endpoint) Start(ctx context.Context) error {
 		case <-time.After(e.interval):
 		}
 	}
+}
+
+// checkEndpoint checks the Identity of the endpoint at conn: the contract version, the
+// NetworkRuntime service, and delegation (cellconn.CheckDelegation). It returns its
+// capabilities.
+func checkEndpoint(ctx context.Context, conn grpc.ClientConnInterface) (map[string]string, error) {
+	caps, err := computelet.CheckEndpoint(ctx, conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+	if err != nil {
+		return nil, err
+	}
+	return caps, cellconn.CheckDelegation(caps)
 }
 
 // report writes the NetworkPlugin's status after a check, when it changed;
@@ -131,9 +134,6 @@ func PluginStatus(p *networkingv1alpha1.NetworkPlugin, caps map[string]string, c
 		s.Capabilities = nil
 		if caps[capability.SubjectFencing] == "true" {
 			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
-		}
-		if caps[capability.Delegation] == "true" {
-			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		}
 	}
 	meta.SetStatusCondition(&s.Conditions, ready)

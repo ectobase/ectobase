@@ -175,9 +175,6 @@ func (w *world) prepare(ctx context.Context, f Fixture) error {
 			return fmt.Errorf("the fixture's volume class: %w", err)
 		}
 	}
-	if err := w.delegation(ctx); err != nil {
-		return err
-	}
 	return w.fencing(ctx)
 }
 
@@ -203,23 +200,6 @@ func (w *world) fencing(ctx context.Context) error {
 	}
 	return &unmet{HostFencing, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s asks for it (spec.hostFencing), and the NetworkPlugin %s does not declare %s",
 		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)}
-}
-
-// delegation checks the need Delegation: without it a Machine that uses the network does
-// not start.
-func (w *world) delegation(ctx context.Context) error {
-	class := &networkingv1alpha1.NetworkAttachmentClass{}
-	if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
-		return fmt.Errorf("the network's class: %w", err)
-	}
-	plugin := &networkingv1alpha1.NetworkPlugin{}
-	if err := w.central.Get(ctx, client.ObjectKey{Name: class.Spec.Plugin}, plugin); err != nil {
-		return fmt.Errorf("the plugin of the NetworkAttachmentClass %s: %w", class.Name, err)
-	}
-	if slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation) {
-		return nil
-	}
-	return &unmet{Delegation, Unsupported, fmt.Sprintf("the NetworkPlugin %s does not declare %s", plugin.Name, networkingv1alpha1.NetworkPluginCapabilityDelegation)}
 }
 
 // liveNetwork checks the need LiveNetwork by what the provider says of a grant of the

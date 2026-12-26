@@ -477,9 +477,6 @@ func (r *grantReconciler) setFacts(ctx context.Context, va *runtimev1alpha1.Volu
 func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (ctrl.Result, error) {
 	delegated := va.Spec.Delegation != nil || r.inCell
 	unpub, err := UnpublishRequest(va)
-	if err == nil && va.Spec.Delegation != nil && !r.eps.load().delegates() {
-		err = cellconn.ErrUnsupported
-	}
 	if err == nil {
 		_, err = eriCall(ctx, r.callTimeout, r.volumes.Unpublish, unpub)
 		if err = ignoreERINotFound(err); r.inCell && cellconn.Over(err) {

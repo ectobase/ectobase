@@ -523,8 +523,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(err.Error()).To(ContainSubstring(`"slice-nope"`))
 	})
 
-	// Nobody ever ran a networkprovider for the plugin, so nobody said that it supports
-	// delegation. That comes before NoProvider, which one that ran once shows (matrix_test.go).
+	// One that ran once shows the same (matrix_test.go).
 	It("holds back a Machine whose plugin is registered and no networkprovider ever served, and names the plugin", func() {
 		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, "ghost.test", "ghost.test")
 		newClass("slice-ghost", "ghost.test", networkingv1alpha1.HostFencingNotRequired) // no provider declares anything for it
@@ -536,7 +535,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionDelegationReady)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation), c.Message)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonNoProvider), c.Message)
 			g.Expect(c.Message).To(ContainSubstring("interface eth0: network plugin ghost.test"))
 		}
 		Eventually(held).Should(Succeed())
