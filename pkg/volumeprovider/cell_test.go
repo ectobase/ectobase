@@ -18,8 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -76,6 +79,28 @@ func TestBothSidesGetTheOptions(t *testing.T) {
 			if v.FieldByName("inCell").Bool() != inCell {
 				t.Errorf("%T is on the wrong side", r)
 			}
+		}
+	}
+}
+
+// TestConnectsToACellAgain: each connection to a cell makes a new manager, and its cache
+// gets the index that the reconcilers list by.
+func TestConnectsToACellAgain(t *testing.T) {
+	url := testenv.CellStub(t, "a", "uid-a")
+	opts := Options{Pool: testPool, Provisioner: "p", Capacity: resource.MustParse("1Gi"), Config: &rest.Config{}, VolumeRuntime: fake.Serve(t, fake.NewVolumeRuntime().Register),
+		ReachableFrom: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+		Cells:         providercell.New(providercell.Config{Wrap: func(_ string, cfg *rest.Config) { *cfg = rest.Config{Host: url} }})}
+	if err := opts.complete(); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range []string{"first", "second"} {
+		mgr, err := newCell(t.Context(), opts, providercell.Cell{Name: "a", UID: "uid-a"}, &endpoints{})
+		if err != nil {
+			t.Fatalf("the %s connection: %v", connection, err)
+		}
+		// A cache takes an index once.
+		if err := mgr.GetFieldIndexer().IndexField(t.Context(), &runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of); err == nil {
+			t.Errorf("the %s connection: its cache had no index by the Volume", connection)
 		}
 	}
 }

@@ -12,6 +12,9 @@ import (
 
 	"k8s.io/client-go/rest"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -32,5 +35,26 @@ func TestNewCellAsksWhoseAPIItIs(t *testing.T) {
 	}
 	if want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/cellidentities/local"}; !slices.Equal(asked, want) {
 		t.Errorf("requests %v, want %v", asked, want)
+	}
+}
+
+// TestConnectsToACellAgain: each connection to a cell makes a new manager, and its cache
+// gets the index that the reconciler lists by.
+func TestConnectsToACellAgain(t *testing.T) {
+	url := testenv.CellStub(t, "a", "uid-a")
+	opts := Options{Plugin: "p", Hooks: noHooks{}, Config: &rest.Config{}, NetworkRuntime: fake.Serve(t, fake.NewNetworkRuntime().Register),
+		Cells: providercell.New(providercell.Config{Wrap: func(_ string, cfg *rest.Config) { *cfg = rest.Config{Host: url} }})}
+	if err := opts.complete(); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range []string{"first", "second"} {
+		mgr, err := newCell(t.Context(), opts, providercell.Cell{Name: "a", UID: "uid-a"}, &endpoint{})
+		if err != nil {
+			t.Fatalf("the %s connection: %v", connection, err)
+		}
+		// A cache takes an index once.
+		if err := mgr.GetFieldIndexer().IndexField(t.Context(), &runtimev1alpha1.NetworkAttachment{}, byBase.Name, byBase.Of); err == nil {
+			t.Errorf("the %s connection: its cache had no index by the assignment's grant", connection)
+		}
 	}
 }
