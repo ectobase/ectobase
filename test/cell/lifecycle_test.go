@@ -1365,6 +1365,9 @@ func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (
 		h.volumes.Signer = l.cas.Signer(cellUID, h.name)
 		h.start(ctx, l.admin)
 		DeferCleanup(func() { h.Stop() })
+		// Before the library's first pass: the backend keeps the addresses of a binding's first authorization.
+		Eventually(func() []string { return m.addressOf(ctx, h.ref) }).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
+		m.reported(ctx, h.ref)
 	}
 	return l, m, hosts, func(what string, done func() bool) {
 		GinkgoHelper()
@@ -1374,6 +1377,6 @@ func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (
 			m.networkPass(ctx)
 			l.check(ctx, m)
 			return done()
-		}).WithTimeout(time.Minute).Should(BeTrue(), "%s%s", what, l.dump(ctx))
+		}).WithTimeout(time.Minute).Should(BeTrue(), func() string { return what + l.dump(ctx) })
 	}
 }
