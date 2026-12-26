@@ -98,15 +98,32 @@ var _ = Describe("capacity reporter", func() {
 		}
 	}
 
-	// newCopy creates an instance copy on the reported cell, of class with
+	// end takes the Machine that inst runs away from the cell: central ends its
+	// assignment, by which the cell counts it, and the cell its execution. Then it lets
+	// go of the assignment (this suite runs none of the cell's controllers).
+	end := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance) {
+		GinkgoHelper()
+		asg := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Spec.AssignmentRef.Name}}
+		for _, obj := range []client.Object{asg, inst} {
+			Expect(client.IgnoreNotFound(pool.Delete(ctx, obj))).To(Succeed())
+		}
+		Eventually(func() error {
+			if err := pool.Get(ctx, client.ObjectKeyFromObject(asg), asg); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			asg.Finalizers = nil
+			return client.IgnoreNotFound(pool.Update(ctx, asg))
+		}).Should(Succeed())
+	}
+
+	// newExecution creates the execution of machine on the reported cell, of class with
 	// the given resources, bound to host unless host is empty.
-	newCopy := func(name, class string, res corev1.ResourceList, host string) *runtimev1alpha1.MachineInstance {
+	newExecution := func(machine, class string, res corev1.ResourceList, host string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: reportedCell}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Labels: map[string]string{runtimev1alpha1.LabelCell: reportedCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
+				MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)},
+				Role:       runtimev1alpha1.RoleExecution,
 				Class:      runtimev1alpha1.InstanceClass{Name: class, Resources: res},
 				CellRef:    &runtimev1alpha1.CellObjectReference{Name: reportedCell, UID: "cell-uid"},
 			},
@@ -117,6 +134,7 @@ var _ = Describe("capacity reporter", func() {
 		}
 		// Bound through a reservation: the record holds its room.
 		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
+		DeferCleanup(end, inst)
 		return inst
 	}
 
@@ -132,11 +150,11 @@ var _ = Describe("capacity reporter", func() {
 			"a class no instance names yet is reported from its MachineClass")
 
 		By("binding an instance to the host")
-		bound := newCopy("bound", "small", resources("1", "1Gi"), h)
+		bound := newExecution("bound", "small", resources("1", "1Gi"), h)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
 
 		By("queueing an unbound instance")
-		queued := newCopy("queued", "small", resources("1", "1Gi"), "")
+		queued := newExecution("queued", "small", resources("1", "1Gi"), "")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 2)))
 
 		By("writing nothing more while nothing changes")
@@ -151,8 +169,8 @@ var _ = Describe("capacity reporter", func() {
 		}).WithTimeout(2 * time.Second).Should(Equal(mp.ResourceVersion))
 
 		By("deleting both instances")
-		Expect(pool.Delete(ctx, bound)).To(Succeed())
-		Expect(pool.Delete(ctx, queued)).To(Succeed())
+		end(ctx, bound)
+		end(ctx, queued)
 		// Its entry goes with it, as the scheduler's record reconcile releases
 		// it (this suite runs no scheduler).
 		Expect(testenv.Release(ctx, pool, bound, h)).To(Succeed())
@@ -227,7 +245,7 @@ var _ = Describe("capacity reporter", func() {
 	It("reports a class only instance copies name, with their resources", func() {
 		h := newHost("2", "2Gi")
 		renew(h)
-		newCopy("legacy", "retired", resources("2", "2Gi"), "")
+		newExecution("legacy", "retired", resources("2", "2Gi"), "")
 		Eventually(capacity).WithArguments("retired").Should(Equal(report("retired", 0, 1)),
 			"one fits, one is queued for it")
 	})
@@ -235,10 +253,10 @@ var _ = Describe("capacity reporter", func() {
 	It("drops a class once nothing names it any more", func() {
 		h := newHost("2", "2Gi")
 		renew(h)
-		obsolete := newCopy("obsolete", "obsolete", resources("2", "2Gi"), "")
+		obsolete := newExecution("obsolete", "obsolete", resources("2", "2Gi"), "")
 		Eventually(capacity).WithArguments("obsolete").Should(Equal(report("obsolete", 0, 1)))
 
-		Expect(pool.Delete(ctx, obsolete)).To(Succeed())
+		end(ctx, obsolete)
 		Eventually(func(g Gomega) []string {
 			mp := &computev1alpha1.ComputeCell{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: reportedCell}, mp)).To(Succeed())
@@ -287,7 +305,7 @@ var _ = Describe("capacity reporter", func() {
 		By("its record cleared")
 		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
 		Eventually(allocatable).Should(Equal(int64(2)))
-		bound := newCopy("bound", "small", resources("1", "1Gi"), h)
+		newExecution("bound", "small", resources("1", "1Gi"), h)
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 1, 1)))
 
 		setRecord := func(f func(*runtimev1alpha1.HostAllocation)) {
@@ -316,7 +334,6 @@ var _ = Describe("capacity reporter", func() {
 				InventoryNonce: "n2-" + h, Since: metav1.Now()}
 		})
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
-		Expect(pool.Delete(ctx, bound)).To(Succeed())
 	})
 
 	It("reports a host added after its Lease", func() {
@@ -324,7 +341,7 @@ var _ = Describe("capacity reporter", func() {
 		// no evidence, and the capacity comes only once the computelet
 		// renews for the Host it registered.
 		renew(ns.Name + "-h")
-		newCopy("queued", "small", resources("1", "1Gi"), "")
+		newExecution("queued", "small", resources("1", "1Gi"), "")
 		Eventually(capacity).WithArguments("small").Should(Equal(report("small", 0, 1)))
 		Consistently(capacity).WithArguments("small").WithTimeout(time.Second).Should(Equal(report("small", 0, 1)))
 

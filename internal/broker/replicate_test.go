@@ -121,16 +121,13 @@ func TestDeliverable(t *testing.T) {
 	}
 }
 
-// An instance that holds a place has no grants to wait for. One that would run by itself
-// goes to no cell.
+// An instance that holds a place has no grants to wait for. An assignment has.
 func TestPlacedOn(t *testing.T) {
 	place := func(cell string) *runtimev1alpha1.MachineInstance {
 		inst := instance(cell)
 		inst.Spec.Role, inst.Spec.Reservation = runtimev1alpha1.RoleReservation, &runtimev1alpha1.InstanceReservation{}
 		return inst
 	}
-	runs := place("cell-a")
-	runs.Spec.Role = runtimev1alpha1.RoleActive
 	for _, tt := range []struct {
 		name string
 		inst *runtimev1alpha1.MachineInstance
@@ -139,7 +136,7 @@ func TestPlacedOn(t *testing.T) {
 		{"on the served cell", place("cell-a"), true},
 		{"on another cell", place("cell-b"), false},
 		{"on none yet", place(""), false},
-		{"no place", runs, false},
+		{"no place", instance("cell-a"), false},
 	} {
 		if got := placedOn(tt.inst, "cell-a"); got != tt.want {
 			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
