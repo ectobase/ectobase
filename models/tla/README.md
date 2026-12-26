@@ -224,6 +224,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `Handover` | quick | two disks, two attempts, three faults (failed transfer, a guest's process, a host or a cell lost, the new cell declared Lost while it lives, anybody cut off from the backends, a deletion); liveness, and that a loan that is over never becomes valid | pass | 334,444 | 136 s with other load beside it |
 | `HandoverTargetHost` | quick | one disk, one attempt, two faults, the host of the new cell lost before the takeover among them: the VM runs again without that host | pass | 5,674 | 2 s |
 | `HandoverTargetHostLarge` | full | the same fault beside those of `Handover`, with two disks, two attempts and three faults | pass | 398,433 | 173 s with other load beside it |
+| `HandoverUntold` | quick | one disk, two attempts, two faults: the guest ends before or after its host was told to send it. The old cell starts it again by itself in the first case; in the second it may be that nobody can say where the guest is, and central decides | pass | not run yet | |
+| `HandoverReachUntold`, `HandoverReachLost` | quick | reachability: the old cell starts the VM again although its host never said a word, as it was never told; central starts it anew after the old cell lost it on its way, with every host alive | fail: the invariant of the same name without `Handover` | not run yet | |
 | `HandoverCentralAway` | quick | central goes for good at any moment: the move ends without it | pass | 294 | < 1 s |
 | `HandoverMany` | quick | the same with four faults, central lost for good among them; safety only | pass | 1,261,302 | 27 s with other load beside it |
 | `HandoverInterface` | quick | the same for a VM that has one grant, whose backend gives no help: it ends whatever loan a release names, as networks do today | pass | 458,519 | 10 s with other load beside it |
@@ -401,6 +403,8 @@ name the property; the table names the one the configuration checks.
 | `takeWhileHeld`: the new cell is promoted while a run of the old one holds the disk | section 10 | `HandoverMany` | `OneWriter` fails |
 | `backWithoutWord`: the old cell takes the VM back without the source's word | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
 | `backAfterLeft`: it takes the VM back after it said that the guest left | section 10 | `HandoverMany` | `OneResponsible` fails |
+| `stayedThoughTold`: the old cell says that the guest stayed, without a word of its host, although that host was told to send it | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails: the guest had arrived |
+| `orderOutlivesRun`: an order that comes late reaches the next run of the VM in the old cell | section 10 | `HandoverInterface` | `OnlyTheResponsibleStarts` fails: that run is sent, and the old cell knows nothing of it |
 | `decideWithoutWord`: central decides while the old cell may still go on | section 10 | `HandoverMany` | `SparesTheLiving` fails |
 | `decideBlind`: central's decision ends the new cell's valid loan too | section 10 | `HandoverMany` | `SparesTheLiving` fails |
 | `preparedStays`: central's decision ends only the old loan | section 10 | `HandoverMany` | `AllOrNothing` fails |
@@ -722,8 +726,8 @@ source's writes alone (`durableExcusesUnknown`).
 
 **A lost host ends a release or a deletion by a Fence.** `Lost` may come at any
 point before the release is answered, and takes its place; the host is asked to
-let go when it is back, and its statement lifts the entry. Central's point of no
-return (`Machine.status.release`) is no guard here: the model lets a move be
+let go when it is back, and its statement lifts the entry. The point of no
+return (the release on record at the cell) is no guard here: the model lets a move be
 taken back until the release is answered, and asks the host to let go before the
 guest has stopped, which is more than central does. A stale cache that expands
 the epoch once more after that point is a late `publish`, `authorize` or `stage`,
@@ -1415,8 +1419,15 @@ corrected wording.
   nowhere until that host was back. `tgt`, `TargetsLetGo` and `targetNotCutOff` are
   there since. That a lost host's own record of it stays until it is back, or its Host
   is deleted, is not in the model: nobody waits for that.
+- **What it missed until 2026-12-26.** The old cell's host always had a word to say,
+  and knew of the order as soon as it was on the cell's record. So the model did
+  not show that a VM whose guest had ended just then was given away, and that
+  central had to decide about a guest that could not have left. `Tell`,
+  `StaysUntold` and `LosesIt` are there since. The order is a write to the
+  object of one run, so one that comes late finds that run ended
+  (`orderOutlivesRun`).
 - The transfer is one step, and the source's word about it is final and always
-  right; `Migration` has the detail. How the guest's writes are known to have
+  right, if there is one; `Migration` has the detail. How the guest's writes are known to have
   arrived is `WriterHandoff`'s.
 - A promotion that was sent can arrive at any time from then on, and again after
   it was refused. Of the other calls only the preparation of a loan can be late.

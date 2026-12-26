@@ -31,7 +31,7 @@ MutationSet == {"none", "noNote", "noteAfterSend", "takeWhileHeld", "backWithout
                 "decideWithoutWord", "decideBlind", "preparedStays", "anyDiskFirst", "decidingDiskFirst",
                 "centralStep", "resumeEarly", "ownBeforeAnswer",
                 "giveUpUnrecorded", "giveUpOldRead", "fencePrepared",
-                "targetSaysNothing", "targetNotCutOff", "outTooEarly", "outIsFinal", "notWithdrawn", "latePrepare", "anyLoanPromotes", "deletedStartsAnew"}
+                "stayedThoughTold", "orderOutlivesRun", "targetSaysNothing", "targetNotCutOff", "outTooEarly", "outIsFinal", "notWithdrawn", "latePrepare", "anyLoanPromotes", "deletedStartsAnew"}
 ASSUME FaultKinds \subseteq FaultSet /\ Mutation \in MutationSet
 Mut(x) == Mutation = x
 
@@ -48,7 +48,8 @@ VARIABLES
     hold,     \* per disk: the runs that may write to it
     asked,    \* the promotions sent: <<attempt, disk>>. Each can arrive at any time from then on
     noteA,    \* A's record: "own" | "handing" (starts nothing, waits for the source's word)
-              \*   | "left" (for good: the target has it, or central decides) | "gone" (knows that it is another's)
+              \*   | "left" (for good: the target has it, or central decides) | "lost" (for good: nobody can
+              \*   say where the guest is, and central decides) | "gone" (knows that it is another's)
     noteT,    \* a target's record, per attempt: "no" | "out" (it has no guest to go on with) | "own"
     ownC,     \* central's record: it decided, and is responsible
     want,     \* central's record: the attempt it is at
@@ -56,6 +57,10 @@ VARIABLES
     gaveUp,   \* the last attempt that central gave up before it gave the order
     vm,       \* per run: "off" | "run" | "received" (complete, stands still)
     sent,     \* per attempt, on record at the source's host: "no" | "sending" | "yes" | "failed" (never left)
+    tell,     \* per attempt, the order to A's host, a write to the run's own object: "no" | "may" (A has
+              \*   given up on its record, so a leader of A may write it, also one that was deposed)
+              \*   | "told" (it is there: the host may send)
+    never,    \* the attempts of which A's record says that the guest stayed, as its host was never told
     srcLost,  \* A's host is lost: it says nothing any more
     tgt,      \* per attempt, what the target's host has of it beside a disk, such as an interface:
               \*   "no" | "held" | "lost" (held, and the host is lost) | "gone" (it let go, or is cut off)
@@ -66,7 +71,8 @@ VARIABLES
     budget
 backends == <<loan, next, past, hold>>
 records == <<noteA, noteT, ownC, want, ordered, gaveUp>>
-guest == <<vm, sent, srcLost, tgt, asked>>
+calls == <<asked, tell, never>>
+guest == <<vm, sent, srcLost, tgt, calls>>
 world == <<deleted, lostT, dead, cut, budget>>
 vars == <<backends, records, guest, world>>
 
@@ -75,6 +81,7 @@ Init ==
     /\ hold = [d \in Disks |-> {0}] /\ asked = {}
     /\ noteA = "own" /\ noteT = [k \in Att |-> "no"] /\ ownC = FALSE /\ want = 1 /\ ordered = 0 /\ gaveUp = 0
     /\ vm = [r \in Runs |-> IF r = 0 THEN "run" ELSE "off"] /\ sent = [k \in Att |-> "no"] /\ srcLost = FALSE
+    /\ tell = [k \in Att |-> "no"] /\ never = {}
     /\ tgt = [k \in Att |-> "no"]
     /\ deleted = FALSE /\ lostT = FALSE /\ dead = {} /\ cut = {} /\ budget = Faults
 
@@ -85,9 +92,11 @@ Max(a, b) == IF a > b THEN a ELSE b
 
 -----------------------------------------------------------------------------
 (* Central.                                                                 *)
+\* The guest stayed: its host said so, or A did for a host that was never told.
+Stayed(k) == sent[k] = "failed" \/ k \in never
 \* An attempt that ended without its target, and with A responsible.
 Over(k) == \/ k < want
-           \/ noteA = "own" /\ sent[k] = "failed"
+           \/ noteA = "own" /\ Stayed(k)
            \/ k = gaveUp
 \* Central gives up the attempt before the order: the Machine is to go, or the target's
 \* cell is lost. This and the order are writes to one record, of which each fails if the
@@ -133,16 +142,16 @@ Retire(d) ==
 Order ==
     /\ Asks("C") /\ A /\ T /\ ~deleted /\ ordered < want /\ (gaveUp < want \/ Mut("giveUpUnrecorded")) /\ noteA = "own" /\ \A d \in Disks : next[d] = want
     /\ ordered' = want /\ tgt' = [tgt EXCEPT ![want] = "held"]     \* it says where it receives the guest
-    /\ UNCHANGED <<backends, noteA, noteT, ownC, want, gaveUp, vm, sent, srcLost, asked, world>>
+    /\ UNCHANGED <<backends, noteA, noteT, ownC, want, gaveUp, vm, sent, srcLost, calls, world>>
 Again ==
-    /\ Asks("C") /\ ~deleted /\ want < Tries /\ noteA = "own" /\ (sent[want] = "failed" \/ gaveUp = want) /\ T
+    /\ Asks("C") /\ ~deleted /\ want < Tries /\ noteA = "own" /\ (Stayed(want) \/ gaveUp = want) /\ T
     /\ want' = want + 1 /\ lostT' = FALSE      \* another cell, if that one is lost
     /\ UNCHANGED <<backends, noteA, noteT, ownC, ordered, gaveUp, guest, deleted, dead, cut, budget>>
 \* Central may decide once A can't go on by itself any more: A said so for good, or
 \* the cell is lost, which an operator confirmed. When it does so in between is not
 \* said here: at any moment, also while a promotion is on its way. The write ends
 \* both loans if A's is valid, and does nothing if the target's is.
-MayDecide == noteA \in {"left", "gone"} \/ ~A \/ (Mut("decideWithoutWord") /\ noteA = "handing")
+MayDecide == noteA \in {"left", "lost", "gone"} \/ ~A \/ (Mut("decideWithoutWord") /\ noteA = "handing")
 Decide ==
     /\ Asks("C") /\ MayDecide /\ ~ownC /\ (loan[1] = 0 \/ (Mut("decideBlind") /\ loan[1] > 0))
     /\ loan' = [loan EXCEPT ![1] = -1] /\ hold' = [hold EXCEPT ![1] = {}]
@@ -179,11 +188,11 @@ AnewTakes(d) ==
     /\ hold' = [hold EXCEPT ![d] = {Central}] /\ UNCHANGED <<loan, next, past, records, guest, world>>
 AnewRuns ==
     /\ Asks("C") /\ ~deleted /\ vm[Central] = "off" /\ \A d \in Disks : Central \in hold[d]
-    /\ vm' = [vm EXCEPT ![Central] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ vm' = [vm EXCEPT ![Central] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 LendAgain ==
     /\ Asks("C") /\ A /\ T /\ Ended /\ ~deleted /\ want < Tries /\ noteA = "gone" /\ \A d \in Disks : hold[d] = {}
     /\ loan' = [d \in Disks |-> 0] /\ ownC' = FALSE /\ noteA' = "own" /\ want' = want + 1 /\ srcLost' = FALSE
-    /\ UNCHANGED <<next, past, hold, noteT, ordered, gaveUp, vm, sent, tgt, asked, world>>
+    /\ UNCHANGED <<next, past, hold, noteT, ordered, gaveUp, vm, sent, tgt, calls, world>>
 
 -----------------------------------------------------------------------------
 (* Cell A.                                                                  *)
@@ -191,29 +200,49 @@ now == ordered      \* the attempt that A has the order for
 Handed(x) == ordered > 0 /\ sent[now] = x
 \* The order is on the assignment: one of an earlier loan went with that.
 Note ==
-    /\ ordered = want /\ A /\ noteA = "own" /\ Handed(IF Mut("noteAfterSend") THEN "yes" ELSE "no") /\ ~srcLost /\ ~deleted /\ ~Mut("noNote")
+    /\ ordered = want /\ A /\ noteA = "own" /\ Handed(IF Mut("noteAfterSend") THEN "yes" ELSE "no") /\ now \notin never /\ ~srcLost /\ ~deleted /\ ~Mut("noNote")
     /\ vm[0] = "run" \/ Mut("noteAfterSend")
-    /\ noteA' = "handing" /\ UNCHANGED <<backends, noteT, ownC, want, ordered, gaveUp, guest, world>>
-Send ==
-    /\ A /\ T /\ Handed("no") /\ vm[0] = "run"
-    /\ noteA = "handing" \/ Mut("noNote") \/ Mut("noteAfterSend")
-    /\ sent' = [sent EXCEPT ![now] = "sending"] /\ UNCHANGED <<backends, records, vm, srcLost, tgt, asked, world>>
-Arrive ==
-    /\ Handed("sending") /\ vm[0] = "run" /\ T /\ tgt[now] = "held"
-    /\ sent' = [sent EXCEPT ![now] = "yes"] /\ vm' = [vm EXCEPT ![0] = "off", ![now] = "received"]
-    /\ UNCHANGED <<backends, records, srcLost, tgt, asked, world>>
+    /\ noteA' = "handing" /\ tell' = [tell EXCEPT ![now] = IF @ = "told" THEN @ ELSE "may"]
+    /\ UNCHANGED <<backends, noteT, ownC, want, ordered, gaveUp, vm, sent, srcLost, tgt, asked, never, world>>
+\* The order reaches the object that A's host goes by. It is a write of its own, after
+\* the record, and nothing holds it up: it can come once the record says something else.
+Tell(k) ==
+    /\ A
+    /\ tell[k] = "may" \/ (k = ordered /\ tell[k] = "no" /\ sent[k] = "no" /\ (Mut("noNote") \/ Mut("noteAfterSend")))
+    /\ tell' = [tell EXCEPT ![k] = "told"] /\ UNCHANGED <<backends, records, vm, sent, srcLost, tgt, asked, never, world>>
+\* The host knows only what it was told, not what is on A's record.
+Send(k) ==
+    /\ A /\ T /\ tell[k] = "told" /\ sent[k] = "no" /\ vm[0] = "run"
+    /\ sent' = [sent EXCEPT ![k] = "sending"] /\ UNCHANGED <<backends, records, vm, srcLost, tgt, calls, world>>
+Arrive(k) ==
+    /\ sent[k] = "sending" /\ vm[0] = "run" /\ T /\ tgt[k] = "held"
+    /\ sent' = [sent EXCEPT ![k] = "yes"] /\ vm' = [vm EXCEPT ![0] = "off", ![k] = "received"]
+    /\ UNCHANGED <<backends, records, srcLost, tgt, calls, world>>
 \* The word that the guest never left: the source's, or before it was asked, that A
 \* does not follow the order. The guest may run on, or be gone.
 SendFails ==
-    /\ A /\ \/ noteA = "handing" /\ (Handed("no") \/ Handed("sending")) /\ ~srcLost
-            \/ noteA = "own" /\ Handed("no")
-    /\ sent' = [sent EXCEPT ![now] = "failed"] /\ UNCHANGED <<backends, records, vm, srcLost, tgt, asked, deleted, lostT, dead, cut>>
+    /\ A /\ \/ noteA = "handing" /\ tell[now] = "told" /\ (Handed("no") \/ Handed("sending")) /\ ~srcLost
+            \/ noteA = "own" /\ Handed("no") /\ now \notin never
+    /\ sent' = [sent EXCEPT ![now] = "failed"] /\ UNCHANGED <<backends, records, vm, srcLost, tgt, calls, deleted, lostT, dead, cut>>
 OwnAgain ==
     /\ A
     /\ \/ noteA = "handing" /\ Handed("failed")
        \/ noteA = "handing" /\ Mut("backWithoutWord")
        \/ noteA = "left" /\ Mut("backAfterLeft")
     /\ noteA' = "own" /\ UNCHANGED <<backends, noteT, ownC, want, ordered, gaveUp, guest, world>>
+\* The guest's process ended, and its host was never told to send it: so it never left,
+\* and A needs no word for that. If the order comes after this, it finds no guest, and
+\* the next run has an object of its own.
+StaysUntold ==
+    /\ A /\ noteA = "handing" /\ vm[0] = "off" /\ ~srcLost
+    /\ tell[now] = "may" \/ Mut("stayedThoughTold")
+    /\ noteA' = "own" /\ never' = never \cup {now}
+    /\ UNCHANGED <<backends, noteT, ownC, want, ordered, gaveUp, vm, sent, srcLost, tgt, asked, tell, world>>
+\* It ended after its host was told, and A has no word of what became of it. There may be
+\* one that A has not seen: also if the guest arrived. So this ends nothing for the target.
+LosesIt ==
+    /\ A /\ noteA = "handing" /\ vm[0] = "off" /\ ~srcLost /\ tell[now] = "told" /\ ~Handed("failed")
+    /\ noteA' = "lost" /\ UNCHANGED <<backends, noteT, ownC, want, ordered, gaveUp, guest, world>>
 \* The source's word that the guest left, or there is none to come: its host is lost
 \* and its generation ended. A never goes back on it.
 Left ==
@@ -227,7 +256,7 @@ Gone ==
 \* host is cut off instead, which A does only while it is responsible.
 LetGo(d) ==
     /\ Asks("A") /\ loan[d] = 0 /\ 0 \in hold[d] /\ vm[0] = "off"
-    /\ (Handed("yes") /\ ~srcLost) \/ noteA = "own"
+    /\ ((Handed("yes") \/ noteA = "lost") /\ ~srcLost) \/ noteA = "own"
     /\ (d = 1 /\ ~Mut("decidingDiskFirst")) => \A e \in Disks \ {1} : 0 \notin hold[e]
     /\ (d # 1 /\ Mut("decidingDiskFirst")) => 0 \notin hold[1]
     /\ hold' = [hold EXCEPT ![d] = @ \ {0}] /\ UNCHANGED <<loan, next, past, records, guest, world>>
@@ -236,22 +265,23 @@ LetGo(d) ==
 AgainRuns ==
     /\ Asks("A") /\ noteA = "own" /\ vm[0] = "off" /\ ~srcLost /\ ~deleted /\ \A d \in Disks : loan[d] = 0 /\ hold[d] = {}
     /\ hold' = [d \in Disks |-> {0}] /\ vm' = [vm EXCEPT ![0] = "run"]
-    /\ UNCHANGED <<loan, next, past, records, sent, srcLost, tgt, asked, world>>
+    /\ tell' = IF Mut("orderOutlivesRun") THEN tell ELSE [k \in Att |-> "no"]
+    /\ UNCHANGED <<loan, next, past, records, sent, srcLost, tgt, asked, never, world>>
 \* The next run has another host.
 OtherHost ==
     /\ A /\ noteA = "own" /\ srcLost /\ \A d \in Disks : 0 \notin hold[d]
-    /\ srcLost' = FALSE /\ UNCHANGED <<backends, records, vm, sent, tgt, asked, world>>
+    /\ srcLost' = FALSE /\ UNCHANGED <<backends, records, vm, sent, tgt, calls, world>>
 \* The deletion is carried out by who is responsible.
 StopsA ==
     /\ A /\ deleted /\ noteA = "own" /\ vm[0] = "run" /\ vm' = [vm EXCEPT ![0] = "off"]
-    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 
 -----------------------------------------------------------------------------
 (* The target. It takes over only with the guest it received.               *)
 Ask(k, d) ==
     /\ Asks("T") /\ vm[k] = "received" /\ (noteT[k] # "out" \/ Mut("outTooEarly")) /\ <<k, d>> \notin asked
     /\ (d # 1 /\ ~Mut("anyDiskFirst")) => loan[1] = k
-    /\ asked' = asked \cup {<<k, d>>} /\ UNCHANGED <<backends, records, vm, sent, srcLost, tgt, world>>
+    /\ asked' = asked \cup {<<k, d>>} /\ UNCHANGED <<backends, records, vm, sent, srcLost, tgt, tell, never, world>>
 \* The promotion arrives, and is taken for the loan that it names. A call that was
 \* refused before is sent again; that is the same as one that arrives later.
 Take(k, d) ==
@@ -278,7 +308,7 @@ Out(k) ==
     /\ noteT' = [noteT EXCEPT ![k] = "out"] /\ UNCHANGED <<backends, noteA, ownC, want, ordered, gaveUp, guest, world>>
 Resume(k) ==
     /\ T /\ vm[k] = "received" /\ ((\A d \in Disks : loan[d] = k /\ k \in hold[d]) \/ Mut("resumeEarly"))
-    /\ vm' = [vm EXCEPT ![k] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ vm' = [vm EXCEPT ![k] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 \* The attempt is over, or central decided: the cell was told, and does not have the
 \* Machine. Its host lets go, with the guest that stands still there. A lost host says
 \* nothing, so the cell cuts it off.
@@ -286,7 +316,7 @@ TargetLetsGo(k) ==
     /\ Asks("T") /\ noteT[k] # "own" /\ (loan[1] = -1 \/ Over(k))
     /\ tgt[k] = "held" \/ (tgt[k] = "lost" /\ ~Mut("targetNotCutOff"))
     /\ tgt' = [tgt EXCEPT ![k] = "gone"] /\ vm' = [vm EXCEPT ![k] = IF @ = "received" THEN "off" ELSE @]
-    /\ UNCHANGED <<backends, records, sent, srcLost, asked, world>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, calls, world>>
 \* It is responsible: without its guest it starts the VM from the disks. A disk that
 \* it had not promoted yet it takes for that run.
 RestartTakes(k, d) ==
@@ -295,29 +325,29 @@ RestartTakes(k, d) ==
     /\ hold' = [hold EXCEPT ![d] = {k}] /\ UNCHANGED <<records, guest, world>>
 RestartRuns(k) ==
     /\ T /\ noteT[k] = "own" /\ vm[k] = "off" /\ ~deleted /\ \A d \in Disks : k \in hold[d]
-    /\ vm' = [vm EXCEPT ![k] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ vm' = [vm EXCEPT ![k] = "run"] /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 StopsT(k) ==
     /\ T /\ deleted /\ noteT[k] = "own" /\ vm[k] # "off" /\ vm' = [vm EXCEPT ![k] = "off"]
-    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 StopsC ==
     /\ Asks("C") /\ deleted /\ ownC /\ vm[Central] = "run" /\ vm' = [vm EXCEPT ![Central] = "off"]
-    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, world>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, world>>
 
 -----------------------------------------------------------------------------
 Fault(k) == k \in FaultKinds /\ budget > 0 /\ budget' = budget - 1
 HostADies ==
     /\ A /\ ~srcLost /\ 0 \in hold[1] /\ Fault("hostA")
-    /\ srcLost' = TRUE /\ vm' = [vm EXCEPT ![0] = "off"] /\ UNCHANGED <<backends, records, sent, tgt, asked, deleted, lostT, dead, cut>>
+    /\ srcLost' = TRUE /\ vm' = [vm EXCEPT ![0] = "off"] /\ UNCHANGED <<backends, records, sent, tgt, calls, deleted, lostT, dead, cut>>
 \* The target's host is lost before the cell has the Machine. Later that is as if the guest
 \* had ended: the cell starts it anew.
 HostBDies(k) ==
     /\ T /\ tgt[k] = "held" /\ noteT[k] # "own" /\ vm[k] # "run" /\ Fault("hostB")
     /\ tgt' = [tgt EXCEPT ![k] = "lost"] /\ vm' = [vm EXCEPT ![k] = "off"]
-    /\ UNCHANGED <<backends, records, sent, srcLost, asked, deleted, lostT, dead, cut>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, calls, deleted, lostT, dead, cut>>
 \* The process of a guest ends, on a host that lives.
 GuestDies(r, kind) ==
     /\ vm[r] # "off" /\ Fault(kind) /\ vm' = [vm EXCEPT ![r] = "off"]
-    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, asked, deleted, lostT, dead, cut>>
+    /\ UNCHANGED <<backends, records, sent, srcLost, tgt, calls, deleted, lostT, dead, cut>>
 CellDies(c, kind) ==
     /\ c \notin dead /\ Fault(kind) /\ dead' = dead \cup {c}
     /\ UNCHANGED <<backends, records, guest, deleted, lostT, cut>>
@@ -336,25 +366,28 @@ PerDisk(d) == \/ \E k \in Att : Prepare(d, k) \/ Ask(k, d) \/ Take(k, d) \/ Rest
               \/ Withdraw(d) \/ Retire(d) \/ Close(d) \/ DecideRest(d) \/ LostT(d) \/ AnewTakes(d) \/ LetGo(d) \/ CentralLends(d)
 Next ==
     \/ \E d \in Disks : PerDisk(d)
-    \/ \E k \in Att : Owns(k) \/ Out(k) \/ Resume(k) \/ RestartRuns(k) \/ StopsT(k) \/ TargetLetsGo(k) \/ HostBDies(k) \/ GuestDies(k, "guestB")
+    \/ \E k \in Att : Tell(k) \/ Send(k) \/ Arrive(k) \/ Owns(k) \/ Out(k) \/ Resume(k) \/ RestartRuns(k) \/ StopsT(k) \/ TargetLetsGo(k) \/ HostBDies(k) \/ GuestDies(k, "guestB")
     \/ Order \/ GiveUp \/ TIsLost \/ Readmit \/ Again \/ Decide \/ CentralOwns \/ AnewRuns \/ LendAgain \/ StopsC
-    \/ Note \/ Send \/ Arrive \/ OwnAgain \/ Left \/ Gone \/ AgainRuns \/ OtherHost \/ StopsA
+    \/ Note \/ OwnAgain \/ StaysUntold \/ LosesIt \/ Left \/ Gone \/ AgainRuns \/ OtherHost \/ StopsA
     \/ (Fault("sendFails") /\ SendFails) \/ (UNCHANGED budget /\ CannotSend /\ SendFails)
     \/ HostADies \/ GuestDies(0, "guestA") \/ Deletion
     \/ CellDies("A", "cellA") \/ CellDies("T", "cellB") \/ CellDies("C", "central")
     \/ Cut("A", "cutA") \/ Cut("T", "cutB") \/ Cut("C", "cutC") \/ \E c \in {"A", "T", "C"} : Back(c)
 Spec == Init /\ [][Next]_vars
 
-\* What makes central decide. No time does: the target says that it is out, the
-\* source's host is lost, or a cell is, by the rules that exist for that.
-Needed == (\E k \in Att : noteT[k] = "out" /\ ~Mut("targetSaysNothing")) \/ srcLost \/ {"A", "T"} \cap dead # {}
+\* What makes central decide. No time does: the target says that it is out, the old
+\* cell that nobody can say where the guest is, the source's host is lost, or a cell is,
+\* by the rules that exist for that.
+Needed == (\E k \in Att : noteT[k] = "out" /\ ~Mut("targetSaysNothing")) \/ noteA = "lost" \/ srcLost \/ {"A", "T"} \cap dead # {}
 Fair ==
     /\ \A d \in Disks : /\ WF_vars(Prepare(d, want)) /\ WF_vars(Withdraw(d)) /\ WF_vars(Retire(d)) /\ WF_vars(Close(d)) /\ WF_vars(DecideRest(d))
                         /\ WF_vars(LostT(d)) /\ WF_vars(AnewTakes(d)) /\ WF_vars(LetGo(d)) /\ WF_vars(CentralLends(d))
                         /\ \A k \in Att : WF_vars(Ask(k, d)) /\ WF_vars(Take(k, d)) /\ WF_vars(RestartTakes(k, d))
     /\ \A k \in Att : WF_vars(Owns(k)) /\ WF_vars(Out(k)) /\ WF_vars(Resume(k)) /\ WF_vars(RestartRuns(k)) /\ WF_vars(StopsT(k)) /\ WF_vars(TargetLetsGo(k))
     /\ WF_vars(Order) /\ WF_vars(GiveUp) /\ WF_vars(Again) /\ WF_vars(Needed /\ Decide) /\ WF_vars(CentralOwns) /\ WF_vars(AnewRuns) /\ WF_vars(StopsC)
-    /\ WF_vars(Note) /\ WF_vars(Send) /\ WF_vars(Arrive) /\ WF_vars(UNCHANGED budget /\ CannotSend /\ SendFails)
+    /\ \A k \in Att : WF_vars(noteA = "handing" /\ vm[0] = "run" /\ Tell(k)) /\ WF_vars(Send(k)) /\ WF_vars(Arrive(k))
+    /\ WF_vars(StaysUntold) /\ WF_vars(LosesIt)
+    /\ WF_vars(Note) /\ WF_vars(UNCHANGED budget /\ CannotSend /\ SendFails)
     /\ WF_vars(OwnAgain) /\ WF_vars(Left) /\ WF_vars(Gone) /\ WF_vars(AgainRuns) /\ WF_vars(OtherHost) /\ WF_vars(StopsA)
     /\ \A c \in {"A", "T", "C"} : WF_vars(Back(c))
 FairSpec == Spec /\ Fair
@@ -401,6 +434,8 @@ EndsWithoutCentral == [](loan[1] # -1 \/ hold[1] # {}) => Ends
 \* What must be possible.
 ReachMoved == ~(\E k \in Att : Running(k) /\ noteA = "gone")
 ReachBack == ~(ordered = 1 /\ sent[1] = "failed" /\ noteA = "own" /\ vm[0] = "run" /\ budget = 0)
+ReachUntold == ~(ordered = 1 /\ 1 \in never /\ noteA = "own" /\ vm[0] = "run" /\ loan[1] = 0)
+ReachLost == ~(Running(Central) /\ sent[1] = "no" /\ tell[1] = "told" /\ ~srcLost /\ A /\ T)
 ReachCentralAway == ~(\E k \in Att : Running(k) /\ noteT[k] = "own" /\ "C" \in dead)
 ReachAnew == ~(Running(Central) /\ sent[1] = "yes")
 ReachNextCell == ~(Running(2) /\ gaveUp = 1)
