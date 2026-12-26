@@ -96,7 +96,7 @@ var _ = Describe("sourced volumes", func() {
 
 	It("refuses a sourced Volume on a pool whose backend does not import OCI disks", func() {
 		b := newBackend(func(f *fake.VolumeRuntime) {
-			f.Capabilities = map[string]string{volumeprovider.CapabilityVolumeDrivers: "fake"}
+			delete(f.Capabilities, volumeprovider.CapabilityVolumeSources)
 		})
 		ns := newNamespace()
 		b.start()
