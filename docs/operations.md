@@ -302,8 +302,11 @@ A quarantine of `UnresolvedOperations` alone still lets an Active copy
 repeat an uncertain `Attach`, `Stage`, `CreateMachine` or power-on exactly,
 at an endpoint that lists it as safe to retry, while the record is not
 `restorePending` and the current, complete inventory reports no foreign
-machine. Any other inventory reason, `JournalMissing` included, blocks
-that repeat too.
+machine. So it may repeat an `Attach` or a `Stage` that was answered, for an
+attachment that the host has since this boot, while a call for the same VM is
+uncertain: every pass begins with these, and comes to the uncertain call after
+them. Any other inventory reason, `JournalMissing` included, blocks these
+repeats too.
 
 To resolve an entry the computelet cannot:
 

@@ -454,6 +454,12 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		return existing, nil, nil
 	}
 	g := &gate{r: r, inst: inst}
+	for _, na := range nets {
+		g.attachments = append(g.attachments, na.BackendAttachmentID())
+	}
+	for _, va := range vols {
+		g.attachments = append(g.attachments, va.BackendAttachmentID())
+	}
 	// attaches[i] is nil for an interface kept without its plugin.
 	attaches := make([]*networkpluginv1alpha1.AttachRequest, len(inst.Spec.Interfaces))
 	via := make([]pluginConn, len(inst.Spec.Interfaces))

@@ -284,6 +284,8 @@ func read(j *Journal) map[string]string {
 				out["madeBy"+what] = fmt.Sprint(made, held)
 				out["UnresolvedRetry"+what] = fmt.Sprint(j.UnresolvedRetry(op, key, "p1"), j.UnresolvedRetry(op, key, "p2"))
 				out["Resolvable"+what] = fmt.Sprint(j.Resolvable(0, op, key))
+				vm := vmCalls{machine: machine, attachments: []string{nic.Attachment, vol.Attachment}}
+				out["HeldRetry"+what] = fmt.Sprint(j.HeldRetry(op, key, "p1", vm), j.HeldRetry(op, key, "p2", vm))
 			}
 		}
 	}

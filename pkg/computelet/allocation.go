@@ -198,8 +198,8 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 	return refusal
 }
 
-// decide is check, and says whether op may be made only as the exact
-// repeat of an unresolved operation (retryOnly): under an
+// decide is check, and says whether op may be made only as a repeat that
+// leads to the end of an unresolved operation (retryOnly): under an
 // UnresolvedOperations quarantine (reconciliation).
 //   - the inventory quarantine admits nothing else, and that only when it
 //     is UnresolvedOperations alone (no ForeignMachines, no
@@ -214,9 +214,10 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     still applies: a repeat that may create what is absent is an
 //     activation;
 //   - the session makes the call only as the exact repeat (op and journal
-//     key) of an uncertain one, at an endpoint promising its safe retry
-//     (sessionConn.retryOnly): anything new, a reservation, a machine or an
-//     attachment, is refused.
+//     key) of an uncertain one, or of an Attach or a Stage that inst's VM has
+//     here already while a call for it is uncertain, at an endpoint promising
+//     its safe retry (sessionConn.retryOnly): anything new, a reservation, a
+//     machine or an attachment, is refused.
 func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) (retryOnly bool, refusal *gateRefusal) {
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
@@ -323,12 +324,14 @@ type gate struct {
 	inst *runtimev1alpha1.MachineInstance
 	read bool
 	a    allocation
+	// attachments are the ERI ids of inst's attachments.
+	attachments []string
 }
 
 // check returns the context to make op with when it may be made, the
 // *gateRefusal that refuses it, or the error of the read. Under an
-// UnresolvedOperations quarantine the context admits op only as the exact
-// repeat of an unresolved operation (see allocation.decide).
+// UnresolvedOperations quarantine the context admits op only as a repeat
+// (see allocation.decide).
 func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) (context.Context, error) {
 	if !g.read {
 		a, err := g.r.readAllocation(ctx, g.inst)
@@ -349,11 +352,19 @@ func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) (con
 		return ctx, refusal
 	}
 	if retryOnly {
-		return context.WithValue(ctx, retryOnlyKey{}, retryOps[op]), nil
+		return context.WithValue(ctx, retryOnlyKey{}, retryOf{op: retryOps[op], vm: vmCalls{
+			machine:     JournalKey{Machine: machineID(g.inst), MachineUID: string(g.inst.Spec.MachineRef.UID), Epoch: g.inst.Spec.Epoch},
+			attachments: g.attachments}}), nil
 	}
 	return ctx, nil
 }
 
-// retryOnlyKey marks a context whose journaled call of the op it holds is
-// made only as the exact repeat of an unresolved one (sessionConn).
+// retryOnlyKey marks a context whose journaled call is made only as the repeat
+// that its retryOf names (sessionConn.retryOnly).
 type retryOnlyKey struct{}
+
+// retryOf is the op that a gate admitted as a repeat, and the VM that it is for.
+type retryOf struct {
+	op JournalOp
+	vm vmCalls
+}

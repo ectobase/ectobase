@@ -266,21 +266,29 @@ func (c *sessionConn) listed(conn grpc.ClientConnInterface, l *machinev1alpha1.L
 }
 
 // retryOnly refuses a call of op on key under a gate's context that admits
-// only the exact repeat of an unresolved operation (an UnresolvedOperations
-// quarantine, allocation.decide), unless it is one: an uncertain call of
-// the same op and journal key, which the endpoint promises safe retry of,
-// so that its OK answer resolves the uncertainty. Anything else, a new
-// machine or attachment, is not made.
+// only what resolves an unresolved operation (an UnresolvedOperations
+// quarantine, allocation.decide), unless it is one of these repeats, of the
+// same op and journal key, at an endpoint that promises safe retry of it:
+//   - of an uncertain call, so that its OK answer resolves the uncertainty;
+//   - of an Attach or a Stage whose attachment the host has, for a VM that has
+//     an uncertain call (Journal.HeldRetry). Every pass begins with these, so
+//     without them it would never come to the repeat of a CreateMachine, and
+//     nothing would lift the quarantine.
+//
+// Anything else, a new machine or attachment, is not made.
 func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKey) error {
-	want, ok := ctx.Value(retryOnlyKey{}).(JournalOp)
+	of, ok := ctx.Value(retryOnlyKey{}).(retryOf)
 	if !ok {
 		return nil
 	}
-	if op == want && c.s.journal.UnresolvedRetry(op, key, c.safeRetry(ctx, op)) {
-		return nil
+	if op == of.op {
+		provider := c.safeRetry(ctx, op)
+		if c.s.journal.UnresolvedRetry(op, key, provider) || c.s.journal.HeldRetry(op, key, provider, of.vm) {
+			return nil
+		}
 	}
 	return &gateRefusal{Reason: runtimev1alpha1.ReasonAllocationQuarantined, Message: fmt.Sprintf(
-		"%s of %s is not made: the host's allocation record is quarantined (%s), which admits only the exact repeat of an unresolved operation at an endpoint promising its safe retry",
+		"%s of %s is not made: the host's allocation record is quarantined (%s), which admits only the exact repeat of an unresolved operation, or of what this VM has on the way to one, at an endpoint promising its safe retry",
 		op, key.describe(), runtimev1alpha1.QuarantineUnresolvedOperations)}
 }
 

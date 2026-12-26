@@ -139,7 +139,7 @@ func TestReconciliationException(t *testing.T) {
 // call it refuses is not made, and reports the quarantine.
 func TestRetryOnlySession(t *testing.T) {
 	retry := func(op JournalOp) context.Context {
-		return context.WithValue(context.Background(), retryOnlyKey{}, op)
+		return context.WithValue(context.Background(), retryOnlyKey{}, retryOf{op: op})
 	}
 	setup := func(t *testing.T, ops ...string) (*fakeConn, networkpluginv1alpha1.NetworkPluginClient, *Journal) {
 		s, j := newSession(t, initDir(t))

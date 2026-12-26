@@ -2014,6 +2014,45 @@ func (j *Journal) UnresolvedRetry(op JournalOp, key JournalKey, provider string)
 	return false
 }
 
+// HeldRetry says whether a call of op, an Attach or a Stage, on key repeats one that
+// its plugin answered OK, exactly, while the host still has the attachment and vm has an
+// unresolved call: it makes nothing new, and is a step to the repeat that resolves that
+// one (see UnresolvedRetry). The attachment is of this boot, and its call was made under
+// the promise of safe retry that provider still gives. The last such call decides, as a
+// compaction keeps no other (see replaced).
+func (j *Journal) HeldRetry(op JournalOp, key JournalKey, provider string, vm vmCalls) bool {
+	if op != JournalAttach && op != JournalStage {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var last *JournalEntry
+	open := false
+	for _, e := range j.entries {
+		if e.Op == op && e.Key == key && e.answeredOK() && e.Open && !j.earlierBoot(e) && (last == nil || e.ID > last.ID) {
+			last = e
+		}
+		open = open || e.unresolved() && vm.has(e.Key)
+	}
+	return open && last != nil && promisedBy(last, provider)
+}
+
+// vmCalls tells the calls for one VM on this host from others.
+type vmCalls struct {
+	// machine is the key of its machine's calls: the id, the Machine's UID and the epoch.
+	machine JournalKey
+	// attachments are the ERI ids of its interfaces' and volumes' attachments.
+	attachments []string
+}
+
+// has reports whether a call on key is one for the VM.
+func (v vmCalls) has(key JournalKey) bool {
+	if key.Kind != "" {
+		return slices.Contains(v.attachments, key.Attachment)
+	}
+	return key.Machine != "" && v.machine == JournalKey{Machine: key.Machine, MachineUID: key.MachineUID, Epoch: key.Epoch}
+}
+
 // anyProvider matches every promise (Resolvable's probe).
 const anyProvider = "*"
 
