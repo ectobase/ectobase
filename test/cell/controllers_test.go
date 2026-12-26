@@ -11,7 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -45,22 +44,23 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		manager = clientFor(cell.Fenced(context.Background(), cell.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	})
 
-	// deliver has the admin make the unbound instance ns/name, as the broker makes
-	// none that runs, the broker its network grant copy, and the cell scheduler
-	// bind both to host; the host's computelet then holds both.
-	deliver := func(ctx context.Context, ns, name, host string) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
+	// deliver has the admin make the unbound execution of machine in ns, with its network
+	// grant, which is Ready, and the cell scheduler bind both to host; the host's
+	// computelet then holds both.
+	deliver := func(ctx context.Context, ns, machine, host string) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
 		GinkgoHelper()
+		name := testenv.ExecutionName(machine)
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: machine},
+				Role: runtimev1alpha1.RoleExecution, Class: runtimev1alpha1.InstanceClass{Name: "small"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}}}}
-		Expect(admin.Create(ctx, inst, client.FieldOwner("ectobase-broker"))).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0",
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
-				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
-				Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
-		Expect(broker.Create(ctx, na, client.FieldOwner("ectobase-broker"))).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, admin, inst)).To(Succeed())
+		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0"},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: name, InstanceUID: inst.UID, Interface: "eth0",
+				PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive}}
+		Expect(testenv.CreateGrant(ctx, admin, na)).To(Succeed())
+		na.Status.Phase = runtimev1alpha1.GrantPhaseReady
+		Expect(admin.Status().Update(ctx, na)).To(Succeed())
 		// The scheduler binds a reservation of the instance (B-bind), whose
 		// entry holds eth0's slot (G-label).
 		Expect(testenv.Reserve(ctx, admin, inst, host)).To(Succeed())
@@ -106,7 +106,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(refusedByAdmission(err)).To(BeTrue(), "a bound copy: %v", err)
 		Expect(err.Error()).To(ContainSubstring("unbound"))
 
-		inst, na := deliver(ctx, ns, "web.e1", h)
+		inst, na := deliver(ctx, ns, "web", h)
 
 		By("the broker taking the binding back")
 		err = broker.Patch(ctx, inst.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)))
@@ -144,7 +144,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		registerHost(ctx, h)
 		registerHost(ctx, lost)
 		Expect(markLost(ctx, manager, expireLease(ctx, lost))).To(Succeed())
-		inst, na := deliver(ctx, ns, "web.e1", h)
+		inst, na := deliver(ctx, ns, "web", h)
 		unbind := []byte(`{"spec":{"hostRef":null},"metadata":{"labels":{"runtime.ectobase.dev/host":null}}}`)
 		unlabel := []byte(`{"metadata":{"labels":{"runtime.ectobase.dev/host":null},"annotations":{"runtime.ectobase.dev/host-uid":null}}}`)
 
@@ -191,7 +191,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 	It("admits the controller manager's forced release only once the Host is deleted, not while it is Lost", func(ctx SpecContext) {
 		ns, h := "ecto-"+uuidShort(), "h-"+uuidShort()
 		registerHost(ctx, h)
-		inst, na := deliver(ctx, ns, "web.e1", h)
+		inst, na := deliver(ctx, ns, "web", h)
 
 		By("the cell controller manager declaring the host Lost")
 		lease := expireLease(ctx, h)
@@ -244,14 +244,14 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(release(ctx, inst.DeepCopy())).To(Succeed())
 		Expect(finalizersOf(ctx, inst)).To(BeEmpty())
 
-		By("nobody releasing a network grant that names no assignment: the host never let go of the interface")
+		By("nobody releasing the network grant while its provider has not let go of it: the backend may still carry the interface")
 		releases := func(c client.Client) error {
 			return applyutil.DropFinalizer(ctx, c, admin, na.DeepCopy(), runtimev1alpha1.FinalizerComputelet)
 		}
 		for who, c := range map[string]client.Client{"the controller manager": manager, "the broker": broker} {
 			Expect(refusedByAdmission(releases(c))).To(BeTrue(), "%s, while it is not being deleted", who)
 		}
-		Expect(broker.Delete(ctx, na.DeepCopy())).To(Succeed())
+		Expect(manager.Delete(ctx, na.DeepCopy())).To(Succeed())
 		for who, c := range map[string]client.Client{"the controller manager": manager, "the broker": broker} {
 			Expect(refusedByAdmission(releases(c))).To(BeTrue(), "%s, while it is", who)
 		}

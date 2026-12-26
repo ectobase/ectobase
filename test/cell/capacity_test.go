@@ -70,12 +70,11 @@ func (a *answerRecorder) all() []int {
 // Capacity, demand and consistency (cell allocation and fencing design §7
 // #13, 14, 15, 15b, 16, 28 and 35; B7.4c.5), on a cell of their own: one
 // host, H, run by a computelet on a fake runtime with one fake network
-// plugin p of 2 slots, the cell scheduler and the cell controller manager.
+// plugin p of 2 slots, and the cell scheduler.
 // H's resources are what its computelet reports, so a shrink is its
 // computelet run again with less. #35 drives hosts without a computelet
 // through their capacity and inventory writes.
-// The cell has two cell-apiservers (§7 #8): the scheduler, the controller
-// manager and the pauses use the first, H's computelet the second, so a
+// The cell has two cell-apiservers (§7 #8): the scheduler and the pauses use the first, H's computelet the second, so a
 // capacity change and the reservation it races (#13) are admitted by
 // different replicas.
 var _ = Describe("capacity, demand and consistency", Ordered, func() {
@@ -85,18 +84,20 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	)
 	// Over a busy disk's slow etcd: see the incarnation specs.
 	short := testenv.CellProcessOptions{LeaseDuration: 6 * time.Second, RenewDeadline: 5 * time.Second, RetryPeriod: 200 * time.Millisecond}
+	// Machines are called by their names; their executions, which have the entries, are
+	// <name>.e2.
+	execution := testenv.ExecutionName
 	mem := func(m string) corev1.ResourceList {
 		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse(m)}
 	}
 	var (
 		cc       *testenv.Cell
 		admin    client.WithWatch
-		broker   client.Client
+		vms      *machines
 		rt       *fake.MachineRuntime
 		np       *fake.NetworkPlugin
 		comp     *testenv.Computelet
 		sched    *testenv.Process
-		cm       *testenv.Process
 		schedLog *writeRecorder
 		answers  *answerRecorder
 		hostIP   = net.ParseIP("10.252.0.1")
@@ -128,13 +129,12 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		var err error
 		admin, err = client.NewWithWatch(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
-		broker, err = client.New(cc.BrokerConfig(), client.Options{Scheme: testenv.CellScheme()})
-		Expect(err).NotTo(HaveOccurred())
+		vms = runMachines(cc.AdminConfig())
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 4 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, admin, spec)
-		schedLog, answers = &writeRecorder{fragment: "/hostallocations/"}, &answerRecorder{name: "b14"}
+		schedLog, answers = &writeRecorder{fragment: "/hostallocations/"}, &answerRecorder{name: execution("b14")}
 		rt = fake.NewMachineRuntime()
 		// Served for the whole container: a computelet run again in a spec
 		// outlives it.
@@ -142,16 +142,13 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		np = fake.NewNetworkPlugin()
 		np.Provider = "p"
 		np.SetCapability(capability.Capacity, "2")
-		plugins = []computelet.PluginEndpoint{{Endpoint: "unix:///run/ectobase/p.sock", Conn: fake.Serve(GinkgoT(), np.Register)}}
+		plugins = []computelet.PluginEndpoint{{Endpoint: "unix:///run/ectobase/p.sock", Conn: fake.Serve(GinkgoT(), np.Register)},
+			{Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), fake.NewVolumePlugin().Register)}}
 		runScheduler()
-		o := short
-		o.Config = cc.ControllerManagerConfig()
-		cm = testenv.RunCellControllerManager(cc, testenv.CellScheme(), o)
 		runComputelet(mem("4Gi"))
 		DeferCleanup(func() {
 			comp.Stop()
 			sched.Stop()
-			cm.Stop()
 		})
 	})
 
@@ -193,53 +190,14 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	}
 	get := func(ctx context.Context, g Gomega, name string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)).To(Succeed())
+		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: execution(name)}, inst)).To(Succeed())
 		return inst
 	}
-	// newGrantOn creates, as the broker, the grant copy of inst's interface
-	// iface on plugin, controlled by inst, Ready; newGrant on p.
-	newGrantOn := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface, plugin string) *runtimev1alpha1.NetworkAttachment {
-		GinkgoHelper()
-		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst.Name + "." + iface, Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c-" + inst.Name + "." + iface}, OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
-			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
-		}
-		Expect(admin.Create(ctx, na)).To(Succeed())
-		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
-		Expect(admin.Status().Update(ctx, na)).To(Succeed())
-		return na
-	}
-	newGrant := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string) *runtimev1alpha1.NetworkAttachment {
-		GinkgoHelper()
-		return newGrantOn(ctx, inst, iface, "p")
-	}
-	// newCopy creates copy name of 1 cpu and memory m, powered as power
-	// says, with an interface on p for each iface given, as the broker
-	// delivers it: the copy, then each grant copy it controls.
+	// newCopy creates the execution of machine name of 1 cpu and memory m, powered as power
+	// says, with an interface on p for each iface given.
 	newCopy := func(ctx context.Context, name, m string, power runtimev1alpha1.Power, ifaces ...string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
-				Class: runtimev1alpha1.InstanceClass{Name: "one-" + strings.ToLower(m), Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse(m)}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
-			},
-		}
-		for _, f := range ifaces {
-			inst.Spec.Interfaces = append(inst.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: f, AttachmentName: name + "." + f})
-		}
-		Expect(admin.Create(ctx, inst)).To(Succeed())
-		for _, f := range ifaces {
-			newGrant(ctx, inst, f)
-		}
-		return inst
+		return vms.create(ctx, vm{ns: ns, name: name, class: "one-" + strings.ToLower(m), memory: m, power: power, nics: ifaces})
 	}
 	boundTo := func(ctx context.Context, name string) func(g Gomega) types.UID {
 		return func(g Gomega) types.UID {
@@ -252,26 +210,24 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	running := func(ctx context.Context, name string) {
 		GinkgoHelper()
 		Eventually(boundTo(ctx, name)).WithTimeout(time.Minute).ShouldNot(BeEmpty())
-		Eventually(comp.Called).WithArguments("CreateMachine c-" + name).WithTimeout(time.Minute).Should(BeTrue())
+		Eventually(comp.Called).WithArguments("CreateMachine " + vms.id(name)).WithTimeout(time.Minute).Should(BeTrue())
 	}
 	machine := func(ctx context.Context, name string) *machinev1alpha1.Machine {
 		resp, err := rt.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
 		Expect(err).NotTo(HaveOccurred())
 		for _, m := range resp.GetMachines() {
-			if m.GetRef().GetId() == "c-"+name {
+			if m.GetRef().GetId() == vms.id(name) {
 				return m
 			}
 		}
 		return nil
 	}
-	// remove deletes each copy, waits until it is gone, and removes what
+	// remove deletes each Machine, waits until it is gone, and removes what
 	// machine of it is left.
 	remove := func(ctx context.Context, names ...string) {
 		GinkgoHelper()
 		for _, name := range names {
-			inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-			Expect(client.IgnoreNotFound(admin.Delete(ctx, inst))).To(Succeed())
-			Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), inst).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
+			vms.remove(ctx, ns, name)
 			if m := machine(ctx, name); m != nil {
 				_, err := rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: m.GetRef()})
 				Expect(err).NotTo(HaveOccurred())
@@ -283,7 +239,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	callsOf := func(n int, name string) []string {
 		var out []string
 		for _, c := range comp.Calls()[n:] {
-			if strings.HasSuffix(c, " c-"+name) {
+			if strings.HasSuffix(c, " "+vms.id(name)) {
 				out = append(out, c)
 			}
 		}
@@ -323,7 +279,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	}
 	entryOf := func(rec *runtimev1alpha1.HostAllocation, name string) *runtimev1alpha1.AllocationEntry {
 		for i := range rec.Spec.Entries {
-			if rec.Spec.Entries[i].Instance.Name == name {
+			if rec.Spec.Entries[i].Instance.Name == execution(name) {
 				return &rec.Spec.Entries[i]
 			}
 		}
@@ -381,10 +337,11 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		placeable(ctx, "4Gi")
 		newCopy(ctx, "a14", "1Gi", runtimev1alpha1.PowerOn, "eth0")
 		running(ctx, "a14")
+		manager := clientFor(cc.Fenced(context.Background(), cc.ControllerManagerConfig(), policy.GroupCellControllerManager))
 		rc := versioned.NewForConfigOrDie(cc.AdminConfig()).RuntimeV1alpha1().RESTClient()
 		apply := func(spec map[string]any, labels map[string]any) []byte {
 			raw, err := json.Marshal(map[string]any{"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "MachineInstance",
-				"metadata": map[string]any{"namespace": ns, "name": "a14", "labels": labels}, "spec": spec})
+				"metadata": map[string]any{"namespace": ns, "name": execution("a14"), "labels": labels}, "spec": spec})
 			Expect(err).NotTo(HaveOccurred())
 			return raw
 		}
@@ -398,8 +355,8 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				i.Spec.Class.Resources[corev1.ResourceMemory] = resource.MustParse("2Gi")
 			}, `{"spec":{"class":{"resources":{"memory":"2Gi"}}}}`,
 				apply(map[string]any{"class": map[string]any{"name": "one-1gi", "resources": map[string]any{"cpu": "1", "memory": "2Gi"}}}, nil)},
-			{"epoch", func(i *runtimev1alpha1.MachineInstance) { i.Spec.Epoch = 2 }, `{"spec":{"epoch":2}}`,
-				apply(map[string]any{"epoch": 2}, nil)},
+			{"epoch", func(i *runtimev1alpha1.MachineInstance) { i.Spec.Epoch = 3 }, `{"spec":{"epoch":3}}`,
+				apply(map[string]any{"epoch": 3}, nil)},
 			{"the machine-uid label", func(i *runtimev1alpha1.MachineInstance) { i.Labels[runtimev1alpha1.LabelMachineUID] = "m-other" },
 				`{"metadata":{"labels":{"` + runtimev1alpha1.LabelMachineUID + `":"m-other"}}}`,
 				apply(map[string]any{}, map[string]any{runtimev1alpha1.LabelMachineUID: "m-other"})},
@@ -416,13 +373,13 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				name string
 				do   func() error
 			}{
-				{"the broker's update", func() error { return put(broker) }},
+				{"the controller manager's update", func() error { return put(manager) }},
 				{"a cell admin's PUT", func() error { return put(admin) }},
 				{"a cell admin's merge patch", func() error {
-					return rc.Patch(types.MergePatchType).Namespace(ns).Resource("machineinstances").Name("a14").Body([]byte(tc.merge)).Do(ctx).Error()
+					return rc.Patch(types.MergePatchType).Namespace(ns).Resource("machineinstances").Name(execution("a14")).Body([]byte(tc.merge)).Do(ctx).Error()
 				}},
 				{"a cell admin's server-side apply", func() error {
-					return rc.Patch(types.ApplyPatchType).Namespace(ns).Resource("machineinstances").Name("a14").
+					return rc.Patch(types.ApplyPatchType).Namespace(ns).Resource("machineinstances").Name(execution("a14")).
 						Param("fieldManager", "cell-admin").Param("force", "true").Body(tc.apply).Do(ctx).Error()
 				}},
 			} {
@@ -434,20 +391,20 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			}
 		}
 		a := get(ctx, Default, "a14")
-		Expect(a.Spec.Epoch).To(BeEquivalentTo(1))
+		Expect(a.Spec.Epoch).To(BeEquivalentTo(testenv.ExecutionEpoch))
 		Expect(a.Spec.Class.Resources.Memory().String()).To(Equal("1Gi"))
 		Expect(a.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelMachineUID, "m-a14"))
-		Expect(a.Spec.Interfaces[0].AttachmentName).To(Equal("a14.eth0"))
+		Expect(a.Spec.Interfaces[0].AttachmentName).To(Equal(execution("a14") + ".eth0"))
 
-		By("unbound: the broker changes b's class between its reservation and its bind, which is held")
-		pause := cc.ArmPause("machineinstances/b14;holder=" + electionHolder(ctx, policy.LeaseScheduler))
+		By("unbound: a cell admin changes b's class between its reservation and its bind, which is held")
+		pause := cc.ArmPause("machineinstances/" + execution("b14") + ";holder=" + electionHolder(ctx, policy.LeaseScheduler))
 		newCopy(ctx, "b14", "1Gi", runtimev1alpha1.PowerOn)
 		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
 		Expect(entryOf(record(ctx, Default), "b14")).To(HaveField("Resources", HaveKeyWithValue(corev1.ResourceMemory, resource.MustParse("1Gi"))))
 		Eventually(func() error {
 			b := get(ctx, Default, "b14")
 			b.Spec.Class.Resources[corev1.ResourceMemory] = resource.MustParse("2Gi")
-			return broker.Update(ctx, b)
+			return admin.Update(ctx, b)
 		}).Should(Succeed())
 		pause.Release()
 		By("the bind 409s; the scheduler reserves the new demand and binds b to it")
@@ -537,7 +494,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			for _, name := range []string{"a15", "b15"} {
 				i := get(ctx, g, name)
 				rec.Spec.Entries = append(rec.Spec.Entries, runtimev1alpha1.AllocationEntry{InstanceUID: i.UID, Epoch: i.Spec.Epoch,
-					Instance: runtimev1alpha1.AllocationInstance{Namespace: ns, Name: name}, MachineUID: i.Spec.MachineRef.UID,
+					Instance: runtimev1alpha1.AllocationInstance{Namespace: ns, Name: i.Name}, MachineUID: i.Spec.MachineRef.UID,
 					Resources: i.Spec.Class.Resources, State: runtimev1alpha1.AllocationBound, Adopted: true, InstanceResourceVersion: i.ResourceVersion})
 			}
 			g.Expect(admin.Update(ctx, rec)).To(Succeed())
@@ -547,7 +504,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			g.Expect(rec.Spec.Quarantine).To(BeNil())
 			g.Expect(meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionAllocationConsistent)).To(BeTrue())
 		}).WithTimeout(time.Minute).Should(Succeed())
-		Eventually(func() []string { return callsOf(n, "b15") }).WithTimeout(time.Minute).Should(ContainElement("UpdatePower c-b15"))
+		Eventually(func() []string { return callsOf(n, "b15") }).WithTimeout(time.Minute).Should(ContainElement("UpdatePower " + vms.id("b15")))
 		remove(ctx, "a15", "b15", "x15")
 	})
 
@@ -558,7 +515,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		sched.Stop()
 		x := newCopy(ctx, "x15b", "1Gi", runtimev1alpha1.PowerOn)
 		By("x bound to {H, u} out of band")
-		key := registryKey(ctx, "/machineinstances/"+ns+"/x15b")
+		key := registryKey(ctx, "/machineinstances/"+ns+"/"+execution("x15b"))
 		got, err := cc.Etcd().Get(ctx, key)
 		Expect(err).NotTo(HaveOccurred())
 		var stored map[string]any
@@ -638,10 +595,10 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		GinkgoHelper()
 		Eventually(func() error {
 			i := get(ctx, Default, name)
-			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: iface, AttachmentName: name + "." + iface})
-			return broker.Update(ctx, i)
+			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: iface, AttachmentName: execution(name) + "." + iface})
+			return admin.Update(ctx, i)
 		}).Should(Succeed())
-		newGrant(ctx, get(ctx, Default, name), iface)
+		vms.addNIC(ctx, get(ctx, Default, name), iface, "p")
 	}
 
 	// holdScheduler holds the scheduler's writes of H's record after
@@ -674,7 +631,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 		from := schedLog.count()
 		pause, release := holdScheduler(ctx)
-		By("the broker appends eth1 and its grant; the scheduler's NIC grow is held")
+		By("a gets eth1 and its grant; the scheduler's NIC grow is held")
 		appendNIC(ctx, "a16", "eth1")
 		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
 		Eventually(func() bool {
@@ -683,20 +640,20 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				if !ok {
 					return false
 				}
-				if strings.Contains(string(w.body), "a16.eth1") {
+				if strings.Contains(string(w.body), execution("a16")+".eth1") {
 					return true
 				}
 			}
 		}).WithTimeout(30*time.Second).Should(BeTrue(), "the grow was sent, and is held")
 		Consistently(func(g Gomega) {
-			g.Expect(labelled(ctx, g, "a16.eth1")).To(BeFalse(), "the grant is not labelled")
+			g.Expect(labelled(ctx, g, execution("a16")+".eth1")).To(BeFalse(), "the grant is not labelled")
 			g.Expect(slots(ctx, g, "a16")).NotTo(ContainElement("eth1"))
 			g.Expect(attached()).To(Equal(before), "no Attach for eth1")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 		By("a cell admin's label of the grant while the grow is held (G-label refuses it): still no Attach")
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "a16.eth1"}, na)).To(Succeed())
+			g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: execution("a16") + ".eth1"}, na)).To(Succeed())
 			na.Labels[runtimev1alpha1.LabelHost] = host
 			if na.Annotations == nil {
 				na.Annotations = map[string]string{}
@@ -711,7 +668,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		By("released: the grow, then the label, then the Attach")
 		release()
 		Eventually(func(g Gomega) []string { return slots(ctx, g, "a16") }).WithTimeout(time.Minute).Should(ContainElement("eth1"))
-		Eventually(func(g Gomega) bool { return labelled(ctx, g, "a16.eth1") }).WithTimeout(time.Minute).Should(BeTrue())
+		Eventually(func(g Gomega) bool { return labelled(ctx, g, execution("a16")+".eth1") }).WithTimeout(time.Minute).Should(BeTrue())
 		Eventually(attached).WithTimeout(time.Minute).Should(Equal(before + 1))
 
 		By("the plugin full: no slot, InterfacesReserved=False/NoFit, no Attach ever")
@@ -727,7 +684,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(attached()).To(Equal(before+2), "no Attach for eth2")
-			g.Expect(labelled(ctx, g, "a16.eth2")).To(BeFalse())
+			g.Expect(labelled(ctx, g, execution("a16")+".eth2")).To(BeFalse())
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 		remove(ctx, "a16", "c16")
 	})
@@ -851,7 +808,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}).Should(Succeed())
 		Eventually(func() machinev1alpha1.MachineState { return machine(ctx, "a28").GetState() }).WithTimeout(time.Minute).
 			Should(Equal(machinev1alpha1.MachineState_MACHINE_STATE_STOPPED))
-		b := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "b28"}}
+		b := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: execution("b28")}}
 		Expect(admin.Delete(ctx, b)).To(Succeed())
 		Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(b), b).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
 		Expect(machine(ctx, "b28")).To(BeNil(), "b's machine was deleted")
@@ -907,23 +864,22 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			g.Expect(recordOf(ctx, g, name).Spec.ForeignUsage.NICs[foreignOn]).To(BeEquivalentTo(n))
 		}).WithTimeout(time.Minute).Should(Succeed())
 	}
-	// spare is an unplaced instance (no cellRef: the scheduler never binds
-	// it) with an interface on plugin: what a reservation is made of.
-	spare := func(ctx context.Context, name, plugin string) *runtimev1alpha1.MachineInstance {
+	// spare is an unplaced execution with an interface on plugin, what a reservation is made
+	// of. It asks for a host without a computelet, so the scheduler never binds it.
+	spare := func(ctx context.Context, name, plugin, host string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelMachineUID: "m-" + name}},
+		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Role:       runtimev1alpha1.RoleExecution, Power: runtimev1alpha1.PowerOn, TargetHostRef: &runtimev1alpha1.LocalObjectReference{Name: host},
 				Class: runtimev1alpha1.InstanceClass{Name: "one-1gi", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: execution(name) + ".eth0"}},
 			},
 		}
-		Expect(admin.Create(ctx, inst)).To(Succeed())
-		newGrantOn(ctx, inst, "eth0", plugin)
+		Expect(testenv.CreateExecution(ctx, admin, inst)).To(Succeed())
+		DeferCleanup(vms.forget, inst)
+		vms.addNIC(ctx, inst, "eth0", plugin)
 		return inst
 	}
 	// reserveNow is reserve, again while the instance moved under it (its
@@ -947,7 +903,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		rec := recordOf(ctx, Default, "f35a")
 		Expect(rec.Status.Available.NICs).To(HaveKeyWithValue("p", int64(0)))
 		Expect(overcommitted(rec)).To(BeFalse())
-		sa := spare(ctx, "s35a", "p")
+		sa := spare(ctx, "s35a", "p", "f35a")
 		err := reserveNow(ctx, "f35a", sa)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 		Expect(err.Error()).To(ContainSubstring("no room"))
@@ -962,7 +918,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		foreignHost(ctx, "f35c", []runtimev1alpha1.NetworkPlugin{plugin("u", 0)}, "u", 3)
 		rec = recordOf(ctx, Default, "f35c")
 		Expect(overcommitted(rec)).To(BeFalse())
-		su := spare(ctx, "s35c", "u")
+		su := spare(ctx, "s35c", "u", "f35c")
 		Expect(reserveNow(ctx, "f35c", su)).To(Succeed())
 
 		By("(d) the plugin gone from the Host while 2 foreign attachments remain: no slots, Overcommitted")

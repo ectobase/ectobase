@@ -48,6 +48,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 	var (
 		cc    *testenv.Cell
 		c     client.Client
+		vms   *machines
 		sched *testenv.Process
 	)
 	BeforeAll(func() {
@@ -58,6 +59,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		var err error
 		c, err = client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
+		vms = runMachines(cfg)
 		sc := cc.SchedulerConfig()
 		sc.QPS, sc.Burst = 100, 200
 		sched = testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{Config: sc})
@@ -74,6 +76,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 			Config:           cc.HostConfig(host, ip),
 			StorageAddresses: []string{ip.String()},
 			MachineRuntime:   fake.Serve(GinkgoT(), rt.Register),
+			Plugins:          []computelet.PluginEndpoint{{Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), fake.NewVolumePlugin().Register)}},
 			JournalDir:       dir,
 			ResyncInterval:   time.Second,
 			LeaseDuration:    8 * time.Second,
@@ -109,25 +112,14 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		}
 		return q.All()
 	}
-	// newInstance creates copy name of 1 cpu and 1Gi, of class class, on.
-	newInstance := func(ctx context.Context, name, class string) *runtimev1alpha1.MachineInstance {
+	// newInstance creates the execution of machine, of 1 cpu and 1Gi, of class class, on.
+	newInstance := func(ctx context.Context, machine, class string, before ...func(id string)) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "inv", Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
-				Class: runtimev1alpha1.InstanceClass{Name: class, Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
-			},
+		v := vm{ns: "inv", name: machine, class: class}
+		if len(before) > 0 {
+			v.before = before[0]
 		}
-		Expect(c.Create(ctx, inst)).To(Succeed())
-		DeferCleanup(func(ctx context.Context) {
-			Expect(client.IgnoreNotFound(c.Delete(ctx, inst))).To(Succeed())
-		})
-		return inst
+		return vms.create(ctx, v)
 	}
 	boundTo := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance) func(g Gomega) string {
 		return func(g Gomega) string {
@@ -370,17 +362,18 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 	})
 
-	// recreation runs what both §7 #23 specs need: the controller manager, so that
+	// recreation runs what both §7 #23 specs need: the hostwatch, so that
 	// the old incarnation's copy is force-released and its retired record goes, and
 	// host on rt, clear. recreate has an admin
-	// recreate the Host and returns the new session's inventory.
-	recreation := func(ctx context.Context, host string, ip net.IP, rt *fake.MachineRuntime) (p *testenv.Computelet, recreate func() func(Gomega) *runtimev1alpha1.HostInventory) {
+	// recreate the Host and returns the new session's inventory. restart restarts the host:
+	// one that still has the disk of an old incarnation's VM attached takes no VM before.
+	recreation := func(ctx context.Context, host string, ip net.IP, rt *fake.MachineRuntime) (p *testenv.Computelet, recreate func() func(Gomega) *runtimev1alpha1.HostInventory, restart func()) {
 		GinkgoHelper()
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 4 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, c, spec)
-		cm := testenv.RunCellControllerManager(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
+		cm := testenv.RunHostwatch(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
 		DeferCleanup(cm.Stop)
 		o := options(host, ip, rt, testenv.NewJournalDir())
 		o.CallTimeout = 2 * time.Second
@@ -388,6 +381,12 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		Eventually(func(g Gomega) {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
+		restart = func() {
+			GinkgoHelper()
+			p.Stop()
+			o.BootID = "another-boot"
+			run(o, nil)
+		}
 		return p, func() func(Gomega) *runtimev1alpha1.HostInventory {
 			GinkgoHelper()
 			uid, err := cc.RecreateHost(ctx, host)
@@ -400,7 +399,14 @@ var _ = Describe("inventory and journal", Ordered, func() {
 				g.Expect(record(ctx, g, host).Spec.HostUID).To(Equal(uid), "the new incarnation's record")
 				return h.Status.Inventory
 			}
-		}
+		}, restart
+	}
+	// staysOut: a recreated Host is not Ready while it has the disk of an old VM attached.
+	staysOut := func(ctx context.Context, g Gomega, host string) {
+		ready := meta.FindStatusCondition(hostOf(ctx, g, host).Status.Conditions, runtimev1alpha1.ConditionReady)
+		g.Expect(ready).NotTo(BeNil())
+		g.Expect(ready.Reason).To(Equal(runtimev1alpha1.ReasonHostGenerationEnded))
+		g.Expect(ready.Message).To(ContainSubstring("1 attachments"))
 	}
 
 	// §7 #23: an old session's CreateMachine stalls across a recreation of its Host.
@@ -409,45 +415,51 @@ var _ = Describe("inventory and journal", Ordered, func() {
 	It("keeps a recreated host quarantined UnresolvedOperations while an old session's create may still make a machine, and clears without an operator once the runtime answered its DeleteMachine (§7 #23)", func(ctx SpecContext) {
 		const host = "inv-23"
 		rt := fake.NewMachineRuntime()
-		release := rt.HoldCall("CreateMachine", "c-x23")
-		DeferCleanup(release)
-		answer := rt.HoldCall("DeleteMachine", "c-x23")
-		DeferCleanup(answer)
-		_, recreate := recreation(ctx, host, net.ParseIP("10.251.0.23"), rt)
-		x := newInstance(ctx, "x23", "c23")
+		_, recreate, restart := recreation(ctx, host, net.ParseIP("10.251.0.23"), rt)
+		var release, answer func()
+		x := newInstance(ctx, "x23", "c23", func(id string) {
+			release, answer = rt.HoldCall("CreateMachine", id), rt.HoldCall("DeleteMachine", id)
+			DeferCleanup(release)
+			DeferCleanup(answer)
+		})
+		id := vms.id("x23")
 		Eventually(boundTo(ctx, x)).WithTimeout(time.Minute).Should(Equal(host))
-		Eventually(rt.Holding("CreateMachine", "c-x23")).WithTimeout(time.Minute).Should(BeClosed(), "the old session's create is held")
+		Eventually(rt.Holding("CreateMachine", id)).WithTimeout(time.Minute).Should(BeClosed(), "the old session's create is held")
 
 		By("an admin recreates the Host: the new session finds the create open, and the runtime does not answer its DeleteMachine")
 		inventoryOf := recreate()
 		unresolved := func(g Gomega) {
-			g.Expect(inventoryOf(g).UnresolvedOperations).To(ContainElement(And(HaveField("Op", "CreateMachine"), HaveField("Target", ContainSubstring("c-x23")))))
+			g.Expect(inventoryOf(g).UnresolvedOperations).To(ContainElement(And(HaveField("Op", "CreateMachine"), HaveField("Target", ContainSubstring(id)))))
 			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineUnresolvedOperations))
 		}
 		Eventually(unresolved).WithTimeout(2 * time.Minute).Should(Succeed())
-		Eventually(rt.Holding("DeleteMachine", "c-x23")).WithTimeout(time.Minute).Should(BeClosed(), "the new session asks for an end of the id")
+		Eventually(rt.Holding("DeleteMachine", id)).WithTimeout(time.Minute).Should(BeClosed(), "the new session asks for an end of the id")
 		b := newInstance(ctx, "b23", "c23")
 		Consistently(func(g Gomega) {
 			unresolved(g)
 			g.Expect(boundTo(ctx, b)(g)).To(BeEmpty(), "no placement on the host")
 		}).WithTimeout(5 * time.Second).Should(Succeed())
 
-		By("the runtime answers: the create is settled while it is still held, and b is placed")
+		By("the runtime answers: the create is settled while it is still held")
 		answer()
 		Eventually(func(g Gomega) {
 			g.Expect(inventoryOf(g).UnresolvedOperations).To(BeEmpty())
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
-		Eventually(boundTo(ctx, b)).WithTimeout(time.Minute).Should(Equal(host))
 
 		By("the create goes through at last: it makes no machine")
 		release()
 		Consistently(func(g Gomega) {
-			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-x23"})
+			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
 			g.Expect(status.Code(err)).To(Equal(codes.NotFound), "x has no machine: %v", err)
 			g.Expect(inventoryOf(g).ForeignMachines).To(BeEmpty())
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+			staysOut(ctx, g, host)
 		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the host restarts: x's disk is gone with the boot, and b is placed")
+		restart()
+		Eventually(boundTo(ctx, b)).WithTimeout(time.Minute).Should(Equal(host))
 	})
 
 	// §7 #23, the machine is there: its create took effect, with its answers lost,
@@ -457,11 +469,12 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		const host = "inv-23f"
 		rt := fake.NewMachineRuntime()
 		rt.DropAnswers("CreateMachine", 1000)
-		p, recreate := recreation(ctx, host, net.ParseIP("10.251.0.123"), rt)
+		p, recreate, restart := recreation(ctx, host, net.ParseIP("10.251.0.123"), rt)
 		f := newInstance(ctx, "f23", "c23f")
+		id := vms.id("f23")
 		Eventually(boundTo(ctx, f)).WithTimeout(time.Minute).Should(Equal(host))
 		Eventually(func(g Gomega) {
-			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-f23"})
+			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
 			g.Expect(err).NotTo(HaveOccurred())
 		}).WithTimeout(time.Minute).Should(Succeed())
 
@@ -470,23 +483,27 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		Eventually(func(g Gomega) {
 			inv := inventoryOf(g)
 			g.Expect(inv.UnresolvedOperations).To(BeEmpty())
-			g.Expect(inv.ForeignMachines).To(ContainElement(HaveField("ID", "c-f23")))
+			g.Expect(inv.ForeignMachines).To(ContainElement(HaveField("ID", id)))
 			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineForeignMachines))
 		}).WithTimeout(2 * time.Minute).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(boundTo(ctx, b)(g)).To(BeEmpty(), "no placement on the host")
-			g.Expect(p.Calls()).NotTo(ContainElement(Or(Equal("DeleteMachine c-f23"), Equal("UpdatePower c-f23"))), "the machine is preserved")
+			g.Expect(p.Calls()).NotTo(ContainElement(Or(Equal("DeleteMachine "+id), Equal("UpdatePower "+id))), "the machine is preserved")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
-		resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-f23"})
+		resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
 		Expect(err).NotTo(HaveOccurred())
 
-		By("the operator removes it: the quarantine clears, and b is placed")
+		By("the operator removes it: the quarantine clears")
 		rt.DropAnswers("CreateMachine", -rt.AnswersToDrop("CreateMachine"))
 		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: resp.GetMachine().GetRef()})
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+			staysOut(ctx, g, host)
 		}).WithTimeout(time.Minute).Should(Succeed())
+
+		By("the host restarts: f's disk is gone with the boot, and b is placed")
+		restart()
 		Eventually(boundTo(ctx, b)).WithTimeout(time.Minute).Should(Equal(host))
 	})
 
@@ -499,15 +516,17 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		o := options(host, net.ParseIP("10.251.0.38"), rt, dir)
 		By("(e) a crash after the provider's success, before the outcome is recorded")
 		faults := &testenv.JournalFaults{}
-		faults.CrashAt(computelet.JournalFaultOutcome, computelet.JournalCreateMachine, "c-e38")
 		first := run(o, faults)
 		Eventually(func(g Gomega) {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
-		e := newInstance(ctx, "e38", "c38")
+		e := newInstance(ctx, "e38", "c38", func(id string) {
+			faults.CrashAt(computelet.JournalFaultOutcome, computelet.JournalCreateMachine, id)
+		})
+		id := vms.id("e38")
 		Eventually(first.Exited()).WithTimeout(time.Minute).Should(BeClosed())
 		Expect(faults.Crashed()).To(BeTrue())
-		_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-e38"})
+		_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
 		Expect(err).NotTo(HaveOccurred(), "the provider created it")
 		second := run(o, nil)
 		Eventually(func(g Gomega) {
@@ -519,7 +538,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
 		Expect(boundTo(ctx, e)(Default)).To(Equal(host))
-		Expect(second.Calls()).NotTo(ContainElement("CreateMachine c-e38"), "no second create")
+		Expect(second.Calls()).NotTo(ContainElement("CreateMachine "+id), "no second create")
 		second.Stop()
 
 		By("(a) the journal of the cleared host is lost; the Lease still names it; the scheduler quarantines the record JournalMissing")

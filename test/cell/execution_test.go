@@ -261,18 +261,12 @@ var _ = Describe("a delegated Machine with the real scheduler and computelets", 
 		h1.start(ctx, adm)
 		d = deliverToScheduler(ctx, cc)
 
-		By("the broker making an instance that would run beside it")
-		plain := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "plain.e1", Labels: map[string]string{
-			runtimev1alpha1.LabelCentralUID: "c-plain", runtimev1alpha1.LabelMachineUID: "m-plain"}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "plain", UID: "m-plain"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: d.asg.Spec.Class, CellRef: d.asg.Spec.CellRef}}
-		Expect(d.broker.Create(ctx, plain)).To(MatchError(ContainSubstring("only assignments and places")))
-
 		By("the execution: bound, and no permission for its disk before the binding is recorded on it")
 		d.accepted(ctx)
 		disks.delegate(ctx, d)
 		Expect(d.advance(ctx, d.manager, 1)).To(Succeed())
 		x = d.execution(1)
+		Expect(d.broker.Create(ctx, x.DeepCopy())).To(MatchError(ContainSubstring("the broker writes no execution")))
 		Expect(d.manager.Create(ctx, x)).To(Succeed())
 		v, n = d.grants(1, x)
 		Expect(d.manager.Create(ctx, v)).To(Succeed())

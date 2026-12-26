@@ -126,7 +126,7 @@ func obj(apiVersion, kind, ns, name string, rest map[string]any) map[string]any 
 
 func instanceBody(ns, name string) map[string]any {
 	return obj(runtimeGroup.String(), "MachineInstance", ns, name, map[string]any{"spec": map[string]any{
-		"machineRef": map[string]any{"name": "web"}, "epoch": 1, "role": "Active", "class": map[string]any{"name": "small"}}})
+		"machineRef": map[string]any{"name": "web"}, "epoch": 1, "role": "Reservation", "reservation": map[string]any{}, "class": map[string]any{"name": "small"}}})
 }
 
 func fenceBody(ns, name string) map[string]any {

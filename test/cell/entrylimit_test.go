@@ -126,11 +126,10 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 	instance := func(i int) *runtimev1alpha1.MachineInstance {
 		name := fmt.Sprintf("i%03d", i)
 		return &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: cell,
-				runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: testenv.ExecutionName(name), Labels: map[string]string{runtimev1alpha1.LabelCell: cell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Role:       runtimev1alpha1.RoleExecution, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "tiny", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1m"), corev1.ResourceMemory: resource.MustParse("1Mi")}},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: "cell-uid"},
@@ -159,7 +158,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 	It("refuses a 513th entry: the scheduler names the limit, a direct reservation is invalid, the broker reports no room, and a deletion makes room (§7 #20)", func(ctx SpecContext) {
 		By(fmt.Sprintf("%d instances are placed on %s", runtimeapi.MaxAllocationEntries, host))
 		for i := range runtimeapi.MaxAllocationEntries {
-			Expect(c.Create(ctx, instance(i))).To(Succeed())
+			Expect(testenv.CreateExecution(ctx, c, instance(i))).To(Succeed())
 		}
 		Eventually(func(g Gomega) {
 			g.Expect(bound(ctx, g)).To(Equal(runtimeapi.MaxAllocationEntries))
@@ -170,7 +169,7 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 
 		By("the 513th gets HostScheduled=False/NoFit naming the entry limit")
 		last := instance(runtimeapi.MaxAllocationEntries)
-		Expect(c.Create(ctx, last)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, c, last)).To(Succeed())
 		Eventually(func(g Gomega) {
 			cur := &runtimev1alpha1.MachineInstance{}
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(last), cur)).To(Succeed())
@@ -194,11 +193,11 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
 		Expect(err.Error()).To(ContainSubstring(fmt.Sprint(runtimeapi.MaxAllocationEntries)))
 
-		By("the broker reports no room for the class, and its 513 copies allocated")
+		By("the broker reports no room for the class, and its 513 Machines allocated")
 		Eventually(func(g Gomega) {
 			allocatable, allocated := brokerReport(ctx, g, c, "tiny")
 			g.Expect(allocatable).To(BeZero())
-			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries+1), "the class's copies, bound or waiting")
+			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries+1), "the class's Machines, bound or waiting")
 		}).Should(Succeed())
 
 		By("deleting one placed instance makes room once its host let go: the 513th is placed")

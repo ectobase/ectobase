@@ -89,17 +89,16 @@ var _ = Describe("the contended specs' test environment", Ordered, func() {
 	newInstance := func(ctx context.Context, ns, name string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a",
-				runtimev1alpha1.LabelMachineUID: "m-" + ns + "-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Role:       runtimev1alpha1.RoleExecution, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
 			},
 		}
-		Expect(r1.Create(ctx, inst)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, r1, inst)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(client.IgnoreNotFound(r1.Delete(ctx, inst))).To(Succeed()) })
 		return inst
 	}

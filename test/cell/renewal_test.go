@@ -134,7 +134,7 @@ var _ = Describe("a cell-apiserver whose certificates are renewed while it runs"
 			Expect(cl.Create(ctx, &runtimev1alpha1.MachineInstance{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "ecto-renewal", Name: name + ".e1"},
 				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name}, Epoch: 1,
-					Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+					Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{}, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
 			})).To(Succeed())
 			var e watch.Event
 			Eventually(w.ResultChan()).Should(Receive(&e), "the watch from before")

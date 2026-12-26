@@ -74,7 +74,7 @@ var _ = Describe("a cell-apiserver", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ecto-never-created", Name: "web.e1"},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
+				Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{}, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
 		}
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		Expect(admin.Delete(ctx, inst)).To(Succeed())

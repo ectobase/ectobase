@@ -22,13 +22,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// boundBody is the JSON of instance ns/name bound to host a, as a client
+// boundBody is the JSON of the place ns/name, <machine>.e1, bound to host a, as a client
 // that forges a binding sends it.
 func boundBody(ns, name string) []byte {
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "MachineInstance",
 		"metadata": map[string]any{"namespace": ns, "name": name, "labels": map[string]any{runtimev1alpha1.LabelHost: "a"}},
-		"spec": map[string]any{"machineRef": map[string]any{"name": "web", "uid": "m1"}, "epoch": 1, "role": "Active",
+		"spec": map[string]any{"machineRef": map[string]any{"name": strings.TrimSuffix(name, ".e1"), "uid": "m1"}, "epoch": 1,
+			"role": "Reservation", "reservation": map[string]any{},
 			"class":   map[string]any{"name": "small", "resources": map[string]any{}},
 			"hostRef": map[string]any{"name": "a", "uid": "hu-a", "generation": "x"}},
 	})
@@ -82,12 +83,12 @@ var _ = Describe("allocation admission covers every verb", func() {
 		host := &runtimev1alpha1.Host{}
 		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"},
+				Role: runtimev1alpha1.RoleExecution, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}},
 		}
-		Expect(admin.Create(ctx, inst)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, admin, inst)).To(Succeed())
 		rc := versioned.NewForConfigOrDie(cell.AdminConfig()).RuntimeV1alpha1().RESTClient()
 		binding := map[string]any{"metadata": map[string]any{"labels": map[string]any{runtimev1alpha1.LabelHost: h}},
 			"spec": map[string]any{"hostRef": map[string]any{"name": h, "uid": string(host.UID), "generation": testenv.GenerationOf(host.UID)}}}

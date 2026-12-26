@@ -167,8 +167,8 @@ func (rw *recordWatch) of(uid types.UID) []runtimev1alpha1.HostAllocation {
 
 // Host incarnations (cell allocation and fencing design §7 #11, 12a,
 // 12b, 12r and 12d; B7.4c.4), on a cell of their own: one host, H,
-// run by a computelet on a fake runtime, the cell scheduler and the cell
-// controller manager. A Host deleted while
+// run by a computelet on a fake runtime, the cell scheduler and the hostwatch, without
+// the lifecycle of delegated Machines: they stay with the old incarnation. A Host deleted while
 // its computelet runs is recreated by its next heartbeat (a new UID), and
 // a new session serves it.
 var _ = Describe("host incarnations", Ordered, func() {
@@ -183,6 +183,8 @@ var _ = Describe("host incarnations", Ordered, func() {
 		cc       *testenv.Cell
 		admin    client.WithWatch
 		rt       *fake.MachineRuntime
+		disks    *fake.VolumePlugin
+		vms      *machines
 		comp     *testenv.Computelet
 		sched    *testenv.Process
 		cm       *testenv.Process
@@ -207,7 +209,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 		o := short
 		o.Config = cc.ControllerManagerConfig()
 		o.Config.Wrap(cmLog.wrap)
-		cm = testenv.RunCellControllerManager(cc, testenv.CellScheme(), o)
+		cm = testenv.RunHostwatch(cc, testenv.CellScheme(), o)
 	}
 	runComputelet := func() {
 		comp = testenv.RunComputelet(computelet.Options{
@@ -216,6 +218,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			Config:           cc.HostConfig(host, hostIP),
 			StorageAddresses: []string{hostIP.String()},
 			MachineRuntime:   fake.Serve(GinkgoT(), rt.Register),
+			Plugins:          []computelet.PluginEndpoint{{Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), disks.Register)}},
 			ResyncInterval:   time.Second,
 			LeaseDuration:    8 * time.Second,
 		}, nil)
@@ -228,7 +231,8 @@ var _ = Describe("host incarnations", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		testenv.SetCellConfiguration(ctx, admin, cellConfig())
 		cmLog, schedLog = &writeRecorder{fragment: "/machineinstances/"}, &writeRecorder{fragment: "/hostallocations/"}
-		rt = fake.NewMachineRuntime()
+		rt, disks = fake.NewMachineRuntime(), fake.NewVolumePlugin()
+		vms = runMachines(cc.AdminConfig())
 		runScheduler()
 		runControllerManager()
 		runComputelet()
@@ -264,23 +268,14 @@ var _ = Describe("host incarnations", Ordered, func() {
 	}
 	newCopy := func(ctx context.Context, name string) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
-				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
-			},
-		}
-		Expect(admin.Create(ctx, inst)).To(Succeed())
-		return inst
+		return vms.create(ctx, vm{ns: ns, name: name, class: "one"})
 	}
+	// Machines are called by their names; their executions, which have the entries, are
+	// <name>.e2.
+	execution := testenv.ExecutionName
 	get := func(ctx context.Context, g Gomega, name string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, inst)).To(Succeed())
+		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: execution(name)}, inst)).To(Succeed())
 		return inst
 	}
 	boundTo := func(ctx context.Context, name string) func(g Gomega) types.UID {
@@ -296,7 +291,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 	running := func(ctx context.Context, name string) {
 		GinkgoHelper()
 		Eventually(boundTo(ctx, name)).WithTimeout(time.Minute).ShouldNot(BeEmpty())
-		Eventually(comp.Called).WithArguments("CreateMachine c-" + name).WithTimeout(time.Minute).Should(BeTrue())
+		Eventually(comp.Called).WithArguments("CreateMachine " + vms.id(name)).WithTimeout(time.Minute).Should(BeTrue())
 	}
 	// recreate deletes H as a cell admin; its computelet's next heartbeat
 	// registers it again. It returns the old and the new UID.
@@ -313,29 +308,27 @@ var _ = Describe("host incarnations", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 		return old, cur
 	}
-	// removeMachine deletes machine c-<name> from H's runtime, as an
+	// removeMachine deletes the machine of name from H's runtime, as an
 	// operator removes a machine the new incarnation keeps as foreign.
 	removeMachine := func(ctx context.Context, name string) {
 		GinkgoHelper()
 		resp, err := rt.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
 		Expect(err).NotTo(HaveOccurred())
 		for _, m := range resp.GetMachines() {
-			if m.GetRef().GetId() == "c-"+name {
+			if m.GetRef().GetId() == vms.id(name) {
 				_, err := rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: m.GetRef()})
 				Expect(err).NotTo(HaveOccurred())
 			}
 		}
 	}
-	// remove deletes each copy and waits until it is gone (its hold
+	// remove deletes each Machine and waits until it is gone (its hold
 	// released by its computelet, or for an old incarnation's by the
-	// controller manager), removes what machine of it is left, and waits
+	// hostwatch), removes what machine of it is left, and waits
 	// until H is placeable again.
 	remove := func(ctx context.Context, names ...string) {
 		GinkgoHelper()
 		for _, name := range names {
-			inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-			Expect(client.IgnoreNotFound(admin.Delete(ctx, inst))).To(Succeed())
-			Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), inst).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
+			vms.remove(ctx, ns, name)
 			removeMachine(ctx, name)
 		}
 		placeable(ctx)
@@ -394,7 +387,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 	gatedCalls := func(n int, name string) []string {
 		var out []string
 		for _, c := range comp.Calls()[n:] {
-			if (strings.HasPrefix(c, "CreateMachine ") || strings.HasPrefix(c, "UpdatePower ")) && strings.HasSuffix(c, " c-"+name) {
+			if (strings.HasPrefix(c, "CreateMachine ") || strings.HasPrefix(c, "UpdatePower ")) && strings.HasSuffix(c, " "+vms.id(name)) {
 				out = append(out, c)
 			}
 		}
@@ -436,7 +429,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			g.Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 			g.Expect(h.Status.Inventory).NotTo(BeNil())
 			g.Expect(h.Status.Inventory.HostUID).To(Equal(cur))
-			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(And(HaveField("ID", "c-a11"), HaveField("Reason", "OtherIncarnation"))))
+			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(And(HaveField("ID", vms.id("a11")), HaveField("Reason", "OtherIncarnation"))))
 		}).WithTimeout(time.Minute).Should(Succeed())
 		n := len(comp.Calls())
 		Consistently(func() []string { return gatedCalls(n, "a11") }).WithTimeout(3*time.Second).Should(BeEmpty(), "the new session's gate refuses a, resync after resync")
@@ -460,7 +453,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 		Expect(newRecords[0].Spec.Quarantine).NotTo(BeNil(), "and quarantined")
 		for _, rec := range newRecords {
 			for _, e := range rec.Spec.Entries {
-				Expect(e.Instance.Name).NotTo(BeElementOf("a11", "b11"), "the new record never counts the old incarnation's")
+				Expect(e.Instance.Name).NotTo(BeElementOf(execution("a11"), execution("b11")), "the new record never counts the old incarnation's")
 			}
 		}
 		remove(ctx, "a11", "x11")
@@ -470,7 +463,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 	// presenting the token it was sent with (still the current tenure's).
 	replay := func(name string) (int, string) {
 		GinkgoHelper()
-		w, ok := cmLog.releaseOf(name)
+		w, ok := cmLog.releaseOf(execution(name))
 		Expect(ok).To(BeTrue(), "the controller manager's release of %s was recorded", name)
 		cfg := cc.ControllerManagerConfig()
 		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
@@ -503,7 +496,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 		// retries of the release included.
 		var pauses []*testenv.Pause
 		for range 20 {
-			pauses = append(pauses, cc.ArmPause("machineinstances/c12;holder="+electionHolder(ctx, policy.LeaseControllerManager)))
+			pauses = append(pauses, cc.ArmPause("machineinstances/"+execution("c12")+";holder="+electionHolder(ctx, policy.LeaseControllerManager)))
 		}
 		pause := pauses[0]
 		old, cur := recreate(ctx)
@@ -513,7 +506,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 		By("while paused: the name has only the retired record, which holds c's entry")
 		rec := record(ctx, Default)
 		Expect(rec.Spec.HostUID).To(Equal(old))
-		Expect(rec.Spec.Entries).To(ContainElement(HaveField("Instance.Name", "c12")))
+		Expect(rec.Spec.Entries).To(ContainElement(HaveField("Instance.Name", execution("c12"))))
 		By("no reservation on H is admitted, and the pending d is not placed")
 		d := newCopy(ctx, "d12")
 		err := reserve(ctx, d)
@@ -554,9 +547,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 
 		By("the operator removes the old incarnation's copies and machines; d places on the new incarnation")
 		for _, name := range []string{"c12", "e12"} {
-			inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-			Expect(admin.Delete(ctx, inst)).To(Succeed())
-			Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), inst).Should(Satisfy(apierrors.IsNotFound))
+			vms.remove(ctx, ns, name)
 			removeMachine(ctx, name)
 		}
 		Eventually(boundTo(ctx, "d12")).WithTimeout(time.Minute).Should(Equal(cur))
@@ -575,7 +566,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			g.Expect(held(g, "d12")).To(BeTrue())
 			r := record(ctx, g)
 			g.Expect(r.Spec.HostUID).To(Equal(cur))
-			g.Expect(r.Spec.Entries).To(ContainElements(HaveField("Instance.Name", "d12"), HaveField("Instance.Name", "e12")))
+			g.Expect(r.Spec.Entries).To(ContainElements(HaveField("Instance.Name", execution("d12")), HaveField("Instance.Name", execution("e12"))))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 		remove(ctx, "d12", "e12")
 	})
@@ -631,7 +622,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 	It("never holds, activates or counts a bind paused across the recreation, nor quarantines the host for it (§7 #12d)", func(ctx SpecContext) {
 		placeable(ctx)
 		records := watchRecords(ctx, admin)
-		pause := cc.ArmPause("machineinstances/b12d;holder=" + electionHolder(ctx, policy.LeaseScheduler))
+		pause := cc.ArmPause("machineinstances/" + execution("b12d") + ";holder=" + electionHolder(ctx, policy.LeaseScheduler))
 		newCopy(ctx, "b12d")
 		Eventually(pause.Paused).WithTimeout(30 * time.Second).Should(BeTrue())
 		// The scheduler stopped with its bind in flight: b's revision does
@@ -649,7 +640,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			g.Expect(held(g, "b12d")).To(BeFalse(), "no hold of the new incarnation on it")
 			g.Expect(gatedCalls(n, "b12d")).To(BeEmpty(), "no gate passes")
 			for _, rec := range records.of(cur) {
-				g.Expect(rec.Spec.Entries).NotTo(ContainElement(HaveField("Instance.Name", "b12d")), "the new record never counts it")
+				g.Expect(rec.Spec.Entries).NotTo(ContainElement(HaveField("Instance.Name", execution("b12d"))), "the new record never counts it")
 				if q := rec.Spec.Quarantine; q != nil {
 					g.Expect(q.Reason).NotTo(BeElementOf(runtimev1alpha1.QuarantineMissingReservation, runtimev1alpha1.QuarantineMissingRecord),
 						"the host is not quarantined for a stale-incarnation binding")

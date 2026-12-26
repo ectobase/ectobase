@@ -53,11 +53,18 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 		Expect(adm.Create(ctx, h)).To(Succeed())
 		return h
 	}
-	instance := func(ctx context.Context, ns, name string) *runtimev1alpha1.MachineInstance {
+	// placeOf is an instance that holds a place, <machine>.e<epoch>: it stands alone, where an
+	// execution comes with its assignment.
+	placeOf := func(ns, machine string, epoch int, res corev1.ResourceList) *runtimev1alpha1.MachineInstance {
+		name := fmt.Sprintf("%s.e%d", machine, epoch)
+		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + name)}, Epoch: int64(epoch),
+				Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{},
+				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: res}}}
+	}
+	place := func(ctx context.Context, ns, machine string, epoch int) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
+		inst := placeOf(ns, machine, epoch, nil)
 		Expect(adm.Create(ctx, inst)).To(Succeed())
 		return inst
 	}
@@ -78,7 +85,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 	It("answers a LIST at revision R with a collection at exactly R, without the writes that came after", func(ctx SpecContext) {
 		ns := "snap-" + uuidShort()
 		before := host(ctx, "snap-a-"+uuidShort())
-		instance(ctx, ns, "web.e1")
+		place(ctx, ns, "web", 1)
 
 		By("the instances' quorum LIST: its collection's revision is R")
 		insts := &runtimev1alpha1.MachineInstanceList{}
@@ -88,7 +95,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 
 		By("writes between the LISTs")
 		after := host(ctx, "snap-b-"+uuidShort())
-		instance(ctx, ns, "web.e2")
+		place(ctx, ns, "web", 2)
 
 		By("the Hosts and the instances at exactly R")
 		hosts := &runtimev1alpha1.HostList{}
@@ -115,13 +122,13 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 	It("keeps every page of a paginated LIST and its continue chain at R", func(ctx SpecContext) {
 		ns := "page-" + uuidShort()
 		for i := range 12 {
-			instance(ctx, ns, "web.e"+strconv.Itoa(i))
+			place(ctx, ns, "web", i+1)
 		}
 		first := &runtimev1alpha1.MachineInstanceList{}
 		Expect(adm.List(ctx, first, client.InNamespace(ns))).To(Succeed())
 		r := first.ResourceVersion
 		for i := range 3 {
-			instance(ctx, ns, "late.e"+strconv.Itoa(i))
+			place(ctx, ns, "late", i+1)
 		}
 
 		seen, pages := 0, 0
@@ -140,7 +147,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 			}
 			Expect(pages).To(BeNumerically("<", 10), "the chain ends")
 			// A late write between pages, too.
-			instance(ctx, ns, "late.p"+strconv.Itoa(pages))
+			place(ctx, ns, "late-page", pages)
 			page = &runtimev1alpha1.MachineInstanceList{}
 			Expect(adm.List(ctx, page, client.InNamespace(ns), client.Limit(5), client.Continue(cont))).To(Succeed())
 		}
@@ -155,11 +162,11 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 	// answer is a newer or a partial collection.
 	It("answers a LIST at a compacted R with 410 or with exactly the state at R, never a newer collection", func(ctx SpecContext) {
 		ns := "compact-" + uuidShort()
-		instance(ctx, ns, "web.e1")
+		place(ctx, ns, "web", 1)
 		insts := &runtimev1alpha1.MachineInstanceList{}
 		Expect(adm.List(ctx, insts)).To(Succeed())
 		r := insts.ResourceVersion
-		moved := instance(ctx, ns, "web.e2")
+		moved := place(ctx, ns, "web", 2)
 
 		etcd, err := clientv3.New(clientv3.Config{Endpoints: []string{c.EtcdURL}, DialTimeout: 5 * time.Second})
 		Expect(err).NotTo(HaveOccurred())
@@ -200,7 +207,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 			Expect(testenv.ReadyHost(ctx, adm, n)).To(Succeed())
 		}
 		for i := range 30 {
-			instance(ctx, ns, "still.e"+strconv.Itoa(i))
+			place(ctx, ns, "still", i+1)
 		}
 		etcd, err := clientv3.New(clientv3.Config{Endpoints: []string{c.EtcdURL}, DialTimeout: 5 * time.Second})
 		Expect(err).NotTo(HaveOccurred())
@@ -221,10 +228,7 @@ var _ = Describe("the allocation snapshot's exact-revision LISTs (a B7.5 gate)",
 			var live []reserved
 			for i := 0; wctx.Err() == nil; i++ {
 				rounds.Add(1)
-				inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "churn.e" + strconv.Itoa(i)},
-					Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "churn", UID: types.UID("m-churn-" + strconv.Itoa(i))},
-						Epoch: 1, Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
-							corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Mi")}}}}
+				inst := placeOf(ns, "churn", i+1, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Mi")})
 				if adm.Create(wctx, inst) != nil {
 					continue
 				}

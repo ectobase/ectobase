@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellprocess"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/clientrate"
@@ -235,6 +236,19 @@ func RunCellControllerManager(cellEnv *Cell, scheme *runtime.Scheme, o CellProce
 	}
 	return runCellProcess(scheme, o, policy.LeaseControllerManager, func(_ *Process, mgr manager.Manager, f *cellprocess.Flags, identity string) error {
 		return hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: f.LeaseNamespace, StallBound: f.ProgressStallBound, Holder: identity})
+	})
+}
+
+// RunHostwatch is RunCellControllerManager without the lifecycle of delegated Machines:
+// only the hostwatch, as the same process. It is for specs about what the hostwatch does
+// to what a lost or replaced host had, in which the Machines are to stay where they are.
+func RunHostwatch(cellEnv *Cell, scheme *runtime.Scheme, o CellProcessOptions) *Process {
+	if o.Config == nil {
+		o.Config = cellEnv.ControllerManagerConfig()
+	}
+	return runCellProcess(scheme, o, policy.LeaseControllerManager, func(_ *Process, mgr manager.Manager, f *cellprocess.Flags, _ string) error {
+		return (&hostwatch.Reconciler{Client: mgr.GetClient(), LeaseNamespace: f.LeaseNamespace,
+			Config: cellconfig.NewReader(mgr.GetClient()).Get}).SetupWithManager(mgr)
 	})
 }
 

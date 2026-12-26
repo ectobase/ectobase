@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -184,9 +183,11 @@ var _ = Describe("the restore barrier", Ordered, func() {
 var _ = Describe("an etcd restore", Ordered, func() {
 	const host = "rs-h"
 	var (
-		cc *testenv.Cell
-		c  client.Client
-		rt *fake.MachineRuntime
+		cc    *testenv.Cell
+		c     client.Client
+		rt    *fake.MachineRuntime
+		disks *fake.VolumePlugin
+		vms   *machines
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell()
@@ -194,7 +195,8 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		var err error
 		c, err = client.New(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
-		rt = fake.NewMachineRuntime()
+		rt, disks = fake.NewMachineRuntime(), fake.NewVolumePlugin()
+		vms = runMachines(cc.AdminConfig())
 	})
 	dir := ""
 	runScheduler := func() *testenv.Process {
@@ -211,26 +213,11 @@ var _ = Describe("an etcd restore", Ordered, func() {
 			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("4Gi")},
 			Config:    cc.HostConfig(host, ip), StorageAddresses: []string{ip.String()},
 			MachineRuntime: fake.Serve(GinkgoT(), rt.Register), JournalDir: dir,
+			Plugins:        []computelet.PluginEndpoint{{Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), disks.Register)}},
 			ResyncInterval: time.Second, LeaseDuration: 8 * time.Second,
 		}, nil)
 		DeferCleanup(p.Stop)
 		return p
-	}
-	newInstance := func(ctx context.Context, name string, power runtimev1alpha1.Power) *runtimev1alpha1.MachineInstance {
-		GinkgoHelper()
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "rs", Name: name, Labels: map[string]string{
-				runtimev1alpha1.LabelCell: "cell-a", runtimev1alpha1.LabelMachineUID: "m-" + name, runtimev1alpha1.LabelCentralUID: "c-" + name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
-				Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
-			},
-		}
-		Expect(c.Create(ctx, inst)).To(Succeed())
-		return inst
 	}
 	get := func(ctx context.Context, g Gomega, inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
 		cur := &runtimev1alpha1.MachineInstance{}
@@ -247,19 +234,19 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		dir = testenv.NewJournalDir()
 		sched, comp := runScheduler(), runComputelet()
 		By("y is placed on H and stays stopped; H's record is Consistent")
-		y := newInstance(ctx, "y29", runtimev1alpha1.PowerOff)
+		y := vms.create(ctx, vm{ns: "rs", name: "y29", class: "one", power: runtimev1alpha1.PowerOff})
 		Eventually(func(g Gomega) {
 			g.Expect(get(ctx, g, y).Spec.HostRef).NotTo(BeNil())
-			g.Expect(comp.Called("CreateMachine c-y29")).To(BeTrue())
+			g.Expect(comp.Called("CreateMachine " + vms.id("y29"))).To(BeTrue())
 			g.Expect(record(ctx, g).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
 		snap := cc.SnapshotEtcd(ctx)
 
 		By("after the snapshot, z is placed on H and runs")
-		z := newInstance(ctx, "z29", runtimev1alpha1.PowerOn)
+		z := vms.create(ctx, vm{ns: "rs", name: "z29", class: "one"})
 		Eventually(func(g Gomega) {
 			g.Expect(get(ctx, g, z).Spec.HostRef).NotTo(BeNil())
-			resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-z29"})
+			resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: vms.id("z29")})
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(resp.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING))
 		}).WithTimeout(time.Minute).Should(Succeed())
@@ -290,7 +277,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		By("step 2: the processes run again; w waits, and y is asked to run: nothing is placed or activated on H")
 		runScheduler()
 		comp = runComputelet()
-		w := newInstance(ctx, "w29", runtimev1alpha1.PowerOn)
+		w := vms.create(ctx, vm{ns: "rs", name: "w29", class: "one"})
 		Eventually(func(g Gomega) {
 			cur := get(ctx, g, y)
 			cur.Spec.Power = runtimev1alpha1.PowerOn
@@ -301,7 +288,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 			h := &runtimev1alpha1.Host{}
 			g.Expect(c.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 			g.Expect(h.Status.Inventory).NotTo(BeNil())
-			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(HaveField("ID", "c-z29")))
+			g.Expect(h.Status.Inventory.ForeignMachines).To(ContainElement(HaveField("ID", vms.id("z29"))))
 			rec := record(ctx, g)
 			g.Expect(rec.Spec.Quarantine).NotTo(BeNil())
 			g.Expect(rec.Spec.Quarantine.All()).To(ContainElement(runtimev1alpha1.QuarantineForeignMachines))
@@ -311,14 +298,14 @@ var _ = Describe("an etcd restore", Ordered, func() {
 			GinkgoHelper()
 			Consistently(func(g Gomega) {
 				g.Expect(get(ctx, g, w).Spec.HostRef).To(BeNil(), "no placement on H")
-				g.Expect(comp.Calls()).NotTo(ContainElement("UpdatePower c-y29"), "no gated activation of y")
-				g.Expect(comp.Calls()).NotTo(ContainElement(HaveSuffix(" c-z29")), "z's machine is preserved")
+				g.Expect(comp.Calls()).NotTo(ContainElement("UpdatePower "+vms.id("y29")), "no gated activation of y")
+				g.Expect(comp.Calls()).NotTo(ContainElement(HaveSuffix(" "+vms.id("z29"))), "z's machine is preserved")
 			}).WithTimeout(3 * time.Second).Should(Succeed())
 		}
 		quiet()
 
 		By("step 4: the operator removes z's machine; ForeignMachines leaves, and the quarantine and the barrier stand (#39)")
-		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: "c-z29", MachineId: "m-z29", Epoch: 1}})
+		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: vms.id("z29"), MachineId: "m-z29", Epoch: testenv.ExecutionEpoch}})
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
 			h := &runtimev1alpha1.Host{}
@@ -354,7 +341,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(get(ctx, g, w).Spec.HostRef).NotTo(BeNil())
-			g.Expect(comp.Called("UpdatePower c-y29")).To(BeTrue())
+			g.Expect(comp.Called("UpdatePower " + vms.id("y29"))).To(BeTrue())
 		}).WithTimeout(time.Minute).Should(Succeed())
 	})
 })
