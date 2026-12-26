@@ -190,7 +190,7 @@ func TestBrokerDelegation(t *testing.T) {
 			i.Labels[runtimev1alpha1.LabelCentralUID] = "c9"
 		}), execution()), false},
 		{"an execution's status", update(broker, "status", with(execution(), func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }), execution()), false},
-		{"make a copy of an execution", update(broker, "", with(execution(), func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleActive }), execution()), false},
+		{"make a copy of an execution", update(broker, "", with(execution(), func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleReservation }), execution()), false},
 	}
 	for _, g := range []runtime.Object{volExecution(), netExecution()} {
 		labelled := g.DeepCopyObject()

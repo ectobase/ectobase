@@ -377,13 +377,11 @@ func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 		serving  []computev1alpha1.CellServingProvider
 		placed   bool
 	}{
-		"not delegated":                    {runtimev1alpha1.RoleActive, false, nil, true},
-		"holds a place, but not delegated": {runtimev1alpha1.RoleActive, true, nil, true},
-		"delegated, nobody serves":         {runtimev1alpha1.RoleAssignment, false, nil, false},
-		"delegated, only the plugin":       {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn}, false},
-		"delegated, both":                  {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
-		"holds a place, only the pool":     {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{ssd}, false},
-		"holds a place, both":              {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
+		"delegated, nobody serves":     {runtimev1alpha1.RoleAssignment, false, nil, false},
+		"delegated, only the plugin":   {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn}, false},
+		"delegated, both":              {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
+		"holds a place, only the pool": {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{ssd}, false},
+		"holds a place, both":          {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inst, na := freshInstance()

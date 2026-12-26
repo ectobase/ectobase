@@ -19,12 +19,15 @@ func authorization(revision int64, host string) *VolumeAuthorization {
 	return &VolumeAuthorization{BindingRevision: revision, HostRef: HostReference{Name: host, UID: "uid-1", Generation: "x"}, Credential: []byte("k")}
 }
 
+// ofExecution makes a grant an execution's, which a host may hold.
+var ofExecution = &GrantAssignmentReference{Name: "web.e1", UID: "a-uid", GrantUID: "g-uid"}
+
 // boundVolume is a grant whose volume epoch (12) is not its Machine's (5).
 func boundVolume(b *HostBinding, a *VolumeAuthorization) *VolumeAttachment {
 	return &VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.root"},
 		Spec: VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e5",
-			InstanceUID: "i1", Volume: "root", Epoch: 12, Mode: GrantModeActive},
+			InstanceUID: "i1", Volume: "root", Epoch: 12, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 		Status: VolumeAttachmentStatus{HostBinding: b, Authorization: a},
 	}
 }
@@ -69,7 +72,7 @@ func TestHostBinding(t *testing.T) {
 			grant := func(b *HostBinding) *NetworkAttachment {
 				return &NetworkAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.eth0"},
-					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0", Epoch: 5, Mode: GrantModeActive},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0", Epoch: 5, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 					Status:     NetworkAttachmentStatus{HostBinding: b},
 				}
 			}
@@ -94,9 +97,9 @@ func TestVolumeAuthorization(t *testing.T) {
 		{name: "a delayed answer over the newer one", old: boundVolume(binding(2, "host-2"), authorization(2, "host-2")), cur: boundVolume(binding(2, "host-2"), authorization(1, "host-1")), wantErr: "status.authorization: Forbidden"},
 		{name: "another host at the revision", old: boundVolume(binding(2, "host-2"), nil), cur: boundVolume(binding(2, "host-2"), authorization(2, "host-1")), wantErr: "status.authorization: Forbidden"},
 		{name: "ahead of the binding", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(2, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
-		{name: "on a cell copy, without the binding", old: boundVolume(nil, nil), cur: boundVolume(nil, authorization(1, "host-1"))},
-		{name: "no revision", old: boundVolume(nil, nil), cur: boundVolume(nil, authorization(0, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
-		{name: "no host", old: boundVolume(nil, nil), cur: boundVolume(nil, authorization(1, "")), wantErr: "status.authorization.hostRef.name"},
+		{name: "without a binding", old: boundVolume(nil, nil), cur: boundVolume(nil, authorization(1, "host-1")), wantErr: "status.authorization: Forbidden"},
+		{name: "no revision", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(0, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
+		{name: "no host", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(1, "")), wantErr: "status.authorization.hostRef.name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,13 +108,15 @@ func TestVolumeAuthorization(t *testing.T) {
 	}
 }
 
-// TestVolumeAuthorizationOfACellCopy: a cell copy shows no hostBinding. It
-// never goes back to an earlier revision's authorization, and is never
-// labelled for one host, which is what shows it to that host, while it
-// carries another's credential.
-func TestVolumeAuthorizationOfACellCopy(t *testing.T) {
+// TestVolumeAuthorizationOfAHost: a grant is never labelled for one host, which is what
+// shows it to that host, while it carries another's credential.
+func TestVolumeAuthorizationOfAHost(t *testing.T) {
 	labelled := func(host, uid string, a *VolumeAuthorization) *VolumeAttachment {
-		va := boundVolume(nil, a)
+		b := binding(1, "host-1")
+		if a != nil {
+			b.Revision = a.BindingRevision
+		}
+		va := boundVolume(b, a)
 		if host != "" {
 			va.Labels, va.Annotations = map[string]string{LabelHost: host}, map[string]string{AnnotationHostUID: uid}
 		}
@@ -130,7 +135,7 @@ func TestVolumeAuthorizationOfACellCopy(t *testing.T) {
 		{name: "labelled for the host recreated", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-1", "uid-2", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
 		{name: "labelled without the host's UID", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-1", "", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
 		{name: "a newer one", old: labelled("host-1", "uid-1", authorization(1, "host-1")), cur: labelled("host-1", "uid-1", authorization(2, "host-1"))},
-		{name: "an earlier one again", old: labelled("host-1", "uid-1", authorization(2, "host-1")), cur: labelled("host-1", "uid-1", authorization(1, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
+		{name: "an earlier one again", old: labelled("host-1", "uid-1", authorization(2, "host-1")), cur: labelled("host-1", "uid-1", authorization(1, "host-1")), wantErr: "status.hostBinding.revision: Invalid value"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wantError(t, tt.cur.ValidateUpdate(context.Background(), tt.old).ToAggregate(), tt.wantErr)
@@ -144,7 +149,7 @@ func TestPluginRefIsSetOnce(t *testing.T) {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.eth0"},
 			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0",
-				Epoch: 5, Mode: GrantModeActive, PluginRef: ref},
+				Epoch: 5, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1005}, PluginRef: ref},
 		}
 	}
 	ref := &NetworkPluginReference{Name: "evpn", UID: "p1"}
@@ -171,7 +176,7 @@ func TestNetworkBindingData(t *testing.T) {
 	grant := func(size int) *NetworkAttachment {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.eth0"},
-			Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0", Epoch: 5, Mode: GrantModeActive},
+			Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0", Epoch: 5, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 			Status:     NetworkAttachmentStatus{Binding: &NetworkBinding{Data: make([]byte, size), Epoch: 5}},
 		}
 	}

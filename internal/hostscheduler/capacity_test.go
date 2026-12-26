@@ -537,17 +537,19 @@ func executionOf(name string, epoch int64, hostName string) runtimev1alpha1.Mach
 	return x
 }
 
-// TestCapacityOfADelegatedMachine: a delegated Machine is counted as an
-// undelegated one in the same situation is, whatever executions it has.
+// TestCapacityOfADelegatedMachine: a Machine counts once, as what holds a place in the
+// same situation does, whatever executions it has.
 func TestCapacityOfADelegatedMachine(t *testing.T) {
 	classes := map[string]corev1.ResourceList{"small": res("1", "1Gi")}
 	lost := runtimev1alpha1.FenceReasonHostLost
 	draining := delegatedMachine("a", 6, "")
 	draining.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.NewTime(now)}
-	undelegated := func(hosts ...string) []runtimev1alpha1.MachineInstance {
+	places := func(hosts ...string) []runtimev1alpha1.MachineInstance {
 		var out []runtimev1alpha1.MachineInstance
 		for i, h := range hosts {
-			out = append(out, instance(fmt.Sprintf("plain-%d", i), "small", res("1", "1Gi"), h))
+			place := instance(fmt.Sprintf("place-%d", i), "small", res("1", "1Gi"), h)
+			place.Spec.Role = runtimev1alpha1.RoleReservation
+			out = append(out, place)
 		}
 		return out
 	}
@@ -555,31 +557,31 @@ func TestCapacityOfADelegatedMachine(t *testing.T) {
 		name            string
 		delegated, like []runtimev1alpha1.MachineInstance
 	}{
-		{"no execution yet", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 0, "")}, undelegated("")},
-		{"its execution unbound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "")}, undelegated("")},
-		{"its execution bound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1")}, undelegated("h1")},
-		{"frozen after its host was lost", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, lost), executionOf("a", 6, "h1")}, undelegated("")},
-		{"released for a drain", []runtimev1alpha1.MachineInstance{draining, executionOf("a", 6, "h1")}, undelegated("")},
+		{"no execution yet", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 0, "")}, places("")},
+		{"its execution unbound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "")}, places("")},
+		{"its execution bound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1")}, places("h1")},
+		{"frozen after its host was lost", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, lost), executionOf("a", 6, "h1")}, places("")},
+		{"released for a drain", []runtimev1alpha1.MachineInstance{draining, executionOf("a", 6, "h1")}, places("")},
 		{"the next execution unbound beside the old one",
-			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), executionOf("a", 6, "h1"), executionOf("a", 7, "")}, undelegated("")},
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), executionOf("a", 6, "h1"), executionOf("a", 7, "")}, places("")},
 		{"the next one bound, the old one terminating",
-			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), terminating(executionOf("a", 6, "h1")), executionOf("a", 7, "h2")}, undelegated("h2")},
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), terminating(executionOf("a", 6, "h1")), executionOf("a", 7, "h2")}, places("h2")},
 		{"the assignment being deleted, its execution still bound",
 			[]runtimev1alpha1.MachineInstance{terminating(delegatedMachine("a", 6, "")), executionOf("a", 6, "h1")},
-			[]runtimev1alpha1.MachineInstance{terminating(undelegated("h1")[0])}},
+			[]runtimev1alpha1.MachineInstance{terminating(places("h1")[0])}},
 		{"two Machines, one running at an epoch the other waits at",
 			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1"), delegatedMachine("b", 6, ""), executionOf("b", 6, "")},
-			undelegated("h1", "")},
+			places("h1", "")},
 		{"two Machines, both running",
 			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1"), delegatedMachine("b", 6, ""), executionOf("b", 6, "h2")},
-			undelegated("h1", "h2")},
+			places("h1", "h2")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The hosts' free room is the records', the same for both.
 			hosts := []HostInfo{{Name: "h1", Capacity: res("4", "4Gi")}, {Name: "h2", Capacity: res("4", "4Gi")}}
 			got, want := Capacity(hosts, tc.delegated, classes), Capacity(hosts, tc.like, classes)
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("Capacity = %+v, want %+v as without a delegation", got, want)
+				t.Fatalf("Capacity = %+v, want %+v as of a place", got, want)
 			}
 		})
 	}

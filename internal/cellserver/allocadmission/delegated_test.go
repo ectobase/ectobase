@@ -14,7 +14,7 @@ import (
 
 // TestDelegated: a reservation for an instance of a delegated Machine and
 // its binding each ask Options.Delegated, for every writer, and without it
-// both are refused. An undelegated instance is not asked about.
+// both are refused. What only holds a place is not asked about.
 func TestDelegated(t *testing.T) {
 	refuse := func(*runtimeapi.MachineInstance) error { return errors.New("the delegation is not Active") }
 	accept := func(inst *runtimeapi.MachineInstance) error {
@@ -33,13 +33,12 @@ func TestDelegated(t *testing.T) {
 		{"an execution without it", runtimeapi.RoleExecution, refuse, "not Active"},
 		{"an execution, and nobody to ask", runtimeapi.RoleExecution, nil, errReaders.Error()},
 		{"an assignment", runtimeapi.RoleAssignment, refuse, "not Active"},
-		{"an undelegated instance", runtimeapi.RoleActive, refuse, ""},
-		{"a migration target", runtimeapi.RoleMigrationTarget, refuse, ""},
-		{"an instance without a role", "", refuse, ""},
+		{"a live migration's target", runtimeapi.RoleMigrationTarget, refuse, "not Active"},
+		{"what holds a place", runtimeapi.RoleReservation, refuse, ""},
 	} {
 		unbound, bound := boundInstance("1", "", ""), boundInstance("1", "h1", "hu1")
 		unbound.Spec.Role, bound.Spec.Role = tc.role, tc.role
-		if tc.role == runtimeapi.RoleExecution {
+		if tc.role == runtimeapi.RoleExecution || tc.role == runtimeapi.RoleMigrationTarget {
 			ref := &runtimeapi.AssignmentReference{Name: "web1.e0", UID: "c0"}
 			unbound.Spec.AssignmentRef, bound.Spec.AssignmentRef = ref, ref
 		}

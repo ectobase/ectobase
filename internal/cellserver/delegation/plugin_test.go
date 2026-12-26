@@ -605,9 +605,11 @@ func TestExecutionCreate(t *testing.T) {
 		"of an earlier delegation": {func(w *world, _ *runtimeapi.MachineInstance) {
 			w.instances["web.e5"].Labels[runtimeapi.LabelCentralUID] = "c-new"
 		}, "no copy of the assignment"},
-		"of an undelegated instance": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Spec.Role = runtimeapi.RoleActive }, "no copy of the assignment"},
-		"before the record":          {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the current execution"},
-		"of the next epoch":          {func(_ *world, x *runtimeapi.MachineInstance) { x.Spec.Epoch = 7 }, "not the current execution"},
+		"of what holds a place": {func(w *world, _ *runtimeapi.MachineInstance) {
+			w.instances["web.e5"].Spec.Role = runtimeapi.RoleReservation
+		}, "no copy of the assignment"},
+		"before the record": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the current execution"},
+		"of the next epoch": {func(_ *world, x *runtimeapi.MachineInstance) { x.Spec.Epoch = 7 }, "not the current execution"},
 		"of a frozen epoch": {func(w *world, _ *runtimeapi.MachineInstance) {
 			w.instances["web.e5"].Status.Execution = frozen(1)
 		}, "is frozen"},
@@ -907,9 +909,9 @@ func TestEvidence(t *testing.T) {
 	if err := runningWorld(at(1)).plugin().Evidence(context.Background(), assignment(at(1))); err == nil {
 		t.Error("an assignment may be placed")
 	}
-	undelegated := &runtimeapi.MachineInstance{Spec: runtimeapi.MachineInstanceSpec{Role: runtimeapi.RoleActive}}
-	if err := New(Options{}).Evidence(context.Background(), undelegated); err != nil {
-		t.Errorf("an undelegated instance is judged: %v", err)
+	place := &runtimeapi.MachineInstance{Spec: runtimeapi.MachineInstanceSpec{Role: runtimeapi.RoleReservation}}
+	if err := New(Options{}).Evidence(context.Background(), place); err != nil {
+		t.Errorf("what holds a place is judged: %v", err)
 	}
 }
 
@@ -943,18 +945,12 @@ func TestReadsFailClosed(t *testing.T) {
 	}
 }
 
-// TestUndelegatedIsNotJudged: nothing is read, and nothing refused, for an
-// undelegated Machine.
-func TestUndelegatedIsNotJudged(t *testing.T) {
+// TestAPlaceIsNotJudged: nothing is read, and nothing refused, for what only holds a
+// place, nor for an object of no Machine.
+func TestAPlaceIsNotJudged(t *testing.T) {
 	p := New(Options{})
-	inst := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "db.e1"}, Spec: runtimeapi.MachineInstanceSpec{Role: runtimeapi.RoleActive}}
-	target := inst.DeepCopy()
-	target.Spec.Role = runtimeapi.RoleMigrationTarget
-	noRole := inst.DeepCopy()
-	noRole.Spec.Role = ""
-	bound := &runtimeapi.VolumeAttachment{Status: runtimeapi.VolumeAttachmentStatus{HostBinding: &runtimeapi.HostBinding{Revision: 1}}}
-	for _, objs := range [][2]runtime.Object{{nil, inst}, {inst, inst}, {nil, target}, {nil, noRole},
-		{nil, &runtimeapi.VolumeAttachment{}}, {&runtimeapi.VolumeAttachment{}, bound}, {nil, &runtimeapi.NetworkAttachment{}}, {nil, &runtimeapi.Host{}}} {
+	inst := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "db.e1"}, Spec: runtimeapi.MachineInstanceSpec{Role: runtimeapi.RoleReservation}}
+	for _, objs := range [][2]runtime.Object{{nil, inst}, {inst, inst}, {nil, &runtimeapi.Host{}}} {
 		op := admission.Create
 		if objs[0] != nil {
 			op = admission.Update

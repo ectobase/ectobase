@@ -186,8 +186,8 @@ func (g *gateRefusal) Error() string { return g.Message }
 //   - an Overcommitted record admits only what keeps established execution
 //     or completes a committed migration: never CreateMachine, a power-on,
 //     a new interface, a PrepareMigration, or anything on a migration
-//     target central has not advanced (a Promote of an instance whose role
-//     turned Active is admitted).
+//     target central has not advanced (a Promote of an instance that
+//     became the execution is admitted).
 func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) *gateRefusal {
 	retryOnly, refusal := a.decide(inst, op, iface, plugin)
 	if retryOnly {
@@ -207,7 +207,7 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     the record is not restorePending, and the host's current, complete
 //     inventory of its incarnation reports no foreign machine: none of
 //     them gains a bypass;
-//   - only for an Active copy's or an execution's Attach, Stage, CreateMachine
+//   - only for an execution's Attach, Stage, CreateMachine
 //     or power-on: a migration target's calls belong to their attempt,
 //     and wait;
 //   - every other check (the entry, its epoch, the slot, Overcommitted)
@@ -274,7 +274,7 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 		}
 	}
 	if _, ok := retryOps[op]; !ok || !holdsActive(inst) {
-		return "only an Active copy's or an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume or power-on is made"
+		return "only an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume or power-on is made"
 	}
 	var inv *runtimev1alpha1.HostInventory
 	if a.host != nil {

@@ -5518,7 +5518,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.Reference
 					},
 					"durableWrites": {
 						SchemaProps: spec.SchemaProps{
-							Description: "DurableWrites is, on a live migration's target, what the host of its source said of the transfer (the Machine's status.migration.durableWrites): the target's volumes have every write its guest was told is done, however the source ended. It is set together with the role Active and never changes after that.",
+							Description: "DurableWrites is, on a live migration's target, what the host of its source said of the transfer (the Machine's status.migration.durableWrites): the target's volumes have every write its guest was told is done, however the source ended. It is set together with the role Execution and never changes after that.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

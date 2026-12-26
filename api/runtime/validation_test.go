@@ -429,6 +429,7 @@ func TestValidateVolumeAttachmentUpdate(t *testing.T) {
 				Volume:       "root",
 				Epoch:        4,
 				Mode:         GrantModeActive,
+				Delegation:   &EpochDelegation{UpToEpoch: 1004},
 			},
 		}
 	}
@@ -482,7 +483,7 @@ func TestValidatePromotedEpoch(t *testing.T) {
 			valid := func() *VolumeAttachment {
 				return &VolumeAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.root"},
-					Spec:       VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e4", InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive},
+					Spec:       VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e4", InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 				}
 			}
 			va := valid()
@@ -493,7 +494,7 @@ func TestValidatePromotedEpoch(t *testing.T) {
 			valid := func() *NetworkAttachment {
 				return &NetworkAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
-					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 				}
 			}
 			na := valid()
@@ -529,7 +530,7 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 			valid := func() *NetworkAttachment {
 				return &NetworkAttachment{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e4.eth0"},
-					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive},
+					Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e4", InstanceUID: "i1", Interface: "eth0", Epoch: 4, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution},
 				}
 			}
 			na := valid()
@@ -593,7 +594,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 	grant := func() *NetworkAttachment {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t"},
-			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive,
+			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001},
 				PluginRef: &NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, Selectors: []NetworkPluginSelector{{CEL: &CELSelector{Expression: "plugin.name != ''"}}},
 				DeviceKinds: []DeviceKind{DeviceKindTAP}, LiveMigration: true, HostFencing: HostFencingNotRequired},
 		}
@@ -683,13 +684,13 @@ func TestCellRefIsSetOnce(t *testing.T) {
 		{"cleared", ref("a", "u1"), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1}}
-			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1}}
+			na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
+			oldNA := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 			if errs := na.ValidateUpdate(context.Background(), oldNA); (len(errs) == 0) != tc.ok {
 				t.Errorf("NetworkAttachment: %v", errs)
 			}
-			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1}}
-			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1}}
+			va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.cur, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
+			oldVA := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: tc.old, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 			if errs := va.ValidateUpdate(context.Background(), oldVA); (len(errs) == 0) != tc.ok {
 				t.Errorf("VolumeAttachment: %v", errs)
 			}
@@ -748,7 +749,7 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 }
 
 func TestInstanceUIDIsSetOnce(t *testing.T) {
-	na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", Epoch: 1}}
+	na := &NetworkAttachment{Spec: NetworkAttachmentSpec{InstanceName: "web", Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 	if errs := na.Validate(context.Background()); len(errs) == 0 {
 		t.Fatal("a NetworkAttachment is created with its instance's UID")
 	}
@@ -767,7 +768,7 @@ func TestInstanceUIDIsSetOnce(t *testing.T) {
 		t.Fatal("a NetworkAttachment's spec.instanceName is immutable")
 	}
 
-	va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", Epoch: 1}}
+	va := &VolumeAttachment{Spec: VolumeAttachmentSpec{InstanceName: "web", Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 	if errs := va.Validate(context.Background()); len(errs) == 0 {
 		t.Fatal("a VolumeAttachment is created with its instance's UID")
 	}
@@ -800,11 +801,11 @@ func TestCellLabelIsDerived(t *testing.T) {
 	}
 	na := func(label string, pool *CellObjectReference) *NetworkAttachment {
 		return &NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
-			Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1}}
+			Spec: NetworkAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 	}
 	va := func(label string, pool *CellObjectReference) *VolumeAttachment {
 		return &VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Labels: labelled(label)},
-			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1}}
+			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1001}}}
 	}
 	mi := func(label string, pool *CellObjectReference) *MachineInstance {
 		i := validAssignment()
@@ -1102,10 +1103,10 @@ func TestGrantHostUIDFrozenWhileLabelled(t *testing.T) {
 		return m
 	}
 	na := func(label, uid, plugin string) *NetworkAttachment {
-		return &NetworkAttachment{ObjectMeta: meta(label, uid), Spec: NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "iu", PluginRef: &NetworkPluginReference{Name: plugin, UID: "plugin-uid"}}}
+		return &NetworkAttachment{ObjectMeta: meta(label, uid), Spec: NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution, PluginRef: &NetworkPluginReference{Name: plugin, UID: "plugin-uid"}}}
 	}
 	va := func(label, uid string) *VolumeAttachment {
-		return &VolumeAttachment{ObjectMeta: meta(label, uid), Spec: VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Epoch: 1}}
+		return &VolumeAttachment{ObjectMeta: meta(label, uid), Spec: VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Epoch: 1, Mode: GrantModeActive, CellRef: cellA.DeepCopy(), AssignmentRef: ofExecution}}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -1138,7 +1139,7 @@ func TestStorageProviderRefIsSetOnce(t *testing.T) {
 		return &VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.root"},
 			Spec: VolumeAttachmentSpec{VolumeRef: LocalObjectReference{Name: "data"}, InstanceName: "web.e1",
-				InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive},
+				InstanceUID: "i1", Volume: "root", Epoch: 4, Mode: GrantModeActive, Delegation: &EpochDelegation{UpToEpoch: 1004}},
 		}
 	}
 	placed := func() *VolumeAttachment {

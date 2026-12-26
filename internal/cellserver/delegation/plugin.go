@@ -73,8 +73,8 @@ func New(o Options) *Plugin {
 	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update), o: o}
 }
 
-// Validate admits a write iff the rules above allow it, whoever writes. An
-// object of an undelegated Machine is not judged.
+// Validate admits a write iff the rules above allow it, whoever writes. What
+// only holds a place is not judged.
 func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
 	var err error
 	switch cur := a.GetObject().(type) {

@@ -145,15 +145,6 @@ var _ = Describe("host scheduler", func() {
 		Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
-	// newUndelegated creates the instance machine.e2 of no assignment.
-	newUndelegated := func(machine, cpu, mem string) *runtimev1alpha1.MachineInstance {
-		inst := wants(machine, cpu, mem)
-		inst.Name, inst.Labels[runtimev1alpha1.LabelMachineUID] = testenv.ExecutionName(machine), "m-"+machine
-		inst.Spec.Epoch, inst.Spec.Role = testenv.ExecutionEpoch, runtimev1alpha1.RoleActive
-		Expect(pool.Create(ctx, inst)).To(Succeed())
-		return inst
-	}
-
 	// withVolume has inst name volume, whose grant copy is called grant: a host
 	// holds no other.
 	withVolume := func(inst *runtimev1alpha1.MachineInstance, volume, grant string) {
@@ -292,19 +283,6 @@ var _ = Describe("host scheduler", func() {
 
 		na.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
-		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-	})
-
-	It("waits while a grant copy is of another epoch", func() {
-		h := newHost("a", "2", "2Gi")
-		renew(h)
-		inst := newUndelegated("web", "1", "1Gi")
-		na := newGrant(inst, 3, runtimev1alpha1.GrantPhaseReady)
-		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant of another epoch")
-
-		By("replacing the grant by one of the instance's epoch")
-		Expect(pool.Delete(ctx, na)).To(Succeed())
-		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 

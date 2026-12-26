@@ -60,13 +60,6 @@ func validPlace() *MachineInstance {
 		Spec: MachineInstanceSpec{MachineRef: machineIn, Epoch: 7, Role: RoleReservation, CellRef: cellA.DeepCopy(), Reservation: &InstanceReservation{}}}
 }
 
-func validUndelegated(role Role) func() *MachineInstance {
-	return func() *MachineInstance {
-		return &MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e7"},
-			Spec: MachineInstanceSpec{MachineRef: machineIn, Epoch: 7, Role: role}}
-	}
-}
-
 // wantErrs checks that errs has exactly the fields of want, each as
 // "<path>: <type>", or none.
 func wantErrs(t *testing.T, errs field.ErrorList, want ...string) {
@@ -116,12 +109,10 @@ func TestInstanceRoles(t *testing.T) {
 		valid func() *MachineInstance
 		cases []mutation
 	}{
-		{"Active", validUndelegated(RoleActive), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef), allowed(hostLabel), allowed(migration), allowed(selector), allowed(previous), allowed(avoid)}},
-		{"no role", validUndelegated(""), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef)}},
-		{"MigrationTarget", validUndelegated(RoleMigrationTarget), []mutation{delegation, phase, execution, allowed(group), allowed(targetHost)}},
-		{"MigrationTarget of a cell", validTarget, []mutation{
-			delegation, phase, execution, targetHost, selector, previous, avoid, noCell, name,
+		{"MigrationTarget", validTarget, []mutation{
+			delegation, phase, execution, allowed(hostRef), targetHost, selector, previous, avoid, noCell, name,
 			{"without its attempt", func(i *MachineInstance) { i.Spec.Migration = nil }, "spec.migration.receiveAttemptID: Required"},
+			{"no assignment", func(i *MachineInstance) { i.Spec.AssignmentRef = nil }, "spec.assignmentRef: Required"},
 		}},
 		{"Assignment", validAssignment, []mutation{
 			assignmentRef, hostRef, hostLabel, targetHost, allowed(migration), group, noRange, name, allowed(noCell), allowed(selector), allowed(previous), allowed(avoid),
@@ -184,8 +175,11 @@ func TestInstanceRoles(t *testing.T) {
 			}
 		})
 	}
-	i := validUndelegated("Boss")()
-	wantErrs(t, i.Validate(context.Background()), "spec.role: Unsupported")
+	for _, role := range []Role{"", "Active", "Boss"} {
+		i := validExecution()
+		i.Spec.Role = role
+		wantErrs(t, i.Validate(context.Background()), "spec.role: Unsupported")
+	}
 }
 
 func TestInstanceRoleUpdate(t *testing.T) {
@@ -244,21 +238,18 @@ func TestInstanceRoleUpdate(t *testing.T) {
 			}
 		})
 	}
-	// No instance becomes, or ceases to be, an assignment, an execution or a reservation.
-	kinds := map[Role]func() *MachineInstance{RoleActive: validUndelegated(RoleActive), RoleMigrationTarget: validUndelegated(RoleMigrationTarget),
-		RoleAssignment: validAssignment, RoleExecution: validExecution, RoleReservation: validPlace}
+	// No instance changes its role, but for the target of a live migration.
+	kinds := map[Role]func() *MachineInstance{RoleMigrationTarget: validTarget, RoleAssignment: validAssignment, RoleExecution: validExecution, RoleReservation: validPlace}
 	for from, old := range kinds {
 		for to, cur := range kinds {
 			errs := cur().ValidateUpdate(context.Background(), old())
 			fixed := errs != nil && strings.Contains(errs.ToAggregate().Error(), "spec.role: Forbidden")
-			delegated := func(r Role) bool { return r == RoleAssignment || r == RoleExecution || r == RoleReservation }
-			if want := from != to && (delegated(from) || delegated(to)); fixed != want {
+			if want := from != to && (from != RoleMigrationTarget || to != RoleExecution); fixed != want {
 				t.Errorf("role %s to %s: refused %v, want %v (%v)", from, to, fixed, want, errs)
 			}
 		}
 	}
-	// But for the target of a live migration inside a cell, once, and not while it
-	// only holds a place.
+	// The target becomes an execution once, and not while it only holds a place.
 	reached := validTarget()
 	reached.Spec.Role = RoleExecution
 	wantErrs(t, reached.ValidateUpdate(context.Background(), validTarget()))
@@ -634,8 +625,8 @@ func TestGrantDelegation(t *testing.T) {
 		o    validated
 		want []string
 	}{
-		{"an ordinary volume grant", va(), nil},
-		{"an ordinary network grant", na(), nil},
+		{"nobody's volume grant", va(), []string{"spec.assignmentRef: Required"}},
+		{"nobody's network grant", na(), []string{"spec.assignmentRef: Required"}},
 		{"an assignment's volume grant", va(baseV), nil},
 		{"one not placed yet", va(baseV, func(o *VolumeAttachment) { o.Spec.CellRef = nil }), nil},
 		{"an assignment's network grant", na(baseN), nil},
@@ -692,8 +683,9 @@ func TestGrantDelegation(t *testing.T) {
 	ctx := context.Background()
 	wantErrs(t, va(baseV).ValidateUpdate(ctx, va(baseV)))
 	wantErrs(t, na(execN).ValidateUpdate(ctx, na(execN)))
-	wantErrs(t, va(baseV).ValidateUpdate(ctx, va()), "spec.delegation: Invalid")
-	wantErrs(t, va().ValidateUpdate(ctx, va(baseV)), "spec.delegation: Invalid")
+	wantErrs(t, va(baseV).ValidateUpdate(ctx, va(execV)), "spec.delegation: Invalid", "spec.assignmentRef: Invalid")
+	wantErrs(t, va(func(o *VolumeAttachment) { o.Spec.Delegation = &EpochDelegation{UpToEpoch: 1006} }).ValidateUpdate(ctx, va(baseV)),
+		"spec.delegation.upToEpoch: Invalid", "spec.delegation: Invalid")
 	wantErrs(t, na(execN).ValidateUpdate(ctx, na(baseN)), "spec.delegation: Invalid", "spec.assignmentRef: Invalid")
 	wantErrs(t, na(execN, func(o *NetworkAttachment) { o.Spec.AssignmentRef.GrantUID = "g2" }).ValidateUpdate(ctx, na(execN)), "spec.assignmentRef: Invalid")
 	wantErrs(t, na(execN, func(o *NetworkAttachment) { o.Spec.Epoch, o.Spec.Interface = 8, "eth1" }).ValidateUpdate(ctx, na(execN)), "spec.epoch: Invalid", "spec.interface: Invalid")

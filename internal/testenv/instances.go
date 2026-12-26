@@ -23,38 +23,6 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
-// EnsureInstance returns the UID of the instance namespace/name on central,
-// creating it (class "small", Active, its Machine the name before ".e")
-// if there is none, and committing it to cell unless cell is nil or it is
-// committed already: a grant names its instance's UID, is created only for
-// an existing instance, and is assigned only to the cell its instance is
-// committed to (central's GrantAssignment admission).
-func EnsureInstance(ctx context.Context, c client.Client, namespace, name string, cell *runtimev1alpha1.CellObjectReference) types.UID {
-	inst := &runtimev1alpha1.MachineInstance{}
-	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, inst)
-	if apierrors.IsNotFound(err) {
-		machine, _, _ := strings.Cut(name, ".e")
-		inst = &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: machine},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-			},
-		}
-		inst.Spec.CellRef = cell
-		gomega.Expect(c.Create(ctx, inst)).To(gomega.Succeed())
-		return inst.UID
-	}
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	if cell != nil && inst.Spec.CellRef == nil {
-		inst.Spec.CellRef = cell
-		gomega.Expect(c.Update(ctx, inst)).To(gomega.Succeed())
-	}
-	return inst.UID
-}
-
 // NewAssignment creates the assignment namespace/name (<machine>.e<epoch>, class "small")
 // on central, committed to cell unless that is nil, with subjects on its record, and
 // returns its UID. A base grant is created only for a subject on record (central's

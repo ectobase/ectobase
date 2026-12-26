@@ -32,7 +32,6 @@ func TestBroker(t *testing.T) {
 		{"create an assignment", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleAssignment })), true},
 		{"create an execution", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleExecution })), false},
 		{"create the target of a live migration", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleMigrationTarget })), false},
-		{"create an instance that runs", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleActive })), false},
 		{"create an instance without a role", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = "" })), false},
 		{"create with spec.hostRef", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
 			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "host-uid", Generation: "x"}

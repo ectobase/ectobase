@@ -29,7 +29,7 @@ const RecoveryFieldManager = "ectobase-computelet-recovery"
 // Terminated reports whether machine, inst's machine as observed, is a VM
 // that died while it should run, so that the pool asks central to recover
 // it (terminated-recovery spec §1): the machine is TERMINATED, while inst is
-// Active or an execution, powered on and not awaiting its promotion; the
+// an execution, powered on and not awaiting its promotion; the
 // machine is held ACTIVE at inst's epoch; and its guest did not leave in a live
 // migration, nor may it have (MigrationHolds).
 func Terminated(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {

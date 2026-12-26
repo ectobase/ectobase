@@ -18,13 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-var instanceRoles = []Role{RoleActive, RoleMigrationTarget, RoleAssignment, RoleExecution, RoleReservation}
-
-// delegatedInstance reports whether inst belongs to a delegated Machine. Of a live
-// migration's targets only the cell's own names an assignment.
-func delegatedInstance(inst *MachineInstance) bool {
-	return inst.Spec.Role == RoleAssignment || inst.Spec.Role == RoleExecution || inst.Spec.Role == RoleReservation || inst.Spec.AssignmentRef != nil
-}
+var instanceRoles = []Role{RoleMigrationTarget, RoleAssignment, RoleExecution, RoleReservation}
 
 // forbidden collects a Forbidden error for each field that is set.
 type forbidden struct {
@@ -42,26 +36,12 @@ func (f *forbidden) when(set bool, p *field.Path) {
 // forbids. The role is explicit: no field stands in for it.
 //   - Assignment: a range, and never a host;
 //   - Execution: an assignment and a cell; it delegates nothing;
-//   - MigrationTarget with an assignment: as an Execution, which it becomes;
-//   - Reservation: what it holds a place for, and nothing that is for a run;
-//   - any other (an empty one counts as Active): none of it.
+//   - MigrationTarget: as an Execution, which it becomes;
+//   - Reservation: what it holds a place for, and nothing that is for a run.
 func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 	spec, status := field.NewPath("spec"), field.NewPath("status")
 	hostLabel := field.NewPath("metadata", "labels").Key(LabelHost)
-	role := inst.Spec.Role
-	if role == RoleMigrationTarget && inst.Spec.AssignmentRef != nil {
-		role = RoleExecution
-	}
-	switch role {
-	case "", RoleActive, RoleMigrationTarget:
-		f := forbidden{why: "only on role " + string(RoleAssignment)}
-		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
-		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
-		f.when(inst.Status.Execution != nil, status.Child("execution"))
-		f.why = "only on role " + string(RoleExecution)
-		f.when(inst.Spec.AssignmentRef != nil, spec.Child("assignmentRef"))
-		return f.errs
-
+	switch inst.Spec.Role {
 	case RoleReservation:
 		f := forbidden{errs: validateInstanceName(inst), why: "it only holds a place, and nothing ever runs for it"}
 		if inst.Spec.Reservation == nil {
@@ -107,7 +87,7 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.errs = append(f.errs, validateDelegationStatus(inst, status.Child("delegation"))...)
 		return append(f.errs, validateExecutionRecord(inst, status.Child("execution"))...)
 
-	case RoleExecution:
+	case RoleExecution, RoleMigrationTarget:
 		f := forbidden{errs: validateInstanceName(inst), why: "an execution delegates nothing: only on role " + string(RoleAssignment)}
 		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
 		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
@@ -138,17 +118,14 @@ func validateInstanceName(inst *MachineInstance) field.ErrorList {
 	return nil
 }
 
-// validateInstanceRoleUpdate: what makes an instance an assignment, an
-// execution or a reservation never changes, and its delegation and its execution only move
-// forward. A live migration's target of the cell becomes an execution, once.
+// validateInstanceRoleUpdate: the role of an instance never changes, nor what goes
+// with it, and its delegation and its execution only move forward. A live migration's
+// target becomes an execution, once.
 func validateInstanceRoleUpdate(cur, old *MachineInstance) field.ErrorList {
 	spec, status := field.NewPath("spec"), field.NewPath("status")
-	reached := old.Spec.Role == RoleMigrationTarget && old.Spec.AssignmentRef != nil && old.Spec.Reservation == nil && cur.Spec.Role == RoleExecution
-	if cur.Spec.Role != old.Spec.Role && !reached && (delegatedInstance(cur) || delegatedInstance(old)) {
-		return field.ErrorList{field.Forbidden(spec.Child("role"), fmt.Sprintf("is %q for good: no instance becomes or ceases to be an assignment, an execution or a reservation", old.Spec.Role))}
-	}
-	if !delegatedInstance(cur) && !delegatedInstance(old) {
-		return nil
+	reached := old.Spec.Role == RoleMigrationTarget && old.Spec.Reservation == nil && cur.Spec.Role == RoleExecution
+	if cur.Spec.Role != old.Spec.Role && !reached {
+		return field.ErrorList{field.Forbidden(spec.Child("role"), fmt.Sprintf("is %q for good: only a live migration's target changes it, to %s", old.Spec.Role, RoleExecution))}
 	}
 	errs := apimachineryvalidation.ValidateImmutableField(cur.Spec.Epoch, old.Spec.Epoch, spec.Child("epoch"))
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.MachineRef, old.Spec.MachineRef, spec.Child("machineRef"))...)
@@ -757,14 +734,16 @@ type grantDelegation struct {
 }
 
 // validateGrantDelegation checks the grant of an assignment (delegation is
-// set), which no host ever holds, and that of an execution (ref is set).
+// set), which no host ever holds, and that of an execution (ref is set). There is
+// no other.
 func validateGrantDelegation(g grantDelegation) field.ErrorList {
-	if g.delegation == nil && g.ref == nil {
-		return nil
-	}
 	spec, status, meta := field.NewPath("spec"), field.NewPath("status"), field.NewPath("metadata")
-	if g.delegation != nil && g.ref != nil {
-		return field.ErrorList{field.Forbidden(spec.Child("assignmentRef"), "a grant is an assignment's (spec.delegation) or an execution's (spec.assignmentRef), never both")}
+	const either = "a grant is an assignment's (spec.delegation) or an execution's (spec.assignmentRef)"
+	switch {
+	case g.delegation == nil && g.ref == nil:
+		return field.ErrorList{field.Required(spec.Child("assignmentRef"), either)}
+	case g.delegation != nil && g.ref != nil:
+		return field.ErrorList{field.Forbidden(spec.Child("assignmentRef"), either+", never both")}
 	}
 	var errs field.ErrorList
 	if g.delegation != nil {

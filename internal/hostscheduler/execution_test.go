@@ -350,7 +350,7 @@ func TestUnserved(t *testing.T) {
 		"an incident resolved, a grant to answer": {[]func(*placeable){pending, said(runtimev1alpha1.ReasonIntegrityIncident)}, runtimev1alpha1.ReasonWaitingForGrants, nil},
 		"another word stays":                      {change: []func(*placeable){pending, said(runtimev1alpha1.ReasonNoFit)}},
 		"a bound execution":                       {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h1"} }}},
-		"an undelegated Machine":                  {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.AssignmentRef, p.x.Spec.Role = nil, runtimev1alpha1.RoleActive }}},
+		"what holds a place":                      {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.AssignmentRef, p.x.Spec.Role = nil, runtimev1alpha1.RoleReservation }}},
 		"another's grant":                         {change: []func(*placeable){network, func(p *placeable) { p.eth0.OwnerReferences = nil }}},
 	} {
 		t.Run(name, func(t *testing.T) {

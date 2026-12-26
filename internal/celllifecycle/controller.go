@@ -130,8 +130,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(rec)
 }
 
-// assignmentOf is the name of the assignment obj belongs to, "" for an
-// object of an undelegated Machine.
+// assignmentOf is the name of the assignment obj belongs to, "" for a
+// place, which belongs to none.
 func assignmentOf(obj client.Object) string {
 	switch o := obj.(type) {
 	case *runtimev1alpha1.MachineInstance:

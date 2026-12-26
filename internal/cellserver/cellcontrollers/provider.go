@@ -28,8 +28,8 @@ import (
 // backend, and nothing central or the cell controller manager decides:
 //   - on a grant of an execution that it serves: its status but the binding
 //     and the hostBinding, and the end of its own finalizer once the grant is
-//     being deleted. A grant without spec.assignmentRef, a base grant's copy
-//     or an undelegated Machine's, is served over central, never here;
+//     being deleted. The copy of a base grant (no spec.assignmentRef) is
+//     served over central, never here;
 //   - its own entry on a Fence that names it; Enforced stays;
 //   - the status of its own reports on hosts, and its own two Leases.
 func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {

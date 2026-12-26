@@ -176,7 +176,7 @@ type InstanceMigration struct {
 	// source said of the transfer (the Machine's
 	// status.migration.durableWrites): the target's volumes have every write
 	// its guest was told is done, however the source ended. It is set together
-	// with the role Active and never changes after that.
+	// with the role Execution and never changes after that.
 	DurableWrites bool
 }
 

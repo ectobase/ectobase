@@ -16,9 +16,8 @@ import (
 )
 
 // An execution is the cell's own instance of a Machine that central delegated
-// to it (M5 contracts, section 5). The host runs it as it runs an Active one,
-// but on the evidence of its grants, each read past the cache right before the
-// call it permits. The host
+// to it (M5 contracts, section 5). The host runs it only on the evidence
+// of its grants, each read past the cache right before the call it permits. It
 // never sees the assignment and learns of no revocation: what stops a machine
 // that runs is its epoch's Fence, at the backends.
 
@@ -28,10 +27,10 @@ func isExecution(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst.Spec.AssignmentRef != nil
 }
 
-// holdsActive reports whether inst is its Machine's one holder on a host: an
-// Active instance or an execution, not a migration's target.
+// holdsActive reports whether inst is its Machine's one holder on a host, not a
+// migration's target.
 func holdsActive(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.Role == runtimev1alpha1.RoleActive || inst.Spec.Role == runtimev1alpha1.RoleExecution
+	return inst.Spec.Role == runtimev1alpha1.RoleExecution
 }
 
 // authorizedNow is authorizedOn for a grant copy of an execution: the

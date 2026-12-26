@@ -13,9 +13,8 @@ import (
 type Role string
 
 const (
-	// RoleActive is the instance that runs the Machine.
-	RoleActive Role = "Active"
-	// RoleMigrationTarget is the instance a live migration moves the Machine to.
+	// RoleMigrationTarget is the instance a cell created for a live migration
+	// between two of its hosts, or into it. It becomes the Execution of its epoch.
 	RoleMigrationTarget Role = "MigrationTarget"
 	// RoleAssignment is central's instance of a Machine it handed to a cell:
 	// it runs on no host. Its cell runs the Machine as executions, in the

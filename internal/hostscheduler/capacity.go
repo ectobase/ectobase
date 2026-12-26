@@ -164,14 +164,14 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
-// Active, a migration target, an execution or a reservation (never an assignment), and not
+// a migration target, an execution or a reservation (never an assignment), and not
 // terminating, and every grant it names must have a Ready copy: a network
 // grant at the instance's epoch and owned by the instance (see grantOf), a
 // volume grant for this instance (see volumeReadyFor). nets and vols hold the
 // grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
 	switch inst.Spec.Role {
-	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleMigrationTarget, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleReservation:
+	case runtimev1alpha1.RoleMigrationTarget, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleReservation:
 	default:
 		return false
 	}
@@ -316,7 +316,7 @@ func receives(inst *runtimev1alpha1.MachineInstance) bool {
 // want of room (RejectedHosts); and, for one that receives a guest, only a
 // host that can receive a live migration from its source's group (see
 // MigrationCompatible), and only the host its targetHostRef names, if it
-// names one. An Active instance's targetHostRef (an offline migration's
+// names one. An execution's targetHostRef (an offline migration's
 // hint) is a preference, which Place honours.
 func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
 	target := receives(inst)
@@ -337,7 +337,7 @@ func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings 
 // Place returns the host to bind inst to among hosts, given its siblings'
 // hosts (see Eligible, Choose), and false if there is none. A live target's
 // host hint is a requirement: an attempt that finds no target rolls back. An
-// Active instance's hint is a preference: the hint host if it is eligible
+// execution's hint is a preference: the hint host if it is eligible
 // and has room, else any. That instance is an offline migration's new epoch,
 // whose source is stopped and fenced: a hint naming a full or missing host
 // must not strand it.

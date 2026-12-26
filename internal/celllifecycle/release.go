@@ -399,7 +399,7 @@ func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alph
 }
 
 // tooSoon is how long a Machine whose epochs keep getting lost waits before the
-// next one, as an undelegated one does. The record says when the epoch before
+// next one. The record says when the epoch before
 // this one, which ended at ended, was lost. A drain is no loss.
 func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
 	last := s.record().Previous

@@ -42,11 +42,8 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef, o.Spec.Mode, prev.Spec.Mode)...)
-	if o.Spec.Delegation != nil || o.Spec.AssignmentRef != nil {
-		// Its interface names what is delegated, and its attachment at the
-		// backend.
-		errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Interface, prev.Spec.Interface, spec.Child("interface"))...)
-	}
+	// Its interface names what is delegated, and its attachment at the backend.
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Interface, prev.Spec.Interface, spec.Child("interface"))...)
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return errs
 }

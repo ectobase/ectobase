@@ -321,7 +321,7 @@ ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.st
 # existence oracle); its selected list leaves the earlier cell-a's grant
 # out; and it cannot list grants without its cell's selector (Forbidden).
 ck create namespace smoke
-smoke_grant() { # NAME CELL CELL_UID: an instance and its VolumeAttachment assigned to CELL
+smoke_grant() { # NAME CELL CELL_UID: an assignment to CELL and its VolumeAttachment
   ck apply -f - <<EOF2
 apiVersion: runtime.ectobase.dev/v1alpha1
 kind: MachineInstance
@@ -330,12 +330,16 @@ metadata:
   namespace: smoke
   labels: {runtime.ectobase.dev/cell: $2}
 spec:
-  machineRef: {name: $1}
+  machineRef: {name: $1, uid: m-$1}
   epoch: 1
-  role: Active
+  role: Assignment
+  delegation: {upToEpoch: 1001}
   class: {name: small}
   cellRef: {name: $2, uid: $3}
 EOF2
+  # A grant is created only for a volume that its assignment has on record.
+  ck --namespace smoke patch machineinstance "$1.e1" --subresource=status --type=merge \
+    -p '{"status":{"delegation":{"phase":"Preparing","subjects":{"volumes":[{"volumeUID":"vol-'"$1"'","upToEpoch":1001,"pool":"smoke"}]}}}}'
   local uid
   uid=$(ck --namespace smoke get machineinstance "$1.e1" -o jsonpath='{.metadata.uid}')
   ck apply -f - <<EOF2
@@ -344,13 +348,17 @@ kind: VolumeAttachment
 metadata:
   name: va-$1
   namespace: smoke
-  labels: {runtime.ectobase.dev/cell: $2}
+  labels:
+    runtime.ectobase.dev/cell: $2
+    storage.ectobase.dev/volume-uid: vol-$1
+    storage.ectobase.dev/volume-pool: smoke
 spec:
   volumeRef: {name: vol-$1}
   instanceName: $1.e1
   instanceUID: $uid
   volume: vol-$1
   epoch: 1
+  delegation: {upToEpoch: 1001}
   mode: Active
   cellRef: {name: $2, uid: $3}
 EOF2

@@ -19,8 +19,8 @@ import (
 // itself, instead of Uncertain, which does. Each is checked when the
 // intent is recorded, and the outcome is the record's.
 type CompletionConditions struct {
-	// Committed: central advanced ownership to this migration's target:
-	// the copy's role is Active at its epoch, and it is not promoted yet.
+	// Committed: the cell advanced ownership to this migration's target:
+	// the copy's role is Execution, and it is not promoted yet.
 	Committed bool
 	// Attempt: the attempt, the Machine UID and the target epoch match:
 	// its machine (of the copy's ref, so of its Machine UID and epoch)

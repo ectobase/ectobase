@@ -179,7 +179,7 @@ const (
 	// ReasonDrain: the host the instance is bound to drains.
 	ReasonDrain = "Drain"
 
-	// ConditionPromoted reports, on a migration target turned Active, that its
+	// ConditionPromoted reports, on a migration target that became the Execution, that its
 	// computelet promoted its machine and interfaces.
 	ConditionPromoted = "Promoted"
 	// ReasonPromoted: every promote succeeded.

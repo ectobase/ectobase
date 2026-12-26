@@ -301,7 +301,7 @@ lists what keeps its record's inventory quarantine on:
   never unstages an earlier one, nor reports it released, and the storage
   provider's fence for it stands until the operator releases it there.
 
-A quarantine of `UnresolvedOperations` alone still lets an Active copy
+A quarantine of `UnresolvedOperations` alone still lets an execution
 repeat an uncertain `Attach`, `Stage`, `CreateMachine`, `AttachVolume` or power-on exactly,
 at an endpoint that lists it as safe to retry, while the record is not
 `restorePending` and the current, complete inventory reports no foreign

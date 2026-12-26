@@ -134,7 +134,7 @@ func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1
 // complete its attempt (see TargetReadyFor).
 //
 // A target never hot-unplugs: a grant copy it no longer names keeps its
-// finalizer until the target is released or, promoted, reconciled as Active.
+// finalizer until the target is released or, promoted, reconciled as an execution.
 func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
 	if Held(inst) {
 		return ctrl.Result{}, nil
@@ -739,10 +739,9 @@ func (r *instanceReconciler) latest(ctx context.Context, inst *runtimev1alpha1.M
 	return latest, nil
 }
 
-// NeedsPromote reports whether inst is a migration target whose role turned
-// Active, or Execution in a cell that moves its Machine itself, and that its
-// computelet has not promoted yet: it reported a migration endpoint, which only
-// a target does, and Promoted is not True. Its machine and interfaces are held
+// NeedsPromote reports whether inst was a migration target, is the execution
+// now, and was not promoted by its computelet yet: it reported a migration endpoint,
+// which only a target does, and Promoted is not True. Its machine and interfaces are held
 // in MIGRATION_TARGET mode until promoted: an ACTIVE re-acquire of them would
 // conflict.
 func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {

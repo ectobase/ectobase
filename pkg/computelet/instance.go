@@ -150,7 +150,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil // it only holds a place yet: nothing is done for it
 	}
 	switch inst.Spec.Role {
-	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleMigrationTarget:
+	case runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleMigrationTarget:
 	default:
 		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnsupported,
@@ -409,8 +409,8 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // it again, and an Attach or a Stage that fails, as after a restart of the host,
 // would keep its recovery from being asked for (see watchTerminated).
 //
-// A plugin dropped while in use (spec §4.1): an interface of an Active
-// instance whose plugin the host no longer serves (see pluginFor), but that
+// A plugin dropped while in use (spec §4.1): an interface of an
+// execution whose plugin the host no longer serves (see pluginFor), but that
 // was realized here already, is kept: its grant copy carries the computelet's
 // finalizer and the host's machine is the instance's and has the interface
 // (see keeps). Nothing is attached or detached for it; the machine is read
@@ -849,8 +849,8 @@ func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.Network
 // becomes the host its interface is committed on.
 //
 // A binding the copy shows at the epoch is never overwritten with other
-// bytes (see Rebound): the backend keeps the one it committed. An Active
-// instance then asks central to recover it (BindingChangedRequest), which
+// bytes (see Rebound): the backend keeps the one it committed. An
+// execution then asks central to recover it (BindingChangedRequest), which
 // moves the Machine to a new epoch with new grants.
 //
 // Nothing here stops the instance's pass: a write that fails is logged,
