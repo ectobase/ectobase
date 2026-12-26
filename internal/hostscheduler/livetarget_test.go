@@ -44,11 +44,6 @@ func TestLiveTargetMessage(t *testing.T) {
 	if msg := LiveTargetMessage(nil, target); !strings.Contains(msg, "no live host") {
 		t.Errorf("no host at all: %q", msg)
 	}
-	hinted := target.DeepCopy()
-	hinted.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-a"}
-	if msg := LiveTargetMessage([]HostInfo{host("h-a", false, "g1"), host("h-b", true, "g1")}, hinted); !strings.Contains(msg, "h-a: its MachineRuntime") || strings.Contains(msg, "h-b") {
-		t.Errorf("a host the migration asks for: %q", msg)
-	}
 	run := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleExecution}}
 	if msg := LiveTargetMessage([]HostInfo{host("h-a", false, "g1")}, run); msg != "" {
 		t.Errorf("an execution: %q", msg)

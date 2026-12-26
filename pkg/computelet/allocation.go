@@ -273,7 +273,7 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 			return "no gated operation is made"
 		}
 	}
-	if _, ok := retryOps[op]; !ok || !holdsActive(inst) {
+	if _, ok := retryOps[op]; !ok || !isExecution(inst) {
 		return "only an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume or power-on is made"
 	}
 	var inv *runtimev1alpha1.HostInventory

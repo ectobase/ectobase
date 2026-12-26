@@ -21,7 +21,8 @@
 // recorded epochs, and an assignment gets no other grant. The assignment is
 // read live, so a create that is admitted names a subject the record had: its
 // Fence, a copy of the record, covers it, unless the entry was released
-// before, and then the backend ended those epochs.
+// before, and then the backend ended those epochs. An instance that is no
+// assignment only holds a place, and gets no grant.
 package grantassignment
 
 import (
@@ -53,11 +54,10 @@ type Instance struct {
 	Epoch      int64
 	// Deleted is set while the instance is being deleted.
 	Deleted bool
-	// Reserved is set while the instance only holds a place (spec.reservation).
-	Reserved bool
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
-	// Delegation is set on an assignment: its range, and its record.
+	// Delegation is set on an assignment: its range, and its record. Without it the
+	// instance only holds a place.
 	Delegation *Delegation
 }
 
@@ -159,10 +159,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s does not exist", name))
 	case inst.UID != uid:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
-	case create && inst.Deleted && (inst.Delegation == nil || !inst.Delegation.Releasing): // what is not on record was refused above
+	case create && inst.Deleted && !inst.Delegation.Releasing: // no assignment, or not on record, was refused above
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is being deleted: nothing more is granted to it", name))
-	case create && inst.Reserved:
-		return admission.NewForbidden(a, fmt.Errorf("instance %s only holds a place yet (spec.reservation): nothing is granted to it", name))
 	case assigns && (inst.Cell == nil || *inst.Cell != *cur):
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to cell %s, not %s (%s): a grant is assigned only to its instance's committed cell",
 			name, describeCell(inst.Cell), cur.Name, cur.UID))
@@ -199,10 +197,8 @@ func Recorded(obj any, d *Delegation) error {
 		delegation = g.Spec.Delegation
 	}
 	switch {
-	case delegation == nil && d == nil:
-		return nil
 	case d == nil:
-		return errors.New("it is no assignment, so its grants delegate no epochs")
+		return errors.New("it is no assignment, and only holds a place: nothing is granted to it")
 	case delegation == nil:
 		return errors.New("it is an assignment, whose grants all delegate their epochs")
 	}

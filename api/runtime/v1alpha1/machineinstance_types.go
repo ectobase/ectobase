@@ -50,8 +50,8 @@ type MachineInstanceSpec struct {
 	// the same group.
 	// +optional
 	MigrationGroup string `json:"migrationGroup,omitempty"`
-	// TargetHostRef is the host a migration's hint asks the instance to be
-	// bound to.
+	// TargetHostRef is the host that an execution prefers: it goes to another
+	// one if that has no room for it. No other instance has it.
 	// +optional
 	TargetHostRef *LocalObjectReference `json:"targetHostRef,omitempty"`
 	// Reservation is set on an instance that only holds a place yet: the next run

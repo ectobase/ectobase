@@ -457,20 +457,10 @@ func TestEligible(t *testing.T) {
 	if got := Eligible(hosts, &target, nil); len(got) != 0 {
 		t.Errorf("a target without a group fits nowhere: %v", hostNames(got))
 	}
-	pinned := target
-	pinned.Spec.MigrationGroup = "g1"
-	pinned.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-src"}
-	if got := Eligible(hosts, &pinned, nil); len(got) != 1 || got[0].Name != "h-src" {
-		t.Errorf("a live target's host hint is a requirement: %v", hostNames(got))
-	}
-	pinned.Spec.TargetHostRef.Name = "h-g2"
-	if got := Eligible(hosts, &pinned, nil); len(got) != 0 {
-		t.Errorf("a live target's host hint is a requirement, its group too: %v", hostNames(got))
-	}
 	preferring := active
 	preferring.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "h-g2"}
 	if got := hostNames(Eligible(hosts, &preferring, sets.New("h-src"))); !reflect.DeepEqual(got, []string{"h-g1", "h-g2", "h-nolive", "h-nogroup"}) {
-		t.Errorf("an Active instance's host hint is a preference, which leaves every host eligible: %v", got)
+		t.Errorf("an execution's host hint is a preference, which leaves every host eligible: %v", got)
 	}
 }
 

@@ -179,7 +179,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if g.network {
 			request.NICs = append(request.NICs, g.nic)
 		}
-		if (inst.Spec.Role == runtimev1alpha1.RoleAssignment || inst.Spec.Role == runtimev1alpha1.RoleReservation) && g.provider.Name != "" {
+		if g.provider.Name != "" {
 			request.Providers = append(request.Providers, g.provider)
 		}
 	}
@@ -236,9 +236,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // for one. The next assignment goes where an instance of an earlier epoch holds a place
 // for it, on a host that is not lost.
 func (r *Reconciler) moving(ctx context.Context, inst *runtimev1alpha1.MachineInstance, req *Request) error {
-	if inst.Spec.Role != runtimev1alpha1.RoleAssignment && inst.Spec.Reservation == nil {
-		return nil
-	}
 	all := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, all, client.InNamespace(inst.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID)}); err != nil {
 		return fmt.Errorf("listing the instances of the machine: %w", err)

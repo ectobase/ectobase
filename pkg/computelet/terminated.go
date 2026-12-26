@@ -53,7 +53,7 @@ func Unanswered(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.
 
 // runsAt: machine is the one by which inst runs its Machine, held ACTIVE at its epoch.
 func runsAt(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
-	return holdsActive(inst) && !NeedsPromote(inst) &&
+	return isExecution(inst) && !NeedsPromote(inst) &&
 		machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && machine.GetRef().GetEpoch() == inst.Spec.Epoch
 }
 

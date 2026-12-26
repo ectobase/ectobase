@@ -92,7 +92,7 @@ const interfaceModel = "virtio"
 // machineID is the ERI id of inst's machine: the central instance's UID, "" if
 // the copy lacks it, or an execution's own UID, which has no central original.
 func machineID(inst *runtimev1alpha1.MachineInstance) string {
-	if isExecution(inst) {
+	if inst.Spec.AssignmentRef != nil {
 		return string(inst.UID)
 	}
 	return inst.Labels[runtimev1alpha1.LabelCentralUID]

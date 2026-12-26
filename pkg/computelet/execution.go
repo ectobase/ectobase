@@ -21,29 +21,10 @@ import (
 // never sees the assignment and learns of no revocation: what stops a machine
 // that runs is its epoch's Fence, at the backends.
 
-// isExecution reports whether inst is one, or the target of a live migration inside
-// the cell, which becomes one.
+// isExecution reports whether inst is one: its Machine's one holder on a host. The
+// target of a live migration inside the cell is none yet, but needs the same evidence.
 func isExecution(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.AssignmentRef != nil
-}
-
-// holdsActive reports whether inst is its Machine's one holder on a host, not a
-// migration's target.
-func holdsActive(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst.Spec.Role == runtimev1alpha1.RoleExecution
-}
-
-// authorizedNow is authorizedOn for a grant copy of an execution: the
-// authorization must also be of the revision the cell binds the grant at now
-// (status.hostBinding), which must be inst's binding to host. The cell counts
-// the revisions itself here, so an authorization can be of an earlier one.
-func authorizedNow(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance, host *corev1alpha1.HostIncarnation) bool {
-	if !authorizedOn(va, host) {
-		return false
-	}
-	b := va.Status.HostBinding
-	return b != nil && b.Revision == va.Status.Authorization.BindingRevision && b.HostRef == va.Status.Authorization.HostRef &&
-		b.InstanceUID == inst.UID && b.MachineEpoch == inst.Spec.Epoch
 }
 
 // authorizeAttach is the evidence for an Attach of execution inst's interface
@@ -86,7 +67,7 @@ func (r *instanceReconciler) authorizeStart(ctx context.Context, op gatedOp, ins
 			return wait("the grant copy of volume %s is gone", v.Name)
 		case err != nil:
 			return fmt.Errorf("reading the grant copy of volume %s: %w", v.Name, err)
-		case !volumeReadyFor(live, inst) || readyIsNotTrue(live.Status.Conditions) || !authorizedNow(live, inst, host):
+		case !volumeReadyFor(live, inst) || readyIsNotTrue(live.Status.Conditions) || !authorized(live, inst, host):
 			return wait("the grant of volume %s carries no authorization for this binding to host %s (%s)%s", v.Name, r.host, current, refusedFor(live))
 		}
 	}

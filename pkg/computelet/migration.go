@@ -745,7 +745,7 @@ func (r *instanceReconciler) latest(ctx context.Context, inst *runtimev1alpha1.M
 // in MIGRATION_TARGET mode until promoted: an ACTIVE re-acquire of them would
 // conflict.
 func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
-	return holdsActive(inst) && inst.Status.Migration != nil &&
+	return isExecution(inst) && inst.Status.Migration != nil &&
 		inst.Status.Migration.Endpoint != "" && !Promoted(inst)
 }
 

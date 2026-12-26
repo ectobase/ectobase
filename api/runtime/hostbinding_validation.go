@@ -53,8 +53,8 @@ func validateHostBindingUpdate(cur, old *HostBinding) field.ErrorList {
 // complete, and of a revision the grant's hostBinding reached. While a cell copy
 // is labelled for a host, which is what shows it to that host, it carries no
 // other host's authorization: neither the label nor the authorization is written
-// until the other is gone. An execution's grant, which its host may hold before the
-// cell recorded their binding on it, has none until then.
+// until the other is gone. The host may hold a grant before the cell recorded their
+// binding on it: it has none until then.
 func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 	a, b := o.Status.Authorization, o.Status.HostBinding
 	if a == nil {
@@ -67,11 +67,11 @@ func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 			fmt.Sprintf("is host %s (%s): the copy is labelled for host %s (%s)", a.HostRef.Name, a.HostRef.UID, host, o.Annotations[AnnotationHostUID])))
 	}
 	switch {
-	case b == nil && o.Spec.AssignmentRef != nil:
-		errs = append(errs, field.Forbidden(p, "an execution's grant is authorized for the binding that status.hostBinding records, and it records none"))
+	case b == nil:
+		errs = append(errs, field.Forbidden(p, "is for the binding that status.hostBinding records, and it records none"))
 	case a.BindingRevision < 1:
 		errs = append(errs, field.Invalid(p.Child("bindingRevision"), a.BindingRevision, "must be at least 1"))
-	case b != nil && a.BindingRevision > b.Revision:
+	case a.BindingRevision > b.Revision:
 		errs = append(errs, field.Invalid(p.Child("bindingRevision"), a.BindingRevision, fmt.Sprintf("must not be above status.hostBinding.revision %d", b.Revision)))
 	}
 	return errs
@@ -80,17 +80,13 @@ func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 // validateAuthorizationUpdate: an authorization is written only for the
 // hostBinding the same object shows, so a delayed answer for an earlier
 // binding never lands on a newer one. One written before stays valid to
-// keep, or to remove, when the hostBinding moves on. Without a hostBinding it
-// never goes back to an earlier revision's.
+// keep, or to remove, when the hostBinding moves on. Without a hostBinding there
+// is none (validateAuthorization).
 func validateAuthorizationUpdate(cur, old *VolumeAuthorization, b *HostBinding) field.ErrorList {
 	p := field.NewPath("status", "authorization")
 	switch {
-	case cur == nil || apiequality.Semantic.DeepEqual(cur, old):
+	case cur == nil || b == nil || apiequality.Semantic.DeepEqual(cur, old):
 		return nil
-	case b == nil:
-		if old != nil && cur.BindingRevision < old.BindingRevision {
-			return field.ErrorList{field.Invalid(p.Child("bindingRevision"), cur.BindingRevision, fmt.Sprintf("may not decrease below %d", old.BindingRevision))}
-		}
 	case cur.BindingRevision != b.Revision || cur.HostRef != b.HostRef:
 		return field.ErrorList{field.Forbidden(p,
 			fmt.Sprintf("is of binding revision %d on host %s (%s); the grant is bound at revision %d to host %s (%s)",

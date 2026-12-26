@@ -5987,7 +5987,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 					},
 					"targetHostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TargetHostRef is the host a migration's hint asks the instance to be bound to.",
+							Description: "TargetHostRef is the host that an execution prefers: it goes to another one if that has no room for it. No other instance has it.",
 							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},

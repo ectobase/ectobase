@@ -84,6 +84,12 @@ func TestHostBinding(t *testing.T) {
 // TestVolumeAuthorization: an authorization is written only for the binding
 // the grant shows, so a delayed answer never replaces a newer binding's.
 func TestVolumeAuthorization(t *testing.T) {
+	// What central delegates by is bound to no host.
+	baseGrant := func(a *VolumeAuthorization) *VolumeAttachment {
+		va := boundVolume(nil, a)
+		va.Spec.AssignmentRef, va.Spec.Delegation = nil, &EpochDelegation{UpToEpoch: va.Spec.Epoch + DelegatedEpochs}
+		return va
+	}
 	tests := []struct {
 		name     string
 		old, cur *VolumeAttachment
@@ -98,6 +104,7 @@ func TestVolumeAuthorization(t *testing.T) {
 		{name: "another host at the revision", old: boundVolume(binding(2, "host-2"), nil), cur: boundVolume(binding(2, "host-2"), authorization(2, "host-1")), wantErr: "status.authorization: Forbidden"},
 		{name: "ahead of the binding", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(2, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
 		{name: "without a binding", old: boundVolume(nil, nil), cur: boundVolume(nil, authorization(1, "host-1")), wantErr: "status.authorization: Forbidden"},
+		{name: "a base grant's", old: baseGrant(nil), cur: baseGrant(authorization(1, "host-1")), wantErr: "status.authorization: Forbidden"},
 		{name: "no revision", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(0, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
 		{name: "no host", old: boundVolume(binding(1, "host-1"), nil), cur: boundVolume(binding(1, "host-1"), authorization(1, "")), wantErr: "status.authorization.hostRef.name"},
 	}

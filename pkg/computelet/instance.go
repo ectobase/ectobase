@@ -467,7 +467,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	for i, iface := range inst.Spec.Interfaces {
 		na := nets[iface.AttachmentName]
 		p, kinds, err := r.pluginFor(iface.Name, na)
-		if errors.Is(err, errPluginUnavailable) && holdsActive(inst) &&
+		if errors.Is(err, errPluginUnavailable) && isExecution(inst) &&
 			controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
 			if keeps(existing, ref, iface.Name, na) {
 				kept = append(kept, fmt.Sprintf("%s: the running machine keeps it, and nothing is attached or detached for it until the plugin is back",
@@ -528,10 +528,8 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); err != nil {
 				return nil, nil, err
 			}
-			if isExecution(inst) {
-				if err := r.authorizeAttach(ctx, inst, nets[iface.AttachmentName]); err != nil {
-					return nil, nil, err
-				}
+			if err := r.authorizeAttach(ctx, inst, nets[iface.AttachmentName]); err != nil {
+				return nil, nil, err
 			}
 		}
 		attached, err := eriCall(actx, r, via[i].endpoint, via[i].client.Attach, attaches[i])
@@ -548,17 +546,14 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if len(stages) > 0 {
 		staged, err = r.stage(ctx, inst, ref, stages, func(ctx context.Context, s volumeStage) (context.Context, error) {
 			if s.held {
-				if isExecution(inst) {
-					// The host may have lost the staging though it kept the
-					// machine (a stopped one, over a reboot), so the repeat
-					// stages on the same evidence as the first.
-					err := r.authorizeStage(ctx, inst, s, types.UID(host.GetUid()))
-					if _, refused := errors.AsType[*gateRefusal](err); refused {
-						return nil, errStagingKept
-					}
-					return ctx, err
+				// The host may have lost the staging though it kept the
+				// machine (a stopped one, over a reboot), so the repeat
+				// stages on the same evidence as the first.
+				err := r.authorizeStage(ctx, inst, s, types.UID(host.GetUid()))
+				if _, refused := errors.AsType[*gateRefusal](err); refused {
+					return nil, errStagingKept
 				}
-				return ctx, nil
+				return ctx, err
 			}
 			sctx, err := g.check(ctx, opStage, "", "")
 			if err != nil {
@@ -574,7 +569,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 
 	machine := existing
 	repeat := len(kept) == 0 && len(keptVolumes) == 0
-	if repeat && own && isExecution(inst) {
+	if repeat && own {
 		// The machine may be gone since it was read, and a repeat would make
 		// it anew: without the evidence for that it is left as read.
 		err := r.authorizeStart(ctx, opCreate, inst, staged, types.UID(host.GetUid()))
@@ -590,10 +585,8 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 			if cctx, err = g.check(ctx, opCreate, "", ""); err != nil {
 				return nil, nil, err
 			}
-			if isExecution(inst) {
-				if err := r.authorizeStart(ctx, opCreate, inst, staged, g.a.hostUID); err != nil {
-					return nil, nil, err
-				}
+			if err := r.authorizeStart(ctx, opCreate, inst, staged, g.a.hostUID); err != nil {
+				return nil, nil, err
 			}
 		}
 		// A repeated CreateMachine returns the machine the host has.
@@ -614,10 +607,8 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if err != nil {
 			return nil, nil, err
 		}
-		if isExecution(inst) {
-			if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
-				return nil, nil, err
-			}
+		if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
+			return nil, nil, err
 		}
 		if err := r.plug(pctx, ref, machine, create.Spec.Volumes); err != nil {
 			return nil, nil, err
@@ -880,7 +871,7 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 		return
 	}
 	msg := strings.Join(rebound, "; ")
-	if !holdsActive(inst) {
+	if !isExecution(inst) {
 		// A migration target's grants go with its attempt; its source runs on.
 		log.Info("a migration target's host answered another binding; leaving it to its attempt", "rebound", msg)
 		return
@@ -938,7 +929,7 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 		held := keepsVolume(existing, ref, v.Name, req.GetAttachmentId())
 		p, err := r.volumePluginFor(req.GetAttachmentId(), req.GetConnection().GetDriver())
 		if err != nil {
-			if holdsActive(inst) && held {
+			if isExecution(inst) && held {
 				kept = append(kept, fmt.Sprintf("%s: %v", v.Name, err))
 				continue
 			}

@@ -98,16 +98,11 @@ func (p *Plugin) Admit(ctx context.Context, a admission.Attributes, o admission.
 }
 
 // fences reports whether f is the Fence of the instance i, whose name it has:
-// of its Machine and epoch and, for an assignment, of that very one.
+// of its Machine and epoch, and of that very assignment.
 func fences(f *runtimeapi.Fence, i grantassignment.Instance) bool {
-	if f.Spec.MachineRef.UID != i.MachineUID || f.Spec.Epoch != i.Epoch {
-		return false
-	}
 	ref := f.Spec.AssignmentRef
-	if i.Delegation == nil {
-		return ref == nil
-	}
-	return ref != nil && ref.Name == f.Name && ref.UID == i.UID
+	return i.Delegation != nil && f.Spec.MachineRef.UID == i.MachineUID && f.Spec.Epoch == i.Epoch &&
+		ref != nil && ref.Name == f.Name && ref.UID == i.UID
 }
 
 // releases reports whether grant, which names i's UID (own), is a base grant

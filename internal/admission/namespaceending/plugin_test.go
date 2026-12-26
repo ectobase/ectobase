@@ -100,10 +100,11 @@ func TestAdmit(t *testing.T) {
 		want                            string
 	}{
 		{"a Fence of an assignment", "going", "Fence", "fences", fence("active", "m", 1, "a"), admitted},
-		{"a Fence of an undelegated instance", "going", "Fence", "fences", fence("plain", "m", 1, ""), admitted},
+		{"a Fence of what only holds a place", "going", "Fence", "fences", fence("plain", "m", 1, ""), terminating},
+		{"a Fence that names a place as its assignment", "going", "Fence", "fences", fence("plain", "m", 1, "p"), terminating},
 		{"a Fence of an unknown instance", "going", "Fence", "fences", fence("gone", "m", 1, ""), terminating},
-		{"a Fence of another Machine of the name", "going", "Fence", "fences", fence("plain", "m0", 1, ""), terminating},
-		{"a Fence of another epoch", "going", "Fence", "fences", fence("plain", "m", 2, ""), terminating},
+		{"a Fence of another Machine of the name", "going", "Fence", "fences", fence("active", "m0", 1, "a"), terminating},
+		{"a Fence of another epoch", "going", "Fence", "fences", fence("active", "m", 2, "a"), terminating},
 		{"a Fence of an earlier assignment of the name", "going", "Fence", "fences", fence("active", "m", 1, "a0"), terminating},
 		{"a Fence of an assignment that does not name it", "going", "Fence", "fences", fence("active", "m", 1, ""), terminating},
 		{"a Fence whose instance cannot be read", "going", "Fence", "fences", fence("broken", "m", 1, ""), internal},

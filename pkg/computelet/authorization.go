@@ -19,27 +19,19 @@ import (
 )
 
 // A volume grant's connection carries no credential. The credential is the
-// volume grant copy's status.authorization: its provider's permission for one
-// binding of the grant to one host incarnation, which the broker delivers to
-// the copy only while the instance is bound there. A cell binds an instance
-// to one host incarnation at most once, so the incarnation tells which
-// binding revision it is; the cell itself never sees the revision central
-// counts. An execution's bindings the cell counts itself (see authorizedNow).
+// volume grant's status.authorization: its provider's permission for one
+// binding of the grant to one host incarnation. The cell counts the bindings.
 
-// authorizedOn reports whether va carries its provider's permission for
-// host: this computelet's own incarnation, by name, UID and generation. For an execution
-// it is not enough (see authorizedNow).
-func authorizedOn(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) bool {
-	a := va.Status.Authorization
-	return a != nil && host.GetUid() != "" && a.HostRef == runtimev1alpha1.HostReference{Name: host.GetName(), UID: types.UID(host.GetUid()), Generation: host.GetGeneration()}
-}
-
-// authorized reports whether va permits its Stage for inst on host now.
+// authorized reports whether va permits its Stage for inst on host now: its
+// provider's permission is for host, this computelet's own incarnation by name, UID and
+// generation, and of the revision that the cell binds the grant at now
+// (status.hostBinding), which is inst's binding to host. An authorization can be of an
+// earlier one.
 func authorized(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance, host *corev1alpha1.HostIncarnation) bool {
-	if isExecution(inst) {
-		return authorizedNow(va, inst, host)
-	}
-	return authorizedOn(va, host)
+	a, b := va.Status.Authorization, va.Status.HostBinding
+	here := runtimev1alpha1.HostReference{Name: host.GetName(), UID: types.UID(host.GetUid()), Generation: host.GetGeneration()}
+	return a != nil && b != nil && here.UID != "" && a.HostRef == here && b.HostRef == here && b.Revision == a.BindingRevision &&
+		b.InstanceUID == inst.UID && b.MachineEpoch == inst.Spec.Epoch
 }
 
 // waitForAuthorization is a Stage not made, as nothing permits it yet: the

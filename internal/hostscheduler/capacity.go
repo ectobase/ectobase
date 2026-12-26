@@ -315,9 +315,8 @@ func receives(inst *runtimev1alpha1.MachineInstance) bool {
 // spec §3.2): none of its siblings' hosts, nor a host that rejected it for
 // want of room (RejectedHosts); and, for one that receives a guest, only a
 // host that can receive a live migration from its source's group (see
-// MigrationCompatible), and only the host its targetHostRef names, if it
-// names one. An execution's targetHostRef (an offline migration's
-// hint) is a preference, which Place honours.
+// MigrationCompatible). An execution's targetHostRef is a preference, which
+// Place honours.
 func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
 	target := receives(inst)
 	rejected := RejectedHosts(inst)
@@ -325,7 +324,6 @@ func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings 
 	for _, h := range hosts {
 		switch {
 		case siblings.Has(h.Name), rejected.Has(h.Name):
-		case target && inst.Spec.TargetHostRef != nil && inst.Spec.TargetHostRef.Name != h.Name:
 		case target && !MigrationCompatible(h, inst.Spec.MigrationGroup):
 		default:
 			out = append(out, h)
@@ -335,15 +333,13 @@ func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings 
 }
 
 // Place returns the host to bind inst to among hosts, given its siblings'
-// hosts (see Eligible, Choose), and false if there is none. A live target's
-// host hint is a requirement: an attempt that finds no target rolls back. An
-// execution's hint is a preference: the hint host if it is eligible
-// and has room, else any. That instance is an offline migration's new epoch,
-// whose source is stopped and fenced: a hint naming a full or missing host
-// must not strand it.
+// hosts (see Eligible, Choose), and false if there is none. An execution's
+// targetHostRef is a preference: that host if it is eligible and has room, else
+// any. The epoch before it has ended: a hint naming a full or missing host must
+// not strand it. No other instance has one.
 func Place(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) (string, bool) {
 	eligible := Eligible(hosts, inst, siblings)
-	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget {
+	if ref := inst.Spec.TargetHostRef; ref != nil {
 		for _, h := range eligible {
 			if h.Name == ref.Name {
 				if name, ok := Choose([]HostInfo{h}, inst.Spec.Class.Resources); ok {
@@ -370,9 +366,6 @@ func MigrationCompatible(h HostInfo, group string) bool {
 // the group. It is "" for any other instance, or when a host is compatible
 // (room is then the question, NoFitMessage's).
 func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) string {
-	if ref := inst.Spec.TargetHostRef; ref != nil {
-		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return h.Name != ref.Name })
-	}
 	if !receives(inst) || slices.ContainsFunc(hosts, func(h HostInfo) bool {
 		return MigrationCompatible(h, inst.Spec.MigrationGroup)
 	}) {
@@ -399,9 +392,6 @@ func NoFitMessage(inst *runtimev1alpha1.MachineInstance, cell string) string {
 	msg := fmt.Sprintf("no live host of cell %s has room for class %s", cell, inst.Spec.Class.Name)
 	if receives(inst) {
 		msg += fmt.Sprintf(" among the live-migration hosts of migration group %q", inst.Spec.MigrationGroup)
-	}
-	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
-		msg += fmt.Sprintf(" on host %s, which the migration asks for", ref.Name)
 	}
 	if hint := RejectedHint(inst, cell); hint != "" {
 		msg += "; " + hint

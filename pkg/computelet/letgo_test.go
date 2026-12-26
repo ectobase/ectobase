@@ -50,11 +50,6 @@ func (h *harness) wantSaid(t *testing.T, volume string, revision int64, want cor
 	}
 }
 
-// ofNoAssignment: a grant that central made for this host.
-func ofNoAssignment(va *runtimev1alpha1.VolumeAttachment) {
-	va.Labels[runtimev1alpha1.LabelCentralUID], va.Spec.AssignmentRef = "cv-"+va.Name, nil
-}
-
 // unbound: no binding is recorded.
 func unbound(va *runtimev1alpha1.VolumeAttachment) { va.Status.HostBinding = nil }
 
@@ -164,26 +159,9 @@ func TestReleaseOfAVolumeHeldAfterItsInstance(t *testing.T) {
 	}
 }
 
-// Bound here or not is not known before the broker brought the last binding: the
-// copy, and with it the instance, stays held.
-func TestReleaseWaitsForTheBinding(t *testing.T) {
-	h := neverRealized(t, connected, unauthorized, unbound, ofNoAssignment)
-	h.reconcileOK(t)
-	if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
-		t.Fatal("web.root was let go before its binding is known")
-	}
-	if n := h.calls.count(unstageMethod); n != 0 {
-		t.Fatalf("%d Unstage calls without a binding", n)
-	}
-	h.mu.Lock()
-	for _, obj := range h.applied {
-		if inst, ok := obj.(*runtimeac.MachineInstanceApplyConfiguration); ok && inst.Status == nil {
-			t.Error("the instance was let go before its volume")
-		}
-	}
-	h.mu.Unlock()
-
-	h = neverRealized(t, connected, unauthorized, unbound, terminatingVolume)
+// Without a binding to this host nothing was ever authorized here.
+func TestAGrantNeverBoundHereIsLetGoWithoutAWord(t *testing.T) {
+	h := neverRealized(t, connected, unauthorized, unbound)
 	h.reconcileOK(t)
 	if st, dropped := h.said(t, "web.root", 1); st != nil || !dropped {
 		t.Fatalf("said %v, finalizer dropped %v; want a grant never bound here let go without a word", st, dropped)
