@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -26,6 +27,8 @@ import (
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -50,7 +53,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		d.Plugin(ctx, plugin)
 	})
 
-	// served is a cell with its broker and what runs in it.
+	// served is a cell with its broker, what runs in it, and its host h1.
 	type served struct {
 		// address is one of the cell's host range.
 		address string
@@ -65,6 +68,9 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		s.stop = testenv.StartBroker(s.cell, central.Scheme(), broker.Config{Cell: s.name, CentralConfig: s.cfg, DisableHealthReports: true, HeartbeatDuration: 4 * time.Second})
 		DeferCleanup(s.stop)
 	}
+	room := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}
+	// serve returns once h1 is ready for an execution: a cell without such a host gives a
+	// Machine back to central at once.
 	serve := func(ctx context.Context, opts ...testenv.CellOption) *served {
 		GinkgoHelper()
 		s := &served{name: uniq("cell-dg"), cell: testenv.StartCell(opts...)}
@@ -81,6 +87,24 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		s.runs = testenv.StartCellDelegates(ctx, s.cell, plugin, runtimev1alpha1.VolumePoolEnforcer(pool))
 		DeferCleanup(testenv.StartCellControllers(s.cell, testenv.CellScheme()))
 		start(s)
+
+		s.runs.RunOn(ctx, "h1", s.address, room, plugin)
+		h, err := testenv.HostRef(ctx, s.local, "h1")
+		Expect(err).NotTo(HaveOccurred())
+		cc.Status.Hosts = []computev1alpha1.CellHost{{Name: h.Name, UID: h.UID, Generation: h.Generation, Addresses: []string{s.address}}}
+		cc.Status.Providers = []computev1alpha1.CellProvider{{Kind: cellproviders.KindVolumePool, Name: pool, UID: "pool-uid"},
+			{Kind: cellproviders.KindNetworkPlugin, Name: plugin, UID: "plugin-uid"}}
+		for _, r := range cellproviders.Reports(cc) {
+			Expect(central.Create(ctx, &r)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(central.Delete(ctx, &r))).To(Succeed()) })
+		}
+		s.runs.SchedulerPlaces(ctx)
+		Eventually(func(g Gomega) {
+			l := &runtimev1alpha1.HostProviderStatusList{}
+			g.Expect(s.local.List(ctx, l)).To(Succeed())
+			g.Expect(hosteligibility.Serves(runtimev1alpha1.ProviderVolumePool, pool, sets.New(h.UID), l.Items)).To(BeTrue(), "%+v", l.Items)
+			g.Expect(hosteligibility.Serves(runtimev1alpha1.ProviderNetworkPlugin, plugin, sets.New(h.UID), l.Items)).To(BeTrue(), "%+v", l.Items)
+		}).WithTimeout(30 * time.Second).Should(Succeed())
 		return s
 	}
 
@@ -213,11 +237,9 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 			g.Expect(gone(central, obj)()).To(BeTrue())
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 	}
-	room := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}
 
 	It("is delivered once it is Active, runs, and central shows its current execution", func(ctx SpecContext) {
 		s := serve(ctx)
-		s.runs.RunOn(ctx, "h1", s.address, room, plugin)
 		m := delegate(ctx, s)
 		shows(m, 1, runtimev1alpha1.InstanceStateRunning)
 		// The record and the execution are two objects: either may be seen first.
@@ -291,7 +313,6 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 
 	It("loses a volume and an interface while it runs, each only once the cell let go of it", func(ctx SpecContext) {
 		s := serve(ctx)
-		s.runs.RunOn(ctx, "h1", s.address, room, plugin)
 		m := delegate(ctx, s)
 		shows(m, 1, runtimev1alpha1.InstanceStateRunning)
 		x := execution(Default, m, 1)

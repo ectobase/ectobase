@@ -84,7 +84,9 @@ func StartCellDelegates(ctx context.Context, cell *Cell, enforcers ...string) *C
 
 // RunOn registers Host name, with address, room for resources and the network
 // plugins plugins, keeps its Lease renewed, and binds every execution to it,
-// which then reports Running, or Stopped once it is powered off.
+// which then reports Running, or Stopped once it is powered off. Where the cell's
+// scheduler runs, call SchedulerPlaces too: otherwise the scheduler may say first that no
+// host is ready, and the cell gives the Machine back.
 func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resources corev1.ResourceList, plugins ...string) {
 	host, err := client.New(d.cell.HostConfig(name, net.ParseIP(address)), client.Options{Scheme: CellScheme()})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
