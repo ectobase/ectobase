@@ -28,6 +28,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // FieldManager is the projection's field manager: ComputeCell
@@ -150,8 +151,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	vas := &runtimev1alpha1.VolumeAttachmentList{}
 	nas := &runtimev1alpha1.NetworkAttachmentList{}
 	fences := &runtimev1alpha1.FenceList{}
-	for _, l := range []client.ObjectList{pools, plugins, vas, nas} {
+	for _, l := range []client.ObjectList{pools, plugins} {
 		if err := r.List(ctx, l); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	for _, l := range []client.ObjectList{vas, nas} {
+		if err := r.List(ctx, l, byCell.Is(cc.Name)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -189,9 +195,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
+// byCell finds the grants that name a cell in spec.cellRef.
+var byCell = index.Index{Name: "cellproviders/cell", Of: func(obj client.Object) []string {
+	var ref *runtimev1alpha1.CellObjectReference
+	switch g := obj.(type) {
+	case *runtimev1alpha1.VolumeAttachment:
+		ref = g.Spec.CellRef
+	case *runtimev1alpha1.NetworkAttachment:
+		ref = g.Spec.CellRef
+	}
+	if ref == nil {
+		return nil
+	}
+	return []string{ref.Name}
+}}
+
 // SetupWithManager registers the reconciler: a change of any input
 // projects every cell again (cells are few).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := byCell.Add(mgr.GetFieldIndexer(), &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+		return err
+	}
 	all := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		cells := &computev1alpha1.ComputeCellList{}
 		if err := r.List(ctx, cells); err != nil {
