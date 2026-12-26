@@ -20,7 +20,6 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -79,45 +78,26 @@ var _ = Describe("hostwatch", func() {
 		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), obj)).To(Succeed())
 	}
 
-	// newCopy creates an instance copy named name bound to host, held by the
-	// computelet's finalizer. Each copy is of its own Machine (m-<name>):
-	// two copies of a Machine never share a host. Its interface eth0 has no grant.
-	// It is bound to an incarnation that is gone, unless uid names one. A spec that
-	// needs the grants too makes an execution (newExecution).
-	newCopy := func(name, host string, uid ...types.UID) *runtimev1alpha1.MachineInstance {
+	// newPlace creates central's instance <machine>.e1, which holds a place on host for a move,
+	// held by the computelet's finalizer. Each is of its own Machine, as two
+	// instances of a Machine never share a host.
+	//
+	// The hostwatch treats whatever is bound to a host alike, and nothing else in the
+	// suite acts on a place: a spec of what the hostwatch does on its own needs no more.
+	// An execution (newExecution) has grants, and the cell's controllers recover it.
+	newPlace := func(machine, host string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: machine + ".e1", Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-" + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: append(uid, "host-uid")[0], Generation: "x"},
-				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+				MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)},
+				Epoch:      1, Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{},
+				Class:   runtimev1alpha1.InstanceClass{Name: "small"},
+				HostRef: &runtimev1alpha1.HostReference{Name: host}, // of its current incarnation
 			},
 		}
 		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
 		hold(inst)
 		return inst
-	}
-
-	copyMeta := func(inst *runtimev1alpha1.MachineInstance, name string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: inst.Spec.HostRef.Name},
-			Annotations: testenv.HostUIDAnnotation(inst),
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
-				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}}
-	}
-	// newVolumeCopy creates the grant copy of inst's volume, held for its host.
-	newVolumeCopy := func(inst *runtimev1alpha1.MachineInstance, volume string) *runtimev1alpha1.VolumeAttachment {
-		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: copyMeta(inst, inst.Name+"."+volume),
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: volume}, InstanceName: inst.Name, InstanceUID: inst.UID,
-				Volume: volume, Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
-		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed()) // held with its label
-		return va
 	}
 
 	lostOf := func(g Gomega, host string) *metav1.Condition {
@@ -156,7 +136,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("changes nothing while a Lease expires and is renewed within the grace period", func() {
 		h := newHost("a")
-		newCopy("web.e1", h)
+		newPlace("web", h)
 		renew(h, 0, 1)
 		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(1500 * time.Millisecond).Should(Succeed())
 
@@ -174,8 +154,8 @@ var _ = Describe("hostwatch", func() {
 		renew(other, 0, 40)
 		beats := time.NewTicker(500 * time.Millisecond)
 		DeferCleanup(beats.Stop)
-		newCopy("web.e1", h)
-		newCopy("db.e1", other)
+		newExecution(ctx, ns.Name, "web", h)
+		newExecution(ctx, ns.Name, "db", other)
 		renew(h, 10*time.Second, 5)
 
 		Eventually(func(g Gomega) {
@@ -188,7 +168,7 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLeaseExpired))
-			r, generation := recoveryOf(g, "web.e1")
+			r, generation := recoveryOf(g, "web.e2")
 			g.Expect(r).NotTo(BeNil())
 			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
@@ -196,7 +176,7 @@ var _ = Describe("hostwatch", func() {
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(isLost(g, other)).To(BeFalse())
-			r, _ := recoveryOf(g, "db.e1")
+			r, _ := recoveryOf(g, "db.e2")
 			g.Expect(r).To(BeNil(), "an instance on a live host is left alone")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
@@ -227,8 +207,7 @@ var _ = Describe("hostwatch", func() {
 		h := newHost("d")
 		says(h, "x", "")
 		renew(h, 10*time.Second, 5)
-		uid := hostOf(Default, h).UID
-		mine, elsewhere := newCopy("mine", h, uid), newCopy("elsewhere", h, uid)
+		mine, elsewhere := newPlace("mine", h), newPlace("elsewhere", h)
 		Eventually(func(g Gomega) {
 			g.Expect(isLost(g, h)).To(BeTrue())
 			for _, inst := range []*runtimev1alpha1.MachineInstance{mine, elsewhere} {
@@ -305,14 +284,14 @@ var _ = Describe("hostwatch", func() {
 				h := newHost(name)
 				says(h, "x", "")
 				beat(h)
-				newCopy("vm-"+name, h, hostOf(Default, h).UID)
+				newPlace("vm-"+name, h)
 				hosts = append(hosts, h)
 			}
 			return hosts
 		}
 		asked := func(name string) *metav1.Condition {
 			GinkgoHelper()
-			c, _ := recoveryOf(Default, "vm-"+name)
+			c, _ := recoveryOf(Default, "vm-"+name+".e1")
 			return c
 		}
 		held := HaveValue(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", runtimev1alpha1.ReasonHostsLost)))
@@ -417,7 +396,7 @@ var _ = Describe("hostwatch", func() {
 		It("says so over a request of the computelet, and leaves room for it when the host returns", func() {
 			hosts := four()
 			a, inst := hosts[0], &runtimev1alpha1.MachineInstance{}
-			Expect(pool.Get(ctx, key("vm-many-a"), inst)).To(Succeed())
+			Expect(pool.Get(ctx, key("vm-many-a.e1"), inst)).To(Succeed())
 			Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).
 				WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).
 					WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonTerminated).WithMessage("the computelet's").
@@ -518,7 +497,7 @@ var _ = Describe("hostwatch", func() {
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
 		_, err := testenv.EnsureRecord(ctx, pool, host)
 		Expect(err).NotTo(HaveOccurred())
-		current := newCopy("db.e1", h)
+		current := newPlace("db", h)
 		Consistently(func(g Gomega) {
 			c, _ := recoveryOf(g, "db.e1")
 			g.Expect(c).To(BeNil(), "the new incarnation's copy")
@@ -529,7 +508,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("finds a copy of an old incarnation when it starts with the Host already recreated", func() {
 		h := newHost("s2")
-		old := newCopy("web.e1", h)
+		old := newPlace("web", h)
 		recreate(h)
 		r := &hostwatch.Reconciler{Client: pool, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
@@ -541,7 +520,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("decides Lost only from a Lease of the Host's current incarnation", func() {
 		h := newHost("t")
-		newCopy("web.e1", h)
+		newPlace("web", h)
 		recreate(h)
 		By("the old incarnation's Lease, long expired: no evidence for the new one")
 		Expect(pool.Apply(ctx, coordinationv1ac.Lease(h, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
@@ -617,7 +596,7 @@ var _ = Describe("hostwatch", func() {
 		By("a Host the hostwatch declared Lost, which still holds a copy bound to it")
 		lostHost := newHost("ncl")
 		// Bound before the Host is Lost: a Lost Host takes no reservation.
-		onLost := newCopy("db.e1", lostHost)
+		onLost := newPlace("db", lostHost)
 		lost := runtimeac.Host(lostHost).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonLeaseExpired).
 			WithMessage("lost").WithLastTransitionTime(metav1.Now())))
@@ -676,7 +655,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("declares a host Lost at its Lease's expiry plus grace, with no further event", func() {
 		h := newHost("g")
-		newCopy("web.e1", h)
+		newPlace("web", h)
 		renew(h, 0, 1)
 		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeFalse()) }).WithTimeout(2 * time.Second).Should(Succeed())
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(4 * time.Second).Should(Succeed())
@@ -684,7 +663,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("keeps a host live whose computelet's clock lags far behind, as long as it renews", func() {
 		h := newHost("h")
-		newCopy("web.e1", h)
+		newPlace("web", h)
 		// Renewed every 200ms for a second each, by a clock three hours
 		// behind: every renewTime is long past by the local clock.
 		rctx, stop := context.WithCancel(ctx)
@@ -721,7 +700,7 @@ var _ = Describe("hostwatch", func() {
 	// hours ahead of every clock delays nothing.
 	It("declares a host Lost whose computelet's clock runs far ahead once it stops renewing, having marked the Lease it saw unrenewed", func() {
 		h := newHost("ahead")
-		newCopy("web.e1", h)
+		newPlace("web", h)
 		renew(h, -3*time.Hour, 1)
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(4 * time.Second).Should(Succeed())
 		host, lease := &runtimev1alpha1.Host{}, &coordinationv1.Lease{}
@@ -799,7 +778,7 @@ var _ = Describe("hostwatch", func() {
 	It("keeps the foregroundDeletion finalizer of a deleted copy when it releases a deleted Host's copies", func() {
 		h := newHost("p")
 		renew(h, 0, 40)
-		inst := newCopy("web.e1", h)
+		inst := newPlace("web", h)
 		Expect(pool.Get(ctx, key(inst.Name), inst)).To(Succeed())
 		patch := client.MergeFrom(inst.DeepCopy())
 		inst.Finalizers = append(inst.Finalizers, metav1.FinalizerDeleteDependents)
@@ -826,7 +805,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("asks again for the recovery of a copy whose generation moved on", func() {
 		h := newHost("k")
-		inst := newCopy("web.e1", h)
+		inst := newPlace("web", h)
 		renew(h, 0, 1)
 		var first int64
 		Eventually(func(g Gomega) {
@@ -852,7 +831,7 @@ var _ = Describe("hostwatch", func() {
 	// Its end waits until its host let go of it, which a lost one never does.
 	It("asks for the recovery of a copy being deleted", func() {
 		h := newHost("l")
-		terminating := newCopy("old.e1", h)
+		terminating := newPlace("old", h)
 		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the computelet's finalizer
 		renew(h, 0, 1)
 		Eventually(func(g Gomega) {
@@ -869,8 +848,8 @@ var _ = Describe("hostwatch", func() {
 		// Expired for a while, but not Lost yet: the hostwatch saw the Lease
 		// only now, so it waits a whole Lease duration plus grace.
 		renew(h, 10*time.Second, 5)
-		inst := newCopy("web.e1", h)
-		terminating := newCopy("old.e1", h)
+		inst := newPlace("web", h)
+		terminating := newPlace("old", h)
 		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the computelet's finalizer
 		Expect(isLost(Default, h)).To(BeFalse())
 
@@ -912,10 +891,10 @@ var _ = Describe("hostwatch", func() {
 	It("upgrades another writer's recovery request to HostLost and releases a deleted Host's copies", func() {
 		h := newHost("q")
 		renew(h, 0, 40)
-		terminated := newCopy("dead.e1", h)
-		rebind := newCopy("net.e1", h)
-		heldBack := newCopy("held.e1", h)
-		inst := newCopy("web.e1", h)
+		terminated := newPlace("dead", h)
+		rebind := newPlace("net", h)
+		heldBack := newPlace("held", h)
+		inst := newPlace("web", h)
 		requestedBy(terminated, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
 		requestedBy(rebind, metav1.ConditionTrue, runtimev1alpha1.ReasonBindingChanged)
 		requestedBy(heldBack, metav1.ConditionFalse, runtimev1alpha1.ReasonTerminated)
@@ -932,7 +911,7 @@ var _ = Describe("hostwatch", func() {
 
 	It("upgrades a stale-generation Terminated request to HostLost when the host is Lost", func() {
 		h := newHost("r")
-		inst := newCopy("web.e1", h)
+		inst := newPlace("web", h)
 		requestedBy(inst, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
 		By("moving the copy's generation on, so the computelet's request is stale")
 		live := &runtimev1alpha1.MachineInstance{}
@@ -953,10 +932,10 @@ var _ = Describe("hostwatch", func() {
 	It("skips a grant copy the cell will not release, and releases the rest of a deleted Host's copies", func() {
 		h := newHost("s")
 		renew(h, 0, 40)
-		inst := newCopy("web.e1", h)
-		va := newVolumeCopy(inst, "data")
-		By("a held grant copy the cell refuses to release, as not this Host's")
-		stray := newVolumeCopy(inst, "stray")
+		x := newExecution(ctx, ns.Name, "web", h, "data", "stray")
+		inst, va := x.inst, x.va
+		// The cell refuses to release this one, as not this Host's.
+		stray := x.vas[1]
 
 		// A hostwatch that sees the Host gone (the suite's own does not: the
 		// Host is there; a copy can no longer be held without naming its host,
@@ -978,15 +957,15 @@ var _ = Describe("hostwatch", func() {
 		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred(), "a copy the cell will not release is skipped")
 		for _, obj := range []client.Object{inst, va} {
-			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released", obj.GetName())
+			released(Default, obj)
 		}
-		Expect(finalizersOf(Default, stray)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "left for the operator")
+		Expect(finalizersOf(Default, stray)).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "left for the operator")
 	})
 
 	It("asks for recovery before it releases a deleted Host's copies, by what the apiserver shows", func() {
 		h := newHost("o")
 		renew(h, 0, 40)
-		inst := newCopy("web.e1", h)
+		inst := newPlace("web", h)
 		// A hostwatch whose cache shows the Host gone and no copy bound to it.
 		r := &hostwatch.Reconciler{
 			Client:         emptyCache{Client: pool, goneHost: h},
@@ -1099,26 +1078,26 @@ var _ = Describe("hostwatch", func() {
 	}{
 		{"an unreadable election Lease", fencingtoken.Retry(errors.New("the cell could not read the election Lease: retry later"))},
 		{"an expired election Lease", fencingtoken.Retry(fmt.Errorf("%w at 12:00", fencingtoken.ErrExpired))},
-		{"a stale token", fencingtoken.Refusal(runtimev1alpha1.Resource("volumeattachments"), "web.e1.data",
+		{"a stale token", fencingtoken.Refusal(runtimev1alpha1.Resource("volumeattachments"), "web.e2.data",
 			fmt.Errorf("%w: the election Lease is held by %q since transition %d", fencingtoken.ErrStale, "other", 3))},
 	} {
 		It("retries a grant copy's release the cell answers with "+tc.name+", and keeps the instance held until it went", func() {
 			h := newHost("f")
-			inst := newCopy("web.e1", h)
-			va, other := newVolumeCopy(inst, "data"), newVolumeCopy(inst, "other")
+			x := newExecution(ctx, ns.Name, "web", h, "data", "other")
+			inst, va, other := x.inst, x.va, x.vas[1]
 			// A hostwatch that sees the Host gone (the suite's own does not:
 			// the Host is there) and whose first release of va the cell answers so.
 			failing := &failingRelease{Client: pool, goneHost: h, grant: va.Name, answer: tc.answer, times: 1}
 			r := &hostwatch.Reconciler{Client: failing, APIReader: failing, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).To(HaveOccurred(), "the release is retried")
-			Expect(finalizersOf(Default, va)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
+			Expect(finalizersOf(Default, va)).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 			Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet),
 				"the instance stays held, so its grant copies are found again")
 			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).NotTo(HaveOccurred())
 			for _, obj := range []client.Object{inst, va, other} {
-				Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released once the cell answers", obj.GetName())
+				released(Default, obj) // once the cell answers
 			}
 		})
 	}
