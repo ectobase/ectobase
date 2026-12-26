@@ -414,10 +414,22 @@ func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
 // volumes outlive the Machine, so the guest gets to write what it holds in
 // memory. It reports whether that is still to be waited for: no time ends the
 // wait, but the loss of the host does, and the end of the revocation, which
-// central's Fence of the whole range brings. The guest of a live migration that does not go on
-// here yet cannot be told to stop, whosever it is by now: it stands still, and just goes.
+// central's Fence of the whole range brings.
+//
+// While a live migration has the say about the guest, its host powers nothing off
+// (computelet.MigrationHolds, NeedsPromote). A guest that left, or that was not taken over
+// here, just goes. So does any other one if the assignment is deleted: its Machine is too, or
+// the VM is another cell's, and nobody waits for the migration (docs/operations.md, "Deleting
+// a Machine"). If central only ends it, as for an offline move, the VM goes on elsewhere, and
+// it may run here after all, as central goes by what the cell said last. So the migration is
+// settled first: the order to send the guest is taken back, or the host promotes the guest
+// that came. Then it stops.
 func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (stopping bool, next outcome, err error) {
 	if x == nil || receives(x) || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
+		return false, waits, nil
+	}
+	sent, deleted := handOff(x), !s.asg.DeletionTimestamp.IsZero()
+	if sent == lifecycle.OutcomeSucceeded || deleted && (sent != lifecycle.OutcomeNone || !goesOn(x)) {
 		return false, waits, nil
 	}
 	switch gone, err := r.hostLost(ctx, x.Spec.HostRef); {
@@ -426,6 +438,11 @@ func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 	case gone:
 		return false, waits, nil
 	}
+	if sent != lifecycle.OutcomeNone {
+		if next, err := r.tell(ctx, x, x.Spec.Migration.TargetEndpoint, x.Spec.Migration.AttemptID, true); err != nil || next != waits {
+			return true, next, err
+		}
+	}
 	if x.Spec.Power == runtimev1alpha1.PowerOff {
 		return true, waits, nil
 	}
@@ -433,4 +450,19 @@ func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 	x.Spec.Power = runtimev1alpha1.PowerOff
 	next, err = done(r.Update(ctx, x), "powering off the execution "+x.Name)
 	return true, next, err
+}
+
+// handOff is what became of the guest that x's host was told to send, OutcomeNone if it was
+// not told to.
+func handOff(x *runtimev1alpha1.MachineInstance) lifecycle.Outcome {
+	m := x.Spec.Migration
+	if m == nil || m.TargetEndpoint == "" {
+		return lifecycle.OutcomeNone
+	}
+	return lifecycle.HandOffOutcome(m.TargetEndpoint, m.AttemptID, x)
+}
+
+// goesOn: x's guest did not come by a live migration, or its host promoted it.
+func goesOn(x *runtimev1alpha1.MachineInstance) bool {
+	return received(x) == nil || meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionPromoted)
 }
