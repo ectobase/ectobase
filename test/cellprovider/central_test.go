@@ -414,7 +414,8 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 		x.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: c.asg.Name, UID: c.asg.UID, GrantUID: c.eth0.UID}
 		// Central takes it only for an instance that is no assignment.
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: c.ns, Name: "web.e6"}, Spec: *c.asg.Spec.DeepCopy()}
-		inst.Spec.Epoch, inst.Spec.Role, inst.Spec.Delegation = machGen+1, runtimev1alpha1.RoleActive, nil
+		inst.Spec.Epoch, inst.Spec.Role, inst.Spec.Delegation = machGen+1, runtimev1alpha1.RoleExecution, nil
+		inst.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: c.asg.Name, UID: c.asg.UID}
 		Expect(central.Create(ctx, inst)).To(Succeed())
 		x.Spec.InstanceName, x.Spec.InstanceUID = inst.Name, inst.UID
 		Expect(central.Create(ctx, x)).To(Succeed())

@@ -347,8 +347,7 @@ var _ = Describe("central isolation of cells", func() {
 		By("the grant of an earlier incarnation, whose name a new instance on another cell holds")
 		old := placed(ctx, a, uniq("db"))
 		og := volumeGrant(ctx, old, uniq("va"))
-		Expect(central.Delete(ctx, old)).To(Succeed())
-		Eventually(func() bool { return apierrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(old), old)) }).Should(BeTrue())
+		Expect(testenv.EndAssignment(ctx, central, old)).To(Succeed())
 		placed(ctx, b, old.Name)
 		got := &runtimev1alpha1.VolumeAttachment{}
 		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(og), got)).To(Succeed(), "the cell holding it still sees it, to release it")

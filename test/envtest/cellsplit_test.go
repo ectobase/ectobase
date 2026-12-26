@@ -229,7 +229,7 @@ func startSplitCell(ctx context.Context, failoverCell string, hostNames []string
 	}
 
 	By("a filler instance bound to " + hostNames[1] + ": the cell has exactly one free slot, on " + hostNames[0])
-	filler := failoverInstance("failover-filler", "filler", failoverCell)
+	filler := failoverInstance("failover-filler", "filler.e1", failoverCell)
 	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid", Generation: "x"}
 	filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
 	Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
@@ -294,7 +294,7 @@ var _ = Describe("the cell split", Ordered, func() {
 		expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler}, l)).To(Succeed())
 		return l
 	}
-	fillerKey := client.ObjectKey{Namespace: "failover-filler", Name: "filler"}
+	fillerKey := client.ObjectKey{Namespace: "failover-filler", Name: "filler.e1"}
 	// noop writes the filler instance unchanged as c: a merge patch of
 	// nothing, which every check but the token's admits.
 	noop := func(ctx context.Context, c client.Client) error {
@@ -359,7 +359,7 @@ var _ = Describe("the cell split", Ordered, func() {
 			}},
 			{"merge patch", noop},
 			{"JSON patch", func(ctx context.Context, c client.Client) error {
-				return c.Patch(ctx, filler(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/metadata/name","value":"filler"}]`)))
+				return c.Patch(ctx, filler(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/metadata/name","value":"`+fillerKey.Name+`"}]`)))
 			}},
 			{"apply", func(ctx context.Context, c client.Client) error {
 				return c.Patch(ctx, filler(), client.RawPatch(types.ApplyPatchType, apply), client.FieldOwner("test-fencing"))
@@ -412,7 +412,7 @@ var _ = Describe("the cell split", Ordered, func() {
 			Name: "uid-check", UID: chosen}}
 		Expect(admin.Create(ctx, l)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, l)).To(Succeed()) })
-		inst := failoverInstance("uid-check", "uid-check", "cell-elsewhere")
+		inst := failoverInstance("uid-check", "uid-check.e1", "cell-elsewhere")
 		inst.UID = chosen
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) { Expect(admin.Delete(ctx, inst)).To(Succeed()) })
@@ -436,18 +436,21 @@ var _ = Describe("the cell split", Ordered, func() {
 	})
 })
 
-// failoverInstance is an unbound instance copy name of one cpu in ns, on
-// cell.
+// failoverInstance is the copy of one of central's places in ns on cell, of one cpu and
+// unbound: name is <machine>.e1.
 func failoverInstance(ns, name, cell string) *runtimev1alpha1.MachineInstance {
+	machine := strings.TrimSuffix(name, ".e1")
+	uid := "m-" + ns + "-" + machine
 	return &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: cell,
 			// A copy is reserved by its Machine (sibling exclusion).
-			runtimev1alpha1.LabelMachineUID: "m-" + ns + "-" + name}},
+			runtimev1alpha1.LabelMachineUID: uid}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + ns + "-" + name)},
-			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
-			Power:      runtimev1alpha1.PowerOn,
+			MachineRef:  runtimev1alpha1.MachineReference{Name: machine, UID: types.UID(uid)},
+			Epoch:       1,
+			Role:        runtimev1alpha1.RoleReservation,
+			Reservation: &runtimev1alpha1.InstanceReservation{},
+			Power:       runtimev1alpha1.PowerOn,
 			Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
@@ -533,7 +536,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	By("a leading cell scheduler whose binds of a are held on their way, and a follower")
 	var leaseHeld atomic.Bool
 	leaderGate := newGate(func(r *http.Request) bool {
-		return writeTo("a")(r) || (leaseHeld.Load() && strings.Contains(r.URL.Path, "/leases/"+policy.LeaseScheduler))
+		return writeTo("a.e1")(r) || (leaseHeld.Load() && strings.Contains(r.URL.Path, "/leases/"+policy.LeaseScheduler))
 	})
 	cleanups = append(cleanups, leaderGate.release)
 	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
@@ -548,7 +551,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	// answered: its bind, and the NoFit it may write first, while it does not know the
 	// host yet. a is then still unwritten, its resourceVersion matches, the Host is
 	// there, and only the fencing token can refuse the late bind.
-	followerGate := newGate(writeToAny("a"))
+	followerGate := newGate(writeToAny("a.e1"))
 	cleanups = append(cleanups, followerGate.release)
 	followerOpts.Config = cellEnv.SchedulerConfig()
 	followerOpts.Config.Wrap(followerGate.wrap)
@@ -564,7 +567,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	cleanups = append(cleanups, follower.Stop)
 
 	By("the leader binds a to " + free + ": its write is held")
-	newInstance("a")
+	newInstance("a.e1")
 	Eventually(leaderGate.holding.Load).Should(BeNumerically(">=", 1))
 
 	By("the leader's election Lease requests are held: it loses the lead, the follower takes over")
@@ -575,14 +578,14 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 
 	By("the gate opens: the deposed leader's held bind of a arrives")
 	leaderGate.release()
-	Eventually(func() []string { return leaderGate.answersTo("/machineinstances/a") }).ShouldNot(BeEmpty())
-	for _, answer := range leaderGate.answersTo("/machineinstances/a") {
+	Eventually(func() []string { return leaderGate.answersTo("/machineinstances/a.e1") }).ShouldNot(BeEmpty())
+	for _, answer := range leaderGate.answersTo("/machineinstances/a.e1") {
 		Expect(answer).To(MatchRegexp(`^\S+ \S+ 403 .*stale fencing token: the election Lease is held by`),
 			"the deposed leader's late bind is refused for its fencing token")
 	}
 	By("the follower's held write of a goes on")
 	followerGate.release()
-	Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
+	Eventually(hostOf("a.e1")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
 
 	Consistently(func(g Gomega) {
 		on := &runtimev1alpha1.MachineInstanceList{}

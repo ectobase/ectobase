@@ -80,6 +80,26 @@ func NewAssignment(ctx context.Context, c client.Client, namespace, name string,
 	return asg.UID
 }
 
+// EndAssignment deletes the assignment asg and releases what it has on record, as central does
+// at the end of a delegation, so asg is gone then.
+func EndAssignment(ctx context.Context, c client.Client, asg *runtimev1alpha1.MachineInstance) error {
+	if err := c.Delete(ctx, asg); err != nil {
+		return err
+	}
+	cur := &runtimev1alpha1.MachineInstance{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(asg), cur); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if d := cur.Status.Delegation; d != nil {
+		d.Phase, d.Subjects = runtimev1alpha1.DelegationPhaseRevoking, nil
+		if err := c.Status().Update(ctx, cur); err != nil {
+			return err
+		}
+	}
+	cur.Finalizers = nil
+	return c.Update(ctx, cur)
+}
+
 // DelegatedRange is the range of a base grant at epoch.
 func DelegatedRange(epoch int64) *runtimev1alpha1.EpochDelegation {
 	return &runtimev1alpha1.EpochDelegation{UpToEpoch: epoch + runtimev1alpha1.DelegatedEpochs}

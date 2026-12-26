@@ -20,10 +20,14 @@ import (
 var _ = Describe("a finalizer written while its object is deleted, in central", func() {
 	It("holds a grant", func(ctx SpecContext) {
 		inst := placed(ctx, newCell(ctx, "fin"), uniq("fin"))
+		put(ctx, inst, func(s *runtimev1alpha1.DelegatedSubjects) {
+			s.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: "v", Pool: "ssd", UpToEpoch: inst.Spec.Delegation.UpToEpoch}}
+		})
 		testenv.FinalizerHoldsAgainstDelete(ctx, central, func(name string) client.Object {
-			return &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			return &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name,
+				Labels: map[string]string{storagev1alpha1.LabelVolumeUID: "v", storagev1alpha1.LabelVolumePool: "ssd"}},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"},
-					InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+					InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, Delegation: inst.Spec.Delegation}}
 		})
 	})
 

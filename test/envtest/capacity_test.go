@@ -340,7 +340,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 			startGoldenBroker()
 			expectPlaceable()
 		})
-		stray := failoverInstance(ns.Name, "stray", goldenName)
+		stray := failoverInstance(ns.Name, "stray.e1", goldenName)
 		Expect(admin.Create(ctx, stray)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(admin.Delete(ctx, stray)) })
 		ref, err := testenv.HostRef(ctx, admin, hosts[0].name)

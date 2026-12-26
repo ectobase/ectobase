@@ -8,7 +8,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -17,6 +16,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -40,17 +40,11 @@ var _ = Describe("the cell assignment", func() {
 		a := newCell(ctx, "a")
 
 		By("a create of an instance committed to itself")
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("web"), Labels: map[string]string{runtimev1alpha1.LabelCell: a.Name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}, CellRef: a.Ref()},
-		}
+		inst := assignment(a.Ref(), uniq("web"))
 		Expect(apierrors.IsForbidden(a.C.Create(ctx, inst))).To(BeTrue())
 
 		By("an instance central has not committed yet does not exist for it, and it cannot commit it")
-		unplaced := inst.DeepCopy()
-		unplaced.Name, unplaced.Labels, unplaced.Spec.CellRef = uniq("web"), nil, nil
-		Expect(central.Create(ctx, unplaced)).To(Succeed())
+		unplaced := placedOn(ctx, nil, uniq("web"))
 		err := a.C.Get(ctx, client.ObjectKeyFromObject(unplaced), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "an unplaced instance: %v", err)
 		commit := unplaced.DeepCopy()
@@ -61,12 +55,7 @@ var _ = Describe("the cell assignment", func() {
 		Expect(deniedOrGone(a.C.Patch(ctx, unplaced.DeepCopy(), client.RawPatch(types.MergePatchType, patch)))).To(BeTrue(), "a commit by patch")
 
 		By("nor a grant of an uncommitted instance")
-		g := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("va")},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "vol"},
-				InstanceName: unplaced.Name, InstanceUID: unplaced.UID, Volume: "vol", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
-		}
-		Expect(central.Create(ctx, g)).To(Succeed())
+		g := volumeGrant(ctx, unplaced, uniq("va"))
 		err = a.C.Get(ctx, client.ObjectKeyFromObject(g), &runtimev1alpha1.VolumeAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "an unassigned grant: %v", err)
 		Expect(deniedOrGone(a.C.Patch(ctx, g.DeepCopy(), client.RawPatch(types.MergePatchType, patch)))).To(BeTrue(), "an assignment by patch")
@@ -125,27 +114,16 @@ var _ = Describe("the cell assignment", func() {
 		Expect(v.Spec.CellRef).To(Equal(a.Ref()))
 	})
 
-	It("keeps another cell's grants, and the volume credentials in them, from a cell", func(ctx SpecContext) {
+	It("keeps another cell's grants from a cell, and no volume credential in any", func(ctx SpecContext) {
 		a, b := newCell(ctx, "a"), newCell(ctx, "b")
 		instB := placed(ctx, b, uniq("web"))
 		vb := volumeGrant(ctx, instB, uniq("va"))
-		const secret = "cephx-key-of-b"
-		vb.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}, InstanceUID: instB.UID, MachineEpoch: 1}
-		vb.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: vb.Status.HostBinding.HostRef, Credential: []byte(secret)}
-		meta.SetStatusCondition(&vb.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Published"})
-		Expect(central.Status().Update(ctx, vb)).To(Succeed())
-		nb := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("na"), Labels: map[string]string{runtimev1alpha1.LabelCell: b.Name}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: instB.Name, InstanceUID: instB.UID,
-				Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: b.Ref()},
-		}
-		Expect(central.Create(ctx, nb)).To(Succeed())
+		nb := networkGrant(ctx, instB, uniq("na"))
 		Expect(b.C.Get(ctx, client.ObjectKeyFromObject(vb), &runtimev1alpha1.VolumeAttachment{})).To(Succeed(), "its own cell's")
 
 		By("reads: by name, by its own cell's selector and by watch")
 		err := a.C.Get(ctx, client.ObjectKeyFromObject(vb), &runtimev1alpha1.VolumeAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "another cell's volume grant: %v", err)
-		Expect(err.Error()).NotTo(ContainSubstring(secret))
 		err = a.C.Get(ctx, client.ObjectKeyFromObject(nb), &runtimev1alpha1.NetworkAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "another cell's network grant: %v", err)
 		own, err := grantsOf(ctx, a.Cfg, a.Name)
@@ -174,18 +152,22 @@ var _ = Describe("the cell assignment", func() {
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(nb), got)).To(Succeed())
 		Expect(got.Status.Binding).To(BeNil())
 		Expect(got.Finalizers).To(BeEmpty())
+
+		By("a credential is the cell's: central's API takes none, not from central either")
+		host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(vb), vb)).To(Succeed())
+		vb.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: host, InstanceUID: instB.UID, MachineEpoch: 1}
+		vb.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: host, Credential: []byte("key-of-b")}
+		err = central.Status().Update(ctx, vb)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a credential in an assignment's grant: %v", err)
+		Expect(err.Error()).To(ContainSubstring("no host holds an assignment's grant"))
 	})
 
 	It("writes nothing of a grant's status: which host has what stays in the cell", func(ctx SpecContext) {
 		a := newCell(ctx, "a")
 		inst := placed(ctx, a, uniq("web"))
 		v := volumeGrant(ctx, inst, uniq("va"))
-		n := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("na"), Labels: map[string]string{runtimev1alpha1.LabelCell: a.Name}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID,
-				Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: a.Ref()},
-		}
-		Expect(central.Create(ctx, n)).To(Succeed())
+		n := networkGrant(ctx, inst, uniq("na"))
 		host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}
 		bound := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: host, InstanceUID: inst.UID, MachineEpoch: 1}
 
@@ -276,6 +258,7 @@ var _ = Describe("the cell assignment", func() {
 		}).Should(Succeed(), "a's broker releases its grant")
 
 		By("once retired, it is gone for a: no read, no write")
+		Expect(testenv.EndAssignment(ctx, central, e1)).To(Succeed())
 		Eventually(func() bool {
 			return apierrors.IsNotFound(a.C.Get(ctx, client.ObjectKeyFromObject(g1), &runtimev1alpha1.VolumeAttachment{}))
 		}).Should(BeTrue(), "the retired grant")
@@ -298,8 +281,7 @@ var _ = Describe("the cell assignment", func() {
 			GinkgoHelper()
 			cur := &runtimev1alpha1.MachineInstance{}
 			Expect(central.Get(ctx, client.ObjectKeyFromObject(old), cur)).To(Succeed())
-			Expect(central.Delete(ctx, cur)).To(Succeed())
-			Eventually(func() bool { return apierrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(old), cur)) }).Should(BeTrue())
+			Expect(testenv.EndAssignment(ctx, central, cur)).To(Succeed())
 			fresh := placed(ctx, cell, name)
 			Expect(fresh.UID).NotTo(Equal(old.UID))
 			return fresh

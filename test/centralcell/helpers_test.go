@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,11 +22,13 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"go.opendefense.cloud/kit/envtest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/internal/fence"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -140,32 +143,87 @@ func cordon(ctx context.Context, cell string) uint64 {
 	return rv
 }
 
-// placed creates the instance name committed to cell (cellRef, by name and
-// UID, and label).
+// placed creates an assignment committed to cell (cellRef, by name and UID, and label): the
+// first of machine name, or the one of a name with its epoch.
 func placed(ctx context.Context, cell *cellFixture, name string) *runtimev1alpha1.MachineInstance {
 	return placedOn(ctx, cell.Ref(), name)
 }
 
-// placedOn creates the instance name committed to ref (cellRef and label).
+// placedOn is placed on ref; nil commits it to no cell yet.
 func placedOn(ctx context.Context, ref *runtimev1alpha1.CellObjectReference, name string) *runtimev1alpha1.MachineInstance {
-	inst := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}},
-		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name}, Epoch: 1,
-			Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
-			CellRef: ref},
-	}
+	GinkgoHelper()
+	inst := assignment(ref, name)
 	Expect(central.Create(ctx, inst)).To(Succeed())
 	return inst
 }
 
-// volumeGrant creates a VolumeAttachment of inst on inst's cell.
-func volumeGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.VolumeAttachment {
-	ref := inst.Spec.CellRef
-	g := &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}},
-		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "vol-" + name},
-			InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "vol-" + name, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+// assignment is what placedOn creates.
+func assignment(ref *runtimev1alpha1.CellObjectReference, name string) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	machine, number, ok := strings.Cut(name, ".e")
+	if !ok {
+		number = "1"
+	}
+	epoch, err := strconv.ParseInt(number, 10, 64)
+	Expect(err).NotTo(HaveOccurred(), name)
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: machine + ".e" + number},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)}, Epoch: epoch,
+			Role: runtimev1alpha1.RoleAssignment, Delegation: testenv.DelegatedRange(epoch), Class: runtimev1alpha1.InstanceClass{Name: "small"},
 			CellRef: ref},
+	}
+	if ref != nil {
+		inst.Labels = map[string]string{runtimev1alpha1.LabelCell: ref.Name}
+	}
+	return inst
+}
+
+// put records what inst delegates, as central does before it creates a grant: the change to
+// its record, which its finalizer holds.
+func put(ctx context.Context, inst *runtimev1alpha1.MachineInstance, change func(*runtimev1alpha1.DelegatedSubjects)) {
+	GinkgoHelper()
+	Expect(central.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+	if controllerutil.AddFinalizer(inst, runtimev1alpha1.FinalizerDelegation) {
+		Expect(central.Update(ctx, inst)).To(Succeed())
+	}
+	if inst.Status.Delegation == nil {
+		inst.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing, Subjects: &runtimev1alpha1.DelegatedSubjects{}}
+	}
+	change(inst.Status.Delegation.Subjects)
+	Expect(central.Status().Update(ctx, inst)).To(Succeed())
+}
+
+// volumeGrant creates a VolumeAttachment of inst on inst's cell, of a volume on its record.
+func volumeGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.VolumeAttachment {
+	GinkgoHelper()
+	put(ctx, inst, func(s *runtimev1alpha1.DelegatedSubjects) {
+		s.Volumes = append(s.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: types.UID("v-" + name), Pool: "ssd", UpToEpoch: inst.Spec.Delegation.UpToEpoch})
+	})
+	g := &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
+			storagev1alpha1.LabelVolumeUID: "v-" + name, storagev1alpha1.LabelVolumePool: "ssd"}},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "vol-" + name},
+			InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "vol-" + name, Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
+			CellRef: inst.Spec.CellRef, Delegation: inst.Spec.Delegation},
+	}
+	if ref := inst.Spec.CellRef; ref != nil {
+		g.Labels[runtimev1alpha1.LabelCell] = ref.Name
+	}
+	Expect(central.Create(ctx, g)).To(Succeed())
+	return g
+}
+
+// networkGrant is volumeGrant for the interface eth0.
+func networkGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.NetworkAttachment {
+	GinkgoHelper()
+	put(ctx, inst, func(s *runtimev1alpha1.DelegatedSubjects) {
+		s.Plugins = append(s.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: "evpn", Interfaces: []string{"eth0"}})
+	})
+	g := &runtimev1alpha1.NetworkAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{
+			runtimev1alpha1.LabelCell: inst.Spec.CellRef.Name, runtimev1alpha1.LabelProvider: "evpn"}},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID,
+			Interface: "eth0", Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive, CellRef: inst.Spec.CellRef, Delegation: inst.Spec.Delegation},
 	}
 	Expect(central.Create(ctx, g)).To(Succeed())
 	return g
