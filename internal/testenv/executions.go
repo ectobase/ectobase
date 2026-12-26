@@ -65,21 +65,7 @@ func CreateExecution(ctx context.Context, c client.Client, inst *runtimev1alpha1
 	} else if s.Epoch == 0 {
 		s.Epoch, current = ExecutionEpoch, ExecutionEpoch
 	}
-	if s.MachineRef.UID == "" {
-		s.MachineRef.UID = "m-" + uuid.NewUUID()
-	}
-	if s.CellRef == nil {
-		s.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: CellUID}
-	}
-	inst.Name = instanceName(s.MachineRef.Name, s.Epoch)
-
-	asg := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: instanceName(s.MachineRef.Name, current-1),
-			Labels:     machineLabels(s.MachineRef, current-1, runtimev1alpha1.LabelCentralUID, "c-"+string(uuid.NewUUID())),
-			Finalizers: []string{runtimev1alpha1.FinalizerDelegation}},
-		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: s.MachineRef, Epoch: current - 1, Role: runtimev1alpha1.RoleAssignment,
-			CellRef: s.CellRef, Delegation: DelegatedRange(current - 1), Power: s.Power, Class: *s.Class.DeepCopy()},
-	}
+	asg := assignmentOf(inst, current-1)
 	switch err := c.Create(ctx, asg); {
 	case apierrors.IsAlreadyExists(err):
 		// The one of the execution that the place is held for, or inst is made again.
@@ -97,8 +83,136 @@ func CreateExecution(ctx context.Context, c client.Client, inst *runtimev1alpha1
 		}
 	}
 
-	s.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: asg.Name, UID: centralUID(asg)}
-	addLabels(inst, machineLabels(s.MachineRef, s.Epoch))
+	return createOf(ctx, c, asg, inst, opts...)
+}
+
+// CreateTarget creates inst, at ExecutionEpoch, as the target of a live migration from
+// another cell, which has the Machine until TakeOver. It is of the attempt in
+// spec.migration.receiveAttemptID. Nothing is added to its record while it receives, so
+// it has all of its grants from the start: they are given here for what the assignment
+// has of them, and created with CreateGrant once inst is there.
+func CreateTarget(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, grants ...client.Object) error {
+	s := &inst.Spec
+	s.Role, s.Epoch = runtimev1alpha1.RoleMigrationTarget, ExecutionEpoch
+	asg := assignmentOf(inst, s.Epoch-1)
+	asg.Spec.Delegation.From = &runtimev1alpha1.DelegationSource{AssignmentUID: "from-" + centralUID(asg)}
+	asg.Spec.Migration, asg.Spec.MigrationGroup = s.Migration.DeepCopy(), s.MigrationGroup
+	subjects := &runtimev1alpha1.DelegatedSubjects{}
+	var bases []client.Object
+	for _, g := range grants {
+		base, record := baseGrant(asg, inst, g.DeepCopyObject().(client.Object))
+		switch b := base.(type) {
+		case *runtimev1alpha1.NetworkAttachment:
+			asg.Spec.Interfaces = append(asg.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: b.Spec.Interface, AttachmentName: b.Name})
+		case *runtimev1alpha1.VolumeAttachment:
+			asg.Spec.Volumes = append(asg.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: b.Spec.Volume, AttachmentName: b.Name})
+		}
+		record(subjects)
+		bases = append(bases, base)
+	}
+	if err := c.Create(ctx, asg); err != nil {
+		return fmt.Errorf("creating the assignment of %s/%s: %w", inst.Namespace, inst.Name, err)
+	}
+	for _, b := range bases {
+		b.SetOwnerReferences(controlledBy(asg))
+		if err := createReady(ctx, c, b); err != nil {
+			return err
+		}
+	}
+	asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive}
+	asg.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: s.Epoch, Subjects: subjects,
+		Handover: &runtimev1alpha1.ExecutionHandover{AttemptID: s.Migration.ReceiveAttemptID, State: runtimev1alpha1.HandoverReceiving}}
+	if err := c.Status().Update(ctx, asg); err != nil {
+		return fmt.Errorf("recording the target %s/%s: %w", inst.Namespace, inst.Name, err)
+	}
+	return createOf(ctx, c, asg, inst)
+}
+
+// TakeOver makes inst, a target whose host has the guest, the execution, as the cell's
+// controllers do: its first disk is asked for, and once that is promoted at its backend, by
+// promote, the Machine is this cell's. The other grants become Active then, and inst last.
+func TakeOver(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, promote func(client.Object) error) error {
+	asg := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Spec.AssignmentRef.Name}}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(asg), asg); err != nil {
+		return err
+	}
+	if len(asg.Spec.Volumes) == 0 {
+		return fmt.Errorf("the target %s has no disk, by which it would take its Machine over", inst.Name)
+	}
+	activate := func(base string, obj client.Object) error {
+		obj.SetNamespace(inst.Namespace)
+		obj.SetName(inst.Name + strings.TrimPrefix(base, asg.Name))
+		if err := retry(ctx, func(ctx context.Context) error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				return err
+			}
+			switch g := obj.(type) {
+			case *runtimev1alpha1.NetworkAttachment:
+				g.Spec.Mode = runtimev1alpha1.GrantModeActive
+			case *runtimev1alpha1.VolumeAttachment:
+				g.Spec.Mode = runtimev1alpha1.GrantModeActive
+			}
+			return c.Update(ctx, obj)
+		}); err != nil {
+			return fmt.Errorf("activating the grant %s: %w", obj.GetName(), err)
+		}
+		return promote(obj)
+	}
+	if err := activate(asg.Spec.Volumes[0].AttachmentName, &runtimev1alpha1.VolumeAttachment{}); err != nil {
+		return err
+	}
+	if err := retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(asg), asg); err != nil {
+			return err
+		}
+		asg.Status.Execution.Handover.State = runtimev1alpha1.HandoverTookOver
+		return c.Status().Update(ctx, asg)
+	}); err != nil {
+		return fmt.Errorf("the record of %s/%s: %w", inst.Namespace, inst.Name, err)
+	}
+	for _, v := range asg.Spec.Volumes[1:] {
+		if err := activate(v.AttachmentName, &runtimev1alpha1.VolumeAttachment{}); err != nil {
+			return err
+		}
+	}
+	for _, i := range asg.Spec.Interfaces {
+		if err := activate(i.AttachmentName, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+			return err
+		}
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		inst.Spec.Role = runtimev1alpha1.RoleExecution
+		return c.Update(ctx, inst)
+	})
+}
+
+// assignmentOf is the copy of the assignment at epoch that inst is made from. It gives
+// inst its name, and what else of its spec it leaves open.
+func assignmentOf(inst *runtimev1alpha1.MachineInstance, epoch int64) *runtimev1alpha1.MachineInstance {
+	s := &inst.Spec
+	if s.MachineRef.UID == "" {
+		s.MachineRef.UID = "m-" + uuid.NewUUID()
+	}
+	if s.CellRef == nil {
+		s.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: CellUID}
+	}
+	inst.Name = instanceName(s.MachineRef.Name, s.Epoch)
+	return &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: instanceName(s.MachineRef.Name, epoch),
+			Labels:     machineLabels(s.MachineRef, epoch, runtimev1alpha1.LabelCentralUID, "c-"+string(uuid.NewUUID())),
+			Finalizers: []string{runtimev1alpha1.FinalizerDelegation}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: s.MachineRef, Epoch: epoch, Role: runtimev1alpha1.RoleAssignment,
+			CellRef: s.CellRef, Delegation: DelegatedRange(epoch), Power: s.Power, Class: *s.Class.DeepCopy()},
+	}
+}
+
+// createOf creates inst, which asg's cell runs, with what follows from asg.
+func createOf(ctx context.Context, c client.Client, asg, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
+	inst.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: asg.Name, UID: centralUID(asg)}
+	addLabels(inst, machineLabels(inst.Spec.MachineRef, inst.Spec.Epoch))
 	inst.OwnerReferences = controlledBy(asg)
 	return c.Create(ctx, inst, opts...)
 }
@@ -165,14 +279,85 @@ func delegateGrant(ctx context.Context, c client.Client, obj client.Object) erro
 	if inst.Spec.AssignmentRef == nil {
 		return nil
 	}
-	child, ok := strings.CutPrefix(obj.GetName(), inst.Name+".")
-	if !ok {
+	if !strings.HasPrefix(obj.GetName(), inst.Name+".") {
 		return fmt.Errorf("the grant %s is not named %s.<child>, as an execution's is", obj.GetName(), inst.Name)
 	}
 	asg := &runtimev1alpha1.MachineInstance{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: inst.Spec.AssignmentRef.Name}, asg); err != nil {
 		return err
 	}
+	base, record := baseGrant(asg, inst, obj)
+	name := base.GetName()
+	base.SetOwnerReferences(controlledBy(asg))
+	switch err := createReady(ctx, c, base); {
+	case apierrors.IsAlreadyExists(err):
+		// obj is made again, of the same grant and with the record that it has, or it is a
+		// target's.
+		if err := c.Get(ctx, client.ObjectKeyFromObject(base), base); err != nil {
+			return err
+		}
+		grant := types.UID(base.GetLabels()[runtimev1alpha1.LabelCentralUID])
+		switch g := obj.(type) {
+		case *runtimev1alpha1.NetworkAttachment:
+			g.Spec.AssignmentRef.GrantUID, g.Spec.AssignmentRef.FromGrantUID = grant, takesFrom(asg, base.(*runtimev1alpha1.NetworkAttachment).Spec.Delegation)
+		case *runtimev1alpha1.VolumeAttachment:
+			g.Spec.AssignmentRef.GrantUID, g.Spec.AssignmentRef.FromGrantUID = grant, takesFrom(asg, base.(*runtimev1alpha1.VolumeAttachment).Spec.Delegation)
+		}
+		return nil
+	case err != nil:
+		return err
+	}
+	return retry(ctx, func(ctx context.Context) error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(asg), asg); err != nil {
+			return err
+		}
+		switch g := obj.(type) {
+		case *runtimev1alpha1.NetworkAttachment:
+			if !slices.ContainsFunc(asg.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool { return i.AttachmentName == name }) {
+				asg.Spec.Interfaces = append(asg.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: g.Spec.Interface, AttachmentName: name})
+			}
+		case *runtimev1alpha1.VolumeAttachment:
+			if !slices.ContainsFunc(asg.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.AttachmentName == name }) {
+				asg.Spec.Volumes = append(asg.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: g.Spec.Volume, AttachmentName: name})
+			}
+		}
+		if err := c.Update(ctx, asg); err != nil {
+			return err
+		}
+		if asg.Status.Execution.Subjects == nil {
+			asg.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{}
+		}
+		record(asg.Status.Execution.Subjects)
+		return c.Status().Update(ctx, asg)
+	})
+}
+
+// takesFrom is the grant of another cell that a grant of asg's execution, made from the
+// one with the range d, takes over from: "" unless that cell still has the Machine.
+func takesFrom(asg *runtimev1alpha1.MachineInstance, d *runtimev1alpha1.EpochDelegation) types.UID {
+	if h := asg.Status.Execution.Handover; d.From == nil || h == nil || h.State == runtimev1alpha1.HandoverTookOver {
+		return ""
+	}
+	return d.From.GrantUID
+}
+
+// createReady creates base, a grant of an assignment, and has it Ready.
+func createReady(ctx context.Context, c client.Client, base client.Object) error {
+	ready := base.DeepCopyObject().(client.Object)
+	if err := c.Create(ctx, base); err != nil {
+		return fmt.Errorf("creating the assignment's grant %s: %w", base.GetName(), err)
+	}
+	ready.SetUID(base.GetUID())
+	ready.SetResourceVersion(base.GetResourceVersion())
+	if err := c.Status().Update(ctx, ready); err != nil {
+		return fmt.Errorf("the assignment's grant %s: %w", base.GetName(), err)
+	}
+	return nil
+}
+
+// baseGrant is the grant of asg that obj, one of the execution inst of asg, is made from,
+// and puts what it is of on a record. obj gets what follows from it.
+func baseGrant(asg, inst *runtimev1alpha1.MachineInstance, obj client.Object) (base client.Object, record func(*runtimev1alpha1.DelegatedSubjects)) {
 	grant := types.UID(obj.GetLabels()[runtimev1alpha1.LabelCentralUID])
 	if grant == "" {
 		grant = "c-" + uuid.NewUUID()
@@ -182,12 +367,18 @@ func delegateGrant(ctx context.Context, c client.Client, obj client.Object) erro
 	obj.SetLabels(labels)
 	addLabels(obj, machineLabels(inst.Spec.MachineRef, inst.Spec.Epoch))
 	obj.SetOwnerReferences(controlledBy(inst))
-	ref := &runtimev1alpha1.GrantAssignmentReference{Name: asg.Name, UID: inst.Spec.AssignmentRef.UID, GrantUID: grant}
-	name, k := asg.Name+"."+child, inst.Spec.Epoch-asg.Spec.Epoch
+	ref := &runtimev1alpha1.GrantAssignmentReference{Name: asg.Name, UID: centralUID(asg), GrantUID: grant}
+	name, k := asg.Name+strings.TrimPrefix(obj.GetName(), inst.Name), inst.Spec.Epoch-asg.Spec.Epoch
+	given := DelegatedRange
+	if from := asg.Spec.Delegation.From; from != nil {
+		given = func(epoch int64) *runtimev1alpha1.EpochDelegation {
+			d := DelegatedRange(epoch)
+			d.From = &runtimev1alpha1.DelegationSource{AssignmentUID: from.AssignmentUID, GrantUID: "from-" + grant}
+			return d
+		}
+	}
 	baseLabels := machineLabels(inst.Spec.MachineRef, asg.Spec.Epoch, runtimev1alpha1.LabelCentralUID, string(grant))
 
-	var base client.Object
-	var record func(*runtimev1alpha1.DelegatedSubjects)
 	switch g := obj.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
 		g.Spec.CellRef = inst.Spec.CellRef
@@ -196,7 +387,7 @@ func delegateGrant(ctx context.Context, c client.Client, obj client.Object) erro
 		baseLabels[runtimev1alpha1.LabelProvider] = g.Spec.PluginName()
 		b := &runtimev1alpha1.NetworkAttachment{Spec: *g.Spec.DeepCopy()}
 		b.Spec.InstanceName, b.Spec.InstanceUID, b.Spec.Epoch = asg.Name, ref.UID, asg.Spec.Epoch
-		b.Spec.Delegation, b.Spec.Mode = DelegatedRange(b.Spec.Epoch), runtimev1alpha1.GrantModeActive
+		b.Spec.Delegation, b.Spec.Mode = given(b.Spec.Epoch), runtimev1alpha1.GrantModeActive
 		b.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		g.Spec.AssignmentRef, base = ref, b
 		record = func(s *runtimev1alpha1.DelegatedSubjects) {
@@ -222,7 +413,7 @@ func delegateGrant(ctx context.Context, c client.Client, obj client.Object) erro
 		maps.Copy(baseLabels, of)
 		b := &runtimev1alpha1.VolumeAttachment{Spec: *g.Spec.DeepCopy()}
 		b.Spec.InstanceName, b.Spec.InstanceUID, b.Spec.Epoch = asg.Name, ref.UID, g.Spec.Epoch-k
-		b.Spec.Delegation, b.Spec.Mode = DelegatedRange(b.Spec.Epoch), runtimev1alpha1.GrantModeActive
+		b.Spec.Delegation, b.Spec.Mode = given(b.Spec.Epoch), runtimev1alpha1.GrantModeActive
 		b.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		g.Spec.AssignmentRef, base = ref, b
 		record = func(s *runtimev1alpha1.DelegatedSubjects) {
@@ -234,47 +425,7 @@ func delegateGrant(ctx context.Context, c client.Client, obj client.Object) erro
 	base.SetNamespace(asg.Namespace)
 	base.SetName(name)
 	base.SetLabels(baseLabels)
-	base.SetOwnerReferences(controlledBy(asg))
-	ready := base.DeepCopyObject().(client.Object)
-	switch err := c.Create(ctx, base); {
-	case apierrors.IsAlreadyExists(err):
-		// obj is made again, of the same grant and with the record that it has.
-		if err := c.Get(ctx, client.ObjectKeyFromObject(base), base); err != nil {
-			return err
-		}
-		ref.GrantUID = types.UID(base.GetLabels()[runtimev1alpha1.LabelCentralUID])
-		return nil
-	case err != nil:
-		return fmt.Errorf("creating the assignment's grant %s: %w", name, err)
-	}
-	ready.SetUID(base.GetUID())
-	ready.SetResourceVersion(base.GetResourceVersion())
-	if err := c.Status().Update(ctx, ready); err != nil {
-		return fmt.Errorf("the assignment's grant %s: %w", name, err)
-	}
-	return retry(ctx, func(ctx context.Context) error {
-		if err := c.Get(ctx, client.ObjectKeyFromObject(asg), asg); err != nil {
-			return err
-		}
-		switch g := obj.(type) {
-		case *runtimev1alpha1.NetworkAttachment:
-			if !slices.ContainsFunc(asg.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool { return i.AttachmentName == name }) {
-				asg.Spec.Interfaces = append(asg.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: g.Spec.Interface, AttachmentName: name})
-			}
-		case *runtimev1alpha1.VolumeAttachment:
-			if !slices.ContainsFunc(asg.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.AttachmentName == name }) {
-				asg.Spec.Volumes = append(asg.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: g.Spec.Volume, AttachmentName: name})
-			}
-		}
-		if err := c.Update(ctx, asg); err != nil {
-			return err
-		}
-		if asg.Status.Execution.Subjects == nil {
-			asg.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{}
-		}
-		record(asg.Status.Execution.Subjects)
-		return c.Status().Update(ctx, asg)
-	})
+	return base, record
 }
 
 // ReleaseGrant deletes the grant copy obj, and lets go of it as its provider and then the
