@@ -1423,7 +1423,9 @@ the target.
 **Deleting a Host retires its allocations.** The record, and every entry
 on it, belong to the deleted incarnation. The computelet registers the
 Host again as a new incarnation, which starts with a new record; nothing
-bound to the old incarnation is activated under the new one.
+bound to the old incarnation is activated under the new one. A host that had VMs
+and was not restarted since takes none until it is ([A host whose generation has
+ended](operations.md#a-host-whose-generation-has-ended)).
 
 The computelet's operation journal (`--journal-dir`, default
 `/var/lib/ectobase/computelet/journal`, persistent across reboots and

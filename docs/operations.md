@@ -339,6 +339,14 @@ down the machines that the message names, through the runtime, and restart the
 host: it takes a new name at once, and releases the attachments that its journal
 still has from before. If you cannot restart it, resolve the entries as above.
 
+**A `Host` that you delete while its machine still runs ends up like this too.** The
+computelet registers it again, but what its VMs had there stays attached to the host, and
+the cell no longer knows of it. **If it had VMs, the host takes no new ones until it was
+restarted.** It shows that as `Ready=False/GenerationEnded`, with what it still has in the
+message, for example `1 attachments`. The old VMs are recovered on other hosts as after any
+host loss. So shut a host down before you delete its Host, or
+restart it afterwards.
+
 ### A host without the newest CAs
 
 A `Host` with `Ready=False`, reason `TrustBehind`, can migrate live, but its machine runtime
