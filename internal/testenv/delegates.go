@@ -54,6 +54,8 @@ type Delegates struct {
 	admin       *rest.Config
 	identity    string
 
+	passing sync.Mutex // held during a pass; taken before mu
+
 	mu       sync.Mutex
 	pools    []string
 	plugins  []string
@@ -180,7 +182,12 @@ func (d *Delegates) MigratesLive(live func(client.Object) bool) {
 }
 
 // Hold makes d leave out every step that hold names; nil holds none.
+//
+// It counts once Hold returns: a pass that began before, and goes by what was held then, is
+// over. hold must not call it.
 func (d *Delegates) Hold(hold func(DelegateStep, client.Object) bool) {
+	d.passing.Lock()
+	defer d.passing.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.hold = hold
@@ -190,6 +197,8 @@ func (d *Delegates) Hold(hold func(DelegateStep, client.Object) bool) {
 const delegateLease = 2 * time.Second
 
 func (d *Delegates) pass(ctx context.Context) error {
+	d.passing.Lock()
+	defer d.passing.Unlock()
 	d.mu.Lock()
 	pools, plugins, hold, placed, live := slices.Clone(d.pools), slices.Clone(d.plugins), d.hold, d.placed, d.live
 	var leases []string

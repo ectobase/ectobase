@@ -1018,7 +1018,9 @@ var _ = Describe("a delegated Machine", func() {
 					g2.Expect(k8sClient.Get(ctx, key(name), g)).To(Succeed())
 					g2.Expect(g.GetUID()).NotTo(Equal(lost["web.e1.eth0"].GetUID()))
 					g2.Expect(g.GetDeletionTimestamp()).NotTo(BeNil(), "it is made only to be released")
-				}).Should(Succeed(), name)
+				}).Should(Succeed(), func() string {
+					return fmt.Sprintf("%s, of the record %+v", name, instance.RecordOf(assignment(Default, 1)))
+				})
 			}
 			Expect(instance.RecordOf(assignment(Default, 1))).To(HaveLen(2), "an entry goes only with a release")
 			release()
