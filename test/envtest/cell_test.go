@@ -148,6 +148,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 			stopGoldenBroker()
 			startGoldenBroker()
 			expectPlaceable()
+			goldenHostsReady()
 		})
 		Eventually(func() error {
 			return central.Get(ctx, client.ObjectKey{Name: goldenName}, &computev1alpha1.ComputeCell{})

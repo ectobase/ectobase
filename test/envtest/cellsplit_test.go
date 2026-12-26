@@ -757,6 +757,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 				restore()
 				stopGoldenBroker()
 				startGoldenBroker()
+				goldenHostsReady()
 			}
 		})
 		Eventually(func() error {
@@ -784,6 +785,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		expectPlaceable()
 		Expect(waitRunning(m, 2).Status.Host).To(Equal(otherHost(drained).name))
 		releaseMachine(m, hosts)
+		goldenHostsReady()
 	})
 })
 

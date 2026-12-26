@@ -365,6 +365,41 @@ func power(m *computev1alpha1.Machine, p computev1alpha1.Power) {
 	}).Should(Succeed())
 }
 
+// goldenHostsReady waits until the golden hosts take Machines, for a second on end: the
+// suite's providers and the host's runtime say of each that they are ready.
+// While central's API was away the reports went stale, and each is assessed anew. A Machine
+// placed before that goes back to central, as no host is healthy, and runs at a later epoch
+// than the next spec expects.
+func goldenHostsReady() {
+	GinkgoHelper()
+	providers := map[runtimev1alpha1.ProviderKind]string{runtimev1alpha1.ProviderMachineRuntime: runtimev1alpha1.MachineRuntimeProvider,
+		runtimev1alpha1.ProviderNetworkPlugin: network.Plugin, runtimev1alpha1.ProviderVolumePool: storage.Pool}
+	var since time.Time
+	Eventually(func(g Gomega) {
+		began := since
+		since = time.Time{}
+		reports := &runtimev1alpha1.HostProviderStatusList{}
+		g.Expect(golden.List(context.Background(), reports)).To(Succeed())
+		for _, h := range hosts {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(golden.Get(context.Background(), client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			for kind, name := range providers {
+				of := slices.DeleteFunc(slices.Clone(reports.Items), func(r runtimev1alpha1.HostProviderStatus) bool {
+					return r.Spec.ProviderRef.Kind != kind || r.Spec.ProviderRef.Name != name || r.Spec.HostRef.UID != host.UID
+				})
+				g.Expect(of).NotTo(BeEmpty(), "%s %s on %s", kind, name, h.name)
+				for _, r := range of {
+					g.Expect(r.Status.ObservedGeneration == r.Generation && meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)).To(BeTrue(), r.Name)
+				}
+			}
+		}
+		if since = began; since.IsZero() {
+			since = time.Now()
+		}
+		g.Expect(time.Since(since)).To(BeNumerically(">=", time.Second), "ready for a second on end")
+	}).Should(Succeed())
+}
+
 // setDrain sets h's Host's spec.drain as an operator does.
 func setDrain(h *fakeHost, drain bool) {
 	GinkgoHelper()
