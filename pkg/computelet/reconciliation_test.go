@@ -50,7 +50,7 @@ func inventoried(mutate ...func(*runtimev1alpha1.Host)) func(*runtimev1alpha1.Ho
 // TestReconciliationException is the gate's decision under an inventory
 // quarantine: only UnresolvedOperations alone, on a host whose current,
 // complete inventory reports no foreign machine, without restorePending,
-// for an Active copy's Attach, Stage, CreateMachine or power-on that its
+// for an execution's Attach, Stage, CreateMachine or power-on that its
 // entry still allows, is admitted, and then only as a repeat (retryOnly).
 func TestReconciliationException(t *testing.T) {
 	const uo, fm, ip = runtimev1alpha1.QuarantineUnresolvedOperations, runtimev1alpha1.QuarantineForeignMachines, runtimev1alpha1.QuarantineInventoryPending

@@ -114,7 +114,7 @@ func TestPromoteGoesThroughTheGrantsPlugin(t *testing.T) {
 	}
 }
 
-// A target whose role turned Active, on a host that does not serve its
+// A target that became the execution, on a host that does not serve its
 // interface's plugin, is PluginUnavailable: nothing is promoted, and nothing
 // goes through another plugin's socket.
 func TestPromoteWithoutThePluginIsPluginUnavailable(t *testing.T) {

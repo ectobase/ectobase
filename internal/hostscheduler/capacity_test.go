@@ -301,7 +301,7 @@ func TestBindable(t *testing.T) {
 		{"a migration target with a grant not Ready", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget
 		}, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
-		{"neither Active nor a migration target", func(i *runtimev1alpha1.MachineInstance) {
+		{"neither an execution nor a migration target", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.Role("Other")
 		}, na(ready, 1), va(ready, "web"), false},
 		{"terminating", func(i *runtimev1alpha1.MachineInstance) {
@@ -446,7 +446,7 @@ func TestEligible(t *testing.T) {
 
 	active := instance("web.e3", "small", res("1", "1Gi"), "")
 	if got := hostNames(Eligible(hosts, &active, sets.New("h-src"))); !reflect.DeepEqual(got, []string{"h-g1", "h-g2", "h-nolive", "h-nogroup"}) {
-		t.Errorf("an Active instance avoids only its siblings' hosts: %v", got)
+		t.Errorf("an execution avoids only its siblings' hosts: %v", got)
 	}
 	target := active
 	target.Spec.Role, target.Spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, "g1"

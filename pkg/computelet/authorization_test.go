@@ -38,7 +38,7 @@ func (h *harness) expectNoStage(t *testing.T) {
 }
 
 // TestStageNeedsThisHostsAuthorization: a volume is staged only with an
-// authorization for exactly this host incarnation, and an Active instance
+// authorization for exactly this host incarnation, and an execution
 // and a migration's target wait for one alike.
 func TestStageNeedsThisHostsAuthorization(t *testing.T) {
 	for name, mutate := range map[string]func(*runtimev1alpha1.VolumeAttachment){

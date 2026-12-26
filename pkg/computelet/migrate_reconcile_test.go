@@ -422,7 +422,7 @@ func (h *harness) target(t *testing.T, disks ...string) {
 	}
 }
 
-// On the flip to Active, the promotion goes first: a hot-unplug the target
+// Once it is the execution, the promotion goes first: a hot-unplug the target
 // cannot make, or a removed boot volume, must not keep the Machine a
 // target, which only its promotion lets run.
 func TestPromoteGoesBeforeHotUnplug(t *testing.T) {
@@ -619,7 +619,7 @@ func TestTargetTakesItsFinalizerFirst(t *testing.T) {
 }
 
 // A target held Superseded, or Invalid at its generation, calls the host no
-// more, as an Active instance does not.
+// more, as an execution does not.
 func TestHeldTargetCallsNothing(t *testing.T) {
 	for _, reason := range []string{runtimev1alpha1.ReasonSuperseded, runtimev1alpha1.ReasonInvalid} {
 		t.Run(reason, func(t *testing.T) {

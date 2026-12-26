@@ -502,8 +502,7 @@ func TestAnAddedVolumeIsNotTakenForARemovedOne(t *testing.T) {
 	}
 }
 
-// TestAnExecutionsPluginOutage: like an Active instance's, the machine keeps
-// what it has while the plugins are out.
+// TestAnExecutionsPluginOutage: the machine keeps what it has while the plugins are out.
 func TestAnExecutionsPluginOutage(t *testing.T) {
 	h := newExecution(t)
 	h.reconcileOK(t)
@@ -539,7 +538,6 @@ func TestAnExecutionsInventory(t *testing.T) {
 	}
 }
 
-// TestATerminatedExecutionAsksForItsRecovery, as an Active instance does.
 func TestATerminatedExecutionAsksForItsRecovery(t *testing.T) {
 	machine := &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 6},
 		Mode: 1, State: machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED}
@@ -556,10 +554,10 @@ func TestATerminatedMachineAcquiresNothing(t *testing.T) {
 		start func(*testing.T) *harness
 		id    string
 	}{
-		"an Active instance": {func(t *testing.T) *harness {
+		"at its first epoch": {func(t *testing.T) *harness {
 			return newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 		}, "ci-web"},
-		"an execution": {func(t *testing.T) *harness { return newExecution(t) }, "ci-web"},
+		"at a later one": {func(t *testing.T) *harness { return newExecution(t) }, "ci-web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := tc.start(t)
@@ -609,8 +607,8 @@ func TestAnExecutionStartsOnlyWithWhatThisPassStaged(t *testing.T) {
 }
 
 // TestAnExecutionsUnresolvedAttachIsRepeated: under the quarantine for
-// unresolved operations the exact repeat of an Attach is made, as an Active
-// instance's is, and nothing new.
+// unresolved operations the exact repeat of an Attach is made, and
+// nothing new.
 func TestAnExecutionsUnresolvedAttachIsRepeated(t *testing.T) {
 	h := newExecution(t)
 	h.withSession(t)
@@ -625,8 +623,7 @@ func TestAnExecutionsUnresolvedAttachIsRepeated(t *testing.T) {
 	}
 }
 
-// TestAReboundExecutionAsksForItsRecovery, as an Active instance does: its
-// host answers another binding than the one committed at its epoch.
+// TestAReboundExecutionAsksForItsRecovery: its host answers another binding than the one committed at its epoch.
 func TestAReboundExecutionAsksForItsRecovery(t *testing.T) {
 	h := newHarness(t, boundInstance(anExecution, withVolumes("root")), volumeGrant("root", itsVolume),
 		boundGrant(withFinalizer, ofExecution, func(na *runtimev1alpha1.NetworkAttachment) {

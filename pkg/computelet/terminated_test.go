@@ -30,7 +30,7 @@ func deadMachine(mutate ...func(*machinev1alpha1.Machine)) *machinev1alpha1.Mach
 }
 
 // TestTerminated: a machine that terminated is reported only while it
-// should run as the Active holder at its instance's epoch, and no migration
+// should run as the holder at its instance's epoch, and no migration
 // is in progress on it (terminated-recovery spec §1).
 func TestTerminated(t *testing.T) {
 	succeeded := func(m *machinev1alpha1.Machine) {
@@ -50,7 +50,7 @@ func TestTerminated(t *testing.T) {
 		{"a stopped machine", boundInstance(), deadMachine(func(m *machinev1alpha1.Machine) { m.State = machinev1alpha1.MachineState_MACHINE_STATE_STOPPED }), false},
 		{"powered off", boundInstance(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Power = runtimev1alpha1.PowerOff }), deadMachine(), false},
 		{"a migration target", boundInstance(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Role = runtimev1alpha1.RoleMigrationTarget }), deadMachine(), false},
-		{"a target turned Active, not yet promoted", boundInstance(func(i *runtimev1alpha1.MachineInstance) {
+		{"a target that became the execution, not yet promoted", boundInstance(func(i *runtimev1alpha1.MachineInstance) {
 			i.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web"}
 		}), deadMachine(), false},
 		{"a promoted target", boundInstance(func(i *runtimev1alpha1.MachineInstance) {

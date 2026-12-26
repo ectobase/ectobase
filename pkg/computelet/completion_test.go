@@ -110,7 +110,7 @@ func TestCompletionIsResolvedByItsRepeat(t *testing.T) {
 }
 
 // TestCompletionConditions checks each condition against its evidence: a
-// target turned Active and not promoted; its attempt received, paused, by
+// target that became the execution and is not promoted; its attempt received, paused, by
 // its machine; its entry on the current incarnation; its grants its own at
 // its epoch.
 func TestCompletionConditions(t *testing.T) {
