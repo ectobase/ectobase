@@ -451,14 +451,13 @@ func expectGone(m *computev1alpha1.Machine) {
 	}).Should(Succeed())
 }
 
-// oneWriter fails while more than one host has a client that can write to vol, the only
-// volume staged on the hosts.
+// oneWriter fails while more than one host has a client that can write to vol.
 func oneWriter(vol *storagev1alpha1.Volume) func() error {
 	return func() error {
 		var can []string
 		for _, h := range hosts {
 			for _, id := range h.volumePlugin.AttachmentIDs() {
-				if storage.Backend.CanWrite(h.volumePlugin.Client(id)) {
+				if h.stagings.volume(id) == string(vol.UID) && storage.Backend.CanWrite(h.volumePlugin.Client(id)) {
 					can = append(can, h.name)
 				}
 			}

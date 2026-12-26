@@ -439,9 +439,10 @@ func (h *fakeHost) start() {
 	}
 }
 
-// returnToService runs h's computelet again, and waits until its Host takes
+// returnToService runs the computelet of h, a golden host, again, and waits until its Host takes
 // instances again: its Lease live, and a loss declared while the computelet was away
-// taken back by the hostwatch as the host has returned.
+// taken back by the hostwatch as the host has returned. Central learns of the return last, from
+// the cell's next report: until then it takes the living host for lost.
 func (h *fakeHost) returnToService() {
 	ctx := context.Background()
 	h.start()
@@ -451,6 +452,11 @@ func (h *fakeHost) returnToService() {
 		g.Expect(lease.Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationLost))
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 		g.Expect(hostLost(g, h)).To(BeFalse())
+		host := &runtimev1alpha1.Host{}
+		g.Expect(h.client.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+		g.Expect(host.Status.HostGeneration).NotTo(BeNil())
+		g.Expect(goldenCell(g).Status.Hosts).To(ContainElement(And(HaveField("UID", host.UID),
+			HaveField("Generation", host.Status.HostGeneration.Name), HaveField("Lost", false))), "central lists the host as alive")
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 }
 
