@@ -181,10 +181,8 @@ func (w *world) fencedIn(l lossOfRun) (where string, api client.Client, look fun
 // add creates m, and those of its Volumes that the scenario has not made.
 func (w *world) add(ctx context.Context, m *computev1alpha1.Machine) error {
 	for _, v := range m.Spec.Volumes {
-		if v.VolumeRef != nil {
-			if err := client.IgnoreAlreadyExists(w.volume(ctx, v.VolumeRef.Name)); err != nil {
-				return err
-			}
+		if err := client.IgnoreAlreadyExists(w.volume(ctx, v.VolumeRef.Name)); err != nil {
+			return err
 		}
 	}
 	return w.central.Create(ctx, m)

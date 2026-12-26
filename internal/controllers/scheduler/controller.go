@@ -342,9 +342,6 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, label: na.Labels[runtimev1alpha1.LabelCell], topology: na.Status.AllowedTopology, provider: plugin(na.Spec.PluginRef)})
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va := &runtimev1alpha1.VolumeAttachment{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va); err != nil {
 			if apierrors.IsNotFound(err) {

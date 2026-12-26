@@ -46,7 +46,7 @@ func (w *world) unsure(ctx context.Context) error {
 		}
 	}
 	live := w.machine("live", w.cells[:1], withVolume("live"), ofClass(class))
-	live.Spec.Volumes = append(live.Spec.Volumes, computev1alpha1.MachineVolume{Name: "more", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "live-more"}})
+	live.Spec.Volumes = append(live.Spec.Volumes, computev1alpha1.MachineVolume{Name: "more", VolumeRef: computev1alpha1.LocalObjectReference{Name: "live-more"}})
 	if err := w.offlineOnly(ctx); err != nil {
 		return err
 	}

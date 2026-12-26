@@ -37,13 +37,8 @@ var (
 	attachMethod  = networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName
 )
 
-// withScratch adds the emptyDisk scratch to boundInstance's volumes.
-func withScratch(inst *runtimev1alpha1.MachineInstance) {
-	inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}})
-}
-
 func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
-	inst := boundInstance(withVolumes("root"), withScratch)
+	inst := boundInstance(withVolumes("root"))
 	root := volumeGrant("root", connected)
 	h := newHarness(t, inst, boundGrant(withFinalizer), root)
 	h.reconcileOK(t)
@@ -54,7 +49,7 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 		t.Fatalf("calls %v, want Attach, then Stage, then CreateMachine", methods)
 	}
 	if n := h.calls.count(stageMethod); n != 1 {
-		t.Fatalf("%d Stage calls, want one: the emptyDisk is not staged", n)
+		t.Fatalf("%d Stage calls, want one", n)
 	}
 	want, err := StageRequest(inst, root)
 	if err != nil {
@@ -68,11 +63,8 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 		t.Fatalf("Stage %v, want %v", got, want)
 	}
 	vols := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest).GetSpec().GetVolumes()
-	if len(vols) != 2 || vols[0].GetDevice().GetBlockPath() != "/dev/fake/cv-web-root" || vols[0].GetBootOrder() != BootOrder {
+	if len(vols) != 1 || vols[0].GetDevice().GetBlockPath() != "/dev/fake/cv-web-root" || vols[0].GetBootOrder() != BootOrder {
 		t.Fatalf("the machine's volumes are %v, want root on the staged block device, its boot volume", vols)
-	}
-	if vols[1].GetDevice().GetEmptyDisk() == nil {
-		t.Fatalf("scratch is %v, want an emptyDisk", vols[1])
 	}
 	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
 		t.Fatalf("the VolumePlugin stages %v, want cv-web-root", ids)

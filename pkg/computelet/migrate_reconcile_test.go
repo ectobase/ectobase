@@ -388,7 +388,7 @@ func (h *harness) target(t *testing.T, disks ...string) {
 	var vols []*machinev1alpha1.Volume
 	for i, d := range disks {
 		vol := &machinev1alpha1.Volume{Name: d, Device: &corev1alpha1.VolumeDevice{
-			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1}},
+			Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + d},
 		}}
 		if i == 0 {
 			vol.BootOrder = BootOrder

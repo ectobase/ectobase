@@ -93,11 +93,10 @@ type InstanceInterface struct {
 	AttachmentName string
 }
 
-// InstanceVolume links a volume to its VolumeAttachment, or describes host-local scratch.
+// InstanceVolume links a volume to its VolumeAttachment.
 type InstanceVolume struct {
 	Name           string
 	AttachmentName string
-	EmptyDisk      *EmptyDiskSource
 }
 
 // MachineInstanceStatus reports the instance's progress.

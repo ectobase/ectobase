@@ -42,7 +42,8 @@ var _ = Describe("recovery fields", func() {
 	It("never lets a Machine's epoch decrease, also when an apply would drop it", func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+			Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}},
 		}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		epoch := func(manager string, status *computeac.MachineStatusApplyConfiguration) error {
@@ -88,7 +89,8 @@ var _ = Describe("recovery fields", func() {
 		tenant, operator := as("tenant"), as("operator", "recover")
 		machine := func(name string, annotations map[string]string) *computev1alpha1.Machine {
 			return &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Annotations: annotations},
-				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}}}
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+					Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}}}
 		}
 		order := func(c client.Client, epoch string) error {
 			return c.Patch(ctx, machine("web", nil), client.RawPatch(types.MergePatchType,

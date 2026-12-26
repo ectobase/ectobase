@@ -40,7 +40,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.ComputeCellList{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellList(ref),
 		v1alpha1.ComputeCellSpec{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref),
 		v1alpha1.ComputeCellStatus{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref),
-		v1alpha1.EmptyDiskSource{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_EmptyDiskSource(ref),
 		v1alpha1.LocalObjectReference{}.OpenAPIModelName():                 schema_ectobase_api_compute_v1alpha1_LocalObjectReference(ref),
 		v1alpha1.Machine{}.OpenAPIModelName():                              schema_ectobase_api_compute_v1alpha1_Machine(ref),
 		v1alpha1.MachineClass{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_MachineClass(ref),
@@ -91,7 +90,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
 		runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref),
 		runtimev1alpha1.DelegationSource{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_DelegationSource(ref),
-		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
 		runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref),
 		runtimev1alpha1.ExecutionHandover{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ExecutionHandover(ref),
@@ -1234,26 +1232,6 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 	}
 }
 
-func schema_ectobase_api_compute_v1alpha1_EmptyDiskSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "EmptyDiskSource is host-local scratch space that lives as long as the instance.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"size": {
-						SchemaProps: spec.SchemaProps{
-							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			resource.Quantity{}.OpenAPIModelName()},
-	}
-}
-
 func schema_ectobase_api_compute_v1alpha1_LocalObjectReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1968,7 +1946,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineVolume(ref common.ReferenceCall
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachineVolume is one disk of a Machine. Exactly one source is set.",
+				Description: "MachineVolume is one disk of a Machine: a Volume of its namespace. A local disk that lives as long as a run of the Machine is one too, of a class for that.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -1980,20 +1958,16 @@ func schema_ectobase_api_compute_v1alpha1_MachineVolume(ref common.ReferenceCall
 					},
 					"volumeRef": {
 						SchemaProps: spec.SchemaProps{
-							Ref: ref(v1alpha1.LocalObjectReference{}.OpenAPIModelName()),
-						},
-					},
-					"emptyDisk": {
-						SchemaProps: spec.SchemaProps{
-							Ref: ref(v1alpha1.EmptyDiskSource{}.OpenAPIModelName()),
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
 				},
-				Required: []string{"name"},
+				Required: []string{"name", "volumeRef"},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.EmptyDiskSource{}.OpenAPIModelName(), v1alpha1.LocalObjectReference{}.OpenAPIModelName()},
+			v1alpha1.LocalObjectReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -3482,26 +3456,6 @@ func schema_ectobase_api_runtime_v1alpha1_DelegationSource(ref common.ReferenceC
 				Required: []string{"assignmentUID"},
 			},
 		},
-	}
-}
-
-func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "EmptyDiskSource is host-local scratch space that lives as long as the instance.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"size": {
-						SchemaProps: spec.SchemaProps{
-							Ref: ref(resource.Quantity{}.OpenAPIModelName()),
-						},
-					},
-				},
-			},
-		},
-		Dependencies: []string{
-			resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -5703,7 +5657,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "InstanceVolume links a volume to its VolumeAttachment, or describes host-local scratch.",
+				Description: "InstanceVolume links a volume to its VolumeAttachment.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -5715,21 +5669,15 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref common.ReferenceCal
 					},
 					"attachmentName": {
 						SchemaProps: spec.SchemaProps{
-							Type:   []string{"string"},
-							Format: "",
-						},
-					},
-					"emptyDisk": {
-						SchemaProps: spec.SchemaProps{
-							Ref: ref(runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName()),
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
 						},
 					},
 				},
-				Required: []string{"name"},
+				Required: []string{"name", "attachmentName"},
 			},
 		},
-		Dependencies: []string{
-			runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName()},
 	}
 }
 

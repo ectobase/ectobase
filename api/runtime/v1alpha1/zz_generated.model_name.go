@@ -114,11 +114,6 @@ func (in DelegationSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in EmptyDiskSource) OpenAPIModelName() string {
-	return "dev.ectobase.runtime.v1alpha1.EmptyDiskSource"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in EpochDelegation) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.EpochDelegation"
 }

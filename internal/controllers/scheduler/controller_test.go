@@ -81,7 +81,7 @@ var _ = Describe("scheduler", func() {
 				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
 				Volumes: []computev1alpha1.MachineVolume{
-					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name + "-root"}},
+					{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: name + "-root"}},
 				},
 			},
 		}

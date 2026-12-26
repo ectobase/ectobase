@@ -69,6 +69,7 @@ var _ = Describe("dropping a finalizer", func() {
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}}
 		m.Spec.Power = computev1alpha1.PowerOn
 		m.Spec.MachineClassRef = computev1alpha1.LocalObjectReference{Name: "small"}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		DeferCleanup(release, name)
 		hold(m, holder, ours)

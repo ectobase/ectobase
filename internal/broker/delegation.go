@@ -188,9 +188,6 @@ func (r *Reconciler) delivered(ctx context.Context, inst *runtimev1alpha1.Machin
 		}
 	}
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		va := grants.Volume[v.AttachmentName]
 		if va == nil {
 			return false, nil

@@ -80,14 +80,6 @@ var _ = Describe("a delegated Machine", func() {
 			notStarted(m)
 		})
 
-		It("needs a persistent volume", func() {
-			m := machine(func(m *computev1alpha1.Machine) {
-				m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}
-			})
-			shows(m, computev1alpha1.ReasonNoPersistentVolume, "")
-			notStarted(m)
-		})
-
 		It("waits for a Volume to be there, and placed, and for its provider to run", func() {
 			m := machine()
 			shows(m, computev1alpha1.ReasonNoProvider, "Volume web-root does not exist")

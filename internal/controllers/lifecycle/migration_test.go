@@ -168,15 +168,8 @@ func TestLiveRefusal(t *testing.T) {
 	noCapability.Status.HostCapabilities = nil
 	noGroup := sourceInstance(nil)
 	noGroup.Status.HostMigrationGroup = ""
-	emptyDisk := sourceInstance(nil)
-	emptyDisk.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "root", AttachmentName: "web.e2.root"}, {Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
-	// An EmptyDisk just hot-plugged into the Machine, which the cached
-	// instance does not show yet.
-	hotPlugged := migratingMachine(nil)
-	hotPlugged.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "fresh", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}
 	for _, tt := range []struct {
 		name string
-		m    *computev1alpha1.Machine
 		inst *runtimev1alpha1.MachineInstance
 		nets []runtimev1alpha1.NetworkAttachment
 		vols []runtimev1alpha1.VolumeAttachment
@@ -189,14 +182,8 @@ func TestLiveRefusal(t *testing.T) {
 		{name: "a volume grant", inst: sourceInstance(nil), nets: net(true, true), vols: vol(false), want: "web.e2.data"},
 		{name: "the host's capability", inst: noCapability, want: "host host-1 does not support live migration"},
 		{name: "the host's group", inst: noGroup, want: "host host-1 reports no migration group"},
-		{name: "an empty disk", inst: emptyDisk, nets: net(true, true), vols: vol(true), want: "volume scratch is an EmptyDisk, local to host host-1"},
-		{name: "an empty disk of the Machine only", m: hotPlugged, inst: sourceInstance(nil), nets: net(true, true), vols: vol(true), want: "volume fresh is an EmptyDisk, local to host host-1"},
 	} {
-		m := tt.m
-		if m == nil {
-			m = migratingMachine(nil)
-		}
-		got := LiveRefusal(m, tt.inst, tt.nets, tt.vols)
+		got := LiveRefusal(tt.inst, tt.nets, tt.vols)
 		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
@@ -212,10 +199,6 @@ func TestLiveEligibility(t *testing.T) {
 	inst.Status.HostCapabilities, inst.Status.HostMigrationGroup = nil, ""
 	inst.Status.Conditions = append(inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
 		Reason: runtimev1alpha1.ReasonVolumeNotPlugged, Message: "its guest does not have volume data"})
-	inst.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
-	m := migratingMachine(nil)
-	// The same EmptyDisk on the Machine is one level, not two.
-	m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}
 	nets := []runtimev1alpha1.NetworkAttachment{{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn-pinned"}}}
 	vol := func(name string, why runtimev1alpha1.LiveMigrationRefusal) runtimev1alpha1.VolumeAttachment {
@@ -237,25 +220,24 @@ func TestLiveEligibility(t *testing.T) {
 		"volume attachment web.e2.data: its VolumeClass does not allow live migration",
 		"volume attachment web.e2.logs: its volume pool is unknown, and so is its writer handoff (eri.ectobase.dev/volume-writer-handoff)",
 		"volume attachment web.e2.old cannot be held from two hosts",
-		"volume scratch is an EmptyDisk, local to host host-1",
 		"the target would have a disk the guest lacks: its guest does not have volume data",
 		"host host-1 does not support live migration: its MachineRuntime lacks eri.ectobase.dev/live-migration, " +
 			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive, or the newest CAs of its cell",
 		"host host-1 reports no migration group",
 	}
-	if got := LiveEligibility(m, inst, nets, vols); !slices.Equal(got, want) {
+	if got := LiveEligibility(inst, nets, vols); !slices.Equal(got, want) {
 		t.Errorf("LiveEligibility:\n got %q\nwant %q", got, want)
 	}
-	if got := LiveRefusal(m, inst, nets, vols); got != strings.Join(want, "; ") {
+	if got := LiveRefusal(inst, nets, vols); got != strings.Join(want, "; ") {
 		t.Errorf("LiveRefusal = %q", got)
 	}
-	if got := LiveEligibility(migratingMachine(nil), sourceInstance(nil), nil, vols[4:]); got != nil {
+	if got := LiveEligibility(sourceInstance(nil), nil, vols[4:]); got != nil {
 		t.Errorf("an eligible migration: %q", got)
 	}
 
 	// Explicit Live is Blocked with every reason; Auto goes Offline with
 	// them, or is Blocked with them when the class allows no Offline.
-	refusal := LiveRefusal(migratingMachine(nil), sourceInstance(nil), nil, vols[:1])
+	refusal := LiveRefusal(sourceInstance(nil), nil, vols[:1])
 	if mode, _, blocked := ChooseMode(live, refusal, true, false, false); mode != "" || blocked != "Live was asked for, but "+refusal {
 		t.Errorf("explicit Live: %q, blocked %q", mode, blocked)
 	}

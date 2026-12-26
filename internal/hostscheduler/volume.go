@@ -30,7 +30,7 @@ func VolumeNeeds(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtime
 	var needs []VolumeNeed
 	for _, v := range inst.Spec.Volumes {
 		va, ok := vols[v.AttachmentName]
-		if v.AttachmentName == "" || !ok {
+		if !ok {
 			continue
 		}
 		conn := &corev1alpha1.VolumeConnection{}

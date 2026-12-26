@@ -109,18 +109,9 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 			WithAttachmentName(GrantName(m, epoch, iface.Name)))
 	}
 	for _, vol := range m.Spec.Volumes {
-		v := runtimeac.InstanceVolume().WithName(vol.Name)
-		switch {
-		case vol.VolumeRef != nil:
-			v.WithAttachmentName(GrantName(m, epoch, vol.Name))
-		case vol.EmptyDisk != nil:
-			disk := runtimeac.EmptyDiskSource()
-			if vol.EmptyDisk.Size != nil {
-				disk.WithSize(*vol.EmptyDisk.Size)
-			}
-			v.WithEmptyDisk(disk)
-		}
-		spec.WithVolumes(v)
+		spec.WithVolumes(runtimeac.InstanceVolume().
+			WithName(vol.Name).
+			WithAttachmentName(GrantName(m, epoch, vol.Name)))
 	}
 
 	return runtimeac.MachineInstance(InstanceName(m, epoch), m.Namespace).
@@ -131,12 +122,10 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 
 // ExpandGrants returns the NetworkAttachments and VolumeAttachments the
 // instance controller owns for m at epoch, those of its assignment. Grants are
-// owned by the MachineInstance, so its UID must be known. emptyDisk volumes are host-local
-// and get no grant.
+// owned by the MachineInstance, so its UID must be known.
 //
-// volumes holds, by machine volume name, the grant each volumeRef volume
-// gets. A volume without an entry gets no VolumeAttachment this time. A
-// VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
+// volumes holds, by machine volume name, the grant each volume gets. A volume
+// without an entry gets no VolumeAttachment this time. A VolumeAttachment's spec.epoch is the volume's epoch from that entry. Its
 // runtime.ectobase.dev/epoch label stays the Machine's.
 // It also carries the Volume's UID and, once the Volume is placed, its
 // VolumePool, by which the pool's volumeprovider selects it. An entry with a
@@ -200,7 +189,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 	var vols []*runtimeac.VolumeAttachmentApplyConfiguration
 	for _, vol := range m.Spec.Volumes {
 		g, ok := volumes[vol.Name]
-		if vol.VolumeRef == nil || !ok {
+		if !ok {
 			continue
 		}
 		spec := runtimeac.VolumeAttachmentSpec().

@@ -108,15 +108,12 @@ func validateDelegatedUpdate(m, old *Machine) field.ErrorList {
 // spec.volumes, as it was: its name and source may not change, and it may not
 // be removed, replaced or moved. A boot volume cannot be hot-unplugged from a
 // running machine. Volumes after the first may be added and removed; a
-// removed one is hot-unplugged. A Machine that had no volume may get one.
+// removed one is hot-unplugged. That there is one, validateMachine checks.
 func validateBootVolumeUpdate(m, old *Machine) field.ErrorList {
-	if len(old.Spec.Volumes) == 0 {
+	if len(old.Spec.Volumes) == 0 || len(m.Spec.Volumes) == 0 {
 		return nil
 	}
 	p := field.NewPath("spec", "volumes")
-	if len(m.Spec.Volumes) == 0 {
-		return field.ErrorList{field.Forbidden(p, "the boot volume (the first entry) may not be removed")}
-	}
 	if !apiequality.Semantic.DeepEqual(m.Spec.Volumes[0], old.Spec.Volumes[0]) {
 		return field.ErrorList{field.Forbidden(p.Index(0), fmt.Sprintf(
 			"the boot volume (the first entry, %s) may not be removed, replaced or moved, and its source may not change", old.Spec.Volumes[0].Name))}
@@ -153,6 +150,10 @@ func validateMachine(m *Machine) field.ErrorList {
 		}
 	}
 
+	// The volumes keep two runs of a Machine apart: their backends let one of them write.
+	if len(m.Spec.Volumes) == 0 {
+		errs = append(errs, field.Required(spec.Child("volumes"), "a Machine boots from its first volume"))
+	}
 	// A Volume may be named once: each volumeRef gets its own attachment, and
 	// two of one Volume would be two writers within one Machine.
 	seen, refs := sets.New[string](), sets.New[string]()
@@ -161,17 +162,12 @@ func validateMachine(m *Machine) field.ErrorList {
 		errs = append(errs, validateChildName(vol.Name, seen, p.Child("name"))...)
 
 		switch {
-		case vol.VolumeRef == nil && vol.EmptyDisk == nil:
-			errs = append(errs, field.Required(p, "exactly one of volumeRef or emptyDisk must be set"))
-		case vol.VolumeRef != nil && vol.EmptyDisk != nil:
-			errs = append(errs, field.Forbidden(p, "volumeRef and emptyDisk are mutually exclusive"))
-		case vol.VolumeRef != nil && vol.VolumeRef.Name == "":
+		case vol.VolumeRef.Name == "":
 			errs = append(errs, field.Required(p.Child("volumeRef", "name"), ""))
-		case vol.VolumeRef != nil && refs.Has(vol.VolumeRef.Name):
+		case refs.Has(vol.VolumeRef.Name):
 			errs = append(errs, field.Duplicate(p.Child("volumeRef", "name"), vol.VolumeRef.Name))
-		case vol.VolumeRef != nil:
-			refs.Insert(vol.VolumeRef.Name)
 		}
+		refs.Insert(vol.VolumeRef.Name)
 	}
 
 	errs = append(errs, ValidateMachineAnnotations(m.Annotations, field.NewPath("metadata", "annotations"))...)

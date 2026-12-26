@@ -101,9 +101,6 @@ func ownGrants(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1
 		}
 	}
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		if va := vols[v.AttachmentName]; va == nil || !owns(va) {
 			return false
 		}

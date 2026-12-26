@@ -185,9 +185,6 @@ func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.Ma
 		}
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va, err := getOrNil(ctx, r.Central, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, &runtimev1alpha1.VolumeAttachment{})
 		if err != nil {
 			return Grants{}, fmt.Errorf("reading central volume attachment %s: %w", vol.AttachmentName, err)

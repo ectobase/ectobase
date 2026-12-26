@@ -4,7 +4,6 @@
 package v1alpha1
 
 import (
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -67,24 +66,16 @@ type TypedObjectReference struct {
 	Name     string `json:"name"`
 }
 
-// MachineVolume is one disk of a Machine. Exactly one source is set.
+// MachineVolume is one disk of a Machine: a Volume of its namespace. A local disk that
+// lives as long as a run of the Machine is one too, of a class for that.
 type MachineVolume struct {
-	Name string `json:"name"`
-	// +optional
-	VolumeRef *LocalObjectReference `json:"volumeRef,omitempty"`
-	// +optional
-	EmptyDisk *EmptyDiskSource `json:"emptyDisk,omitempty"`
+	Name      string               `json:"name"`
+	VolumeRef LocalObjectReference `json:"volumeRef"`
 }
 
 // LocalObjectReference references an object by name in the same namespace.
 type LocalObjectReference struct {
 	Name string `json:"name"`
-}
-
-// EmptyDiskSource is host-local scratch space that lives as long as the instance.
-type EmptyDiskSource struct {
-	// +optional
-	Size *resource.Quantity `json:"size,omitempty"`
 }
 
 type MachineState string

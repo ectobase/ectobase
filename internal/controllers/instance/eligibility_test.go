@@ -19,7 +19,7 @@ import (
 // note, section 8): of several, the first is shown.
 func TestRefusalOrder(t *testing.T) {
 	order := []string{
-		computev1alpha1.ReasonEpochsExhausted, computev1alpha1.ReasonNoPersistentVolume,
+		computev1alpha1.ReasonEpochsExhausted,
 		computev1alpha1.ReasonNoProvider, computev1alpha1.ReasonProviderUnavailable, computev1alpha1.ReasonIntegrityIncident,
 	}
 	for i, want := range order {

@@ -116,7 +116,7 @@ func (f *fixture) newVolume(name, pool string) *storagev1alpha1.Volume {
 }
 
 func ref(name, volume string) computev1alpha1.MachineVolume {
-	return computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}}
+	return computev1alpha1.MachineVolume{Name: name, VolumeRef: computev1alpha1.LocalObjectReference{Name: volume}}
 }
 
 func nic(name, class string) computev1alpha1.MachineInterface {

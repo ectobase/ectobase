@@ -105,7 +105,7 @@ func assignment(e *runtimeapi.InstanceExecution) *runtimeapi.MachineInstance {
 		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: machineUID}, Epoch: 5,
 			Role: runtimeapi.RoleAssignment, CellRef: cellRef, Delegation: &runtimeapi.EpochDelegation{UpToEpoch: 5 + runtimeapi.DelegatedEpochs},
 			Interfaces: []runtimeapi.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}},
-			Volumes:    []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e5.disk"}, {Name: "scratch", EmptyDisk: &runtimeapi.EmptyDiskSource{}}}},
+			Volumes:    []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e5.disk"}}},
 		Status: runtimeapi.MachineInstanceStatus{Delegation: &runtimeapi.InstanceDelegationStatus{Phase: runtimeapi.DelegationPhaseActive}, Execution: e},
 	}
 }
@@ -159,7 +159,7 @@ func execution() *runtimeapi.MachineInstance {
 		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: machineUID}, Epoch: 6,
 			Role: runtimeapi.RoleExecution, CellRef: cellRef, AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e5", UID: "c-asg"},
 			Interfaces: []runtimeapi.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}},
-			Volumes:    []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e6.disk"}, {Name: "scratch", EmptyDisk: &runtimeapi.EmptyDiskSource{}}}},
+			Volumes:    []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e6.disk"}}},
 	}
 }
 

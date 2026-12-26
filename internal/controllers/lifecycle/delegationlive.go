@@ -512,15 +512,12 @@ func takesOverFrom(g client.Object) *runtimev1alpha1.DelegationSource {
 }
 
 // decidingGrant is the name of the grant by which a Machine changes hands: that of a's
-// first disk. There is one: a Machine is only delegated with a persistent volume, moves
-// live only without a scratch disk, and keeps the volume that it boots from.
+// first disk. There is one: a Machine has a volume, and keeps the one that it boots from.
 func decidingGrant(a *runtimev1alpha1.MachineInstance) string {
-	for _, v := range a.Spec.Volumes {
-		if v.AttachmentName != "" {
-			return v.AttachmentName
-		}
+	if len(a.Spec.Volumes) == 0 {
+		return ""
 	}
-	return ""
+	return a.Spec.Volumes[0].AttachmentName
 }
 
 // releaseRefused is what the backend of a's deciding grant says if it does not release it

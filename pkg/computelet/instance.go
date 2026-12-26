@@ -506,9 +506,6 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		if err := r.setFinalizer(ctx, vols[vol.AttachmentName], true); err != nil {
 			return nil, nil, err
 		}
@@ -916,9 +913,8 @@ func (r *instanceReconciler) volumePluginFor(attachment, driver string) (volumeC
 	return r.eps.VolumePluginFor(driver)
 }
 
-// stageRequests builds the Stage of every grant volume of inst on host, each
-// with its plugin. An emptyDisk is host-local scratch, and never staged. A
-// volume existing, the machine of ref, has already is kept, and named
+// stageRequests builds the Stage of every volume of inst on host, each with
+// its plugin. A volume existing, the machine of ref, has already is kept, and named
 // instead, while its plugin cannot be told or called (not a migration
 // target's), or its grant copy carries no authorization for host.
 func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment,
@@ -926,9 +922,6 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 	var stages []volumeStage
 	var kept []string
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		va := vols[v.AttachmentName]
 		req, err := StageRequest(inst, va)
 		if err != nil {
@@ -1587,9 +1580,6 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 	}
 	vols = map[string]*runtimev1alpha1.VolumeAttachment{}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va := &runtimev1alpha1.VolumeAttachment{}
 		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va)
 		if err != nil {

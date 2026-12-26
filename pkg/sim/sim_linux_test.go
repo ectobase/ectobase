@@ -165,7 +165,7 @@ func create(t *testing.T, central client.Client, cell *sim.Cell, name, class, ne
 		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 		CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"cell": cell.Name()}},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: network}}},
-		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: meta.Name}}},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: meta.Name}}},
 	}}
 	for _, o := range []client.Object{volume, machine} {
 		if err := central.Create(t.Context(), o); err != nil {

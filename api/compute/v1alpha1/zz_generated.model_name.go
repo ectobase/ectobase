@@ -84,11 +84,6 @@ func (in ComputeCellStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in EmptyDiskSource) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.EmptyDiskSource"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in LocalObjectReference) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.LocalObjectReference"
 }

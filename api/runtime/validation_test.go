@@ -895,14 +895,14 @@ func TestValidateMachineInstanceUpdateKeepsTheAttemptID(t *testing.T) {
 }
 
 // TestValidateMachineInstanceReservation: an instance that only holds a place
-// says for exactly its interfaces and attached volumes what they will need, and
+// says for exactly its interfaces and volumes what they will need, and
 // once it gets its grants it never goes back.
 func TestValidateMachineInstanceReservation(t *testing.T) {
 	reserved := func(mutate func(*MachineInstance)) *MachineInstance {
 		i := validMachineInstance()
 		i.Spec.Interfaces = []InstanceInterface{{Name: "eth0", AttachmentName: "web.e1.eth0"}}
-		i.Spec.Volumes = []InstanceVolume{{Name: "root", AttachmentName: "web.e1.root"}, {Name: "scratch", EmptyDisk: &EmptyDiskSource{}}}
-		i.Spec.Reservation = &InstanceReservation{Interfaces: []ReservedInterface{{Name: "eth0"}}, Volumes: []ReservedVolume{{Name: "root"}}}
+		i.Spec.Volumes = []InstanceVolume{{Name: "root", AttachmentName: "web.e1.root"}, {Name: "data", AttachmentName: "web.e1.data"}}
+		i.Spec.Reservation = &InstanceReservation{Interfaces: []ReservedInterface{{Name: "eth0"}}, Volumes: []ReservedVolume{{Name: "root"}, {Name: "data"}}}
 		if mutate != nil {
 			mutate(i)
 		}
@@ -920,9 +920,10 @@ func TestValidateMachineInstanceReservation(t *testing.T) {
 		{name: "an interface it does not name", mutate: func(i *MachineInstance) { i.Spec.Reservation.Interfaces = nil }, wantErr: "spec.reservation.interfaces: Invalid value"},
 		{name: "one that the instance does not have", mutate: func(i *MachineInstance) { i.Spec.Interfaces = nil }, wantErr: "spec.reservation.interfaces: Invalid value"},
 		{name: "a volume it does not name", mutate: func(i *MachineInstance) { i.Spec.Reservation.Volumes = nil }, wantErr: "spec.reservation.volumes: Invalid value"},
-		{name: "a disk without an attachment", mutate: func(i *MachineInstance) {
-			i.Spec.Reservation.Volumes = append(i.Spec.Reservation.Volumes, ReservedVolume{Name: "scratch"})
+		{name: "a volume that the instance does not have", mutate: func(i *MachineInstance) {
+			i.Spec.Reservation.Volumes = append(i.Spec.Reservation.Volumes, ReservedVolume{Name: "more"})
 		}, wantErr: "spec.reservation.volumes: Invalid value"},
+		{name: "a volume without a grant", mutate: func(i *MachineInstance) { i.Spec.Volumes[1].AttachmentName = "" }, wantErr: "spec.volumes[1].attachmentName: Required value"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			errs := reserved(tt.mutate).Validate(context.Background())

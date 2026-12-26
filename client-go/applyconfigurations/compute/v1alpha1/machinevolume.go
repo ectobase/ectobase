@@ -8,11 +8,11 @@ package v1alpha1
 // MachineVolumeApplyConfiguration represents a declarative configuration of the MachineVolume type for use
 // with apply.
 //
-// MachineVolume is one disk of a Machine. Exactly one source is set.
+// MachineVolume is one disk of a Machine: a Volume of its namespace. A local disk that
+// lives as long as a run of the Machine is one too, of a class for that.
 type MachineVolumeApplyConfiguration struct {
 	Name      *string                                 `json:"name,omitempty"`
 	VolumeRef *LocalObjectReferenceApplyConfiguration `json:"volumeRef,omitempty"`
-	EmptyDisk *EmptyDiskSourceApplyConfiguration      `json:"emptyDisk,omitempty"`
 }
 
 // MachineVolumeApplyConfiguration constructs a declarative configuration of the MachineVolume type for use with
@@ -34,13 +34,5 @@ func (b *MachineVolumeApplyConfiguration) WithName(value string) *MachineVolumeA
 // If called multiple times, the VolumeRef field is set to the value of the last call.
 func (b *MachineVolumeApplyConfiguration) WithVolumeRef(value *LocalObjectReferenceApplyConfiguration) *MachineVolumeApplyConfiguration {
 	b.VolumeRef = value
-	return b
-}
-
-// WithEmptyDisk sets the EmptyDisk field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the EmptyDisk field is set to the value of the last call.
-func (b *MachineVolumeApplyConfiguration) WithEmptyDisk(value *EmptyDiskSourceApplyConfiguration) *MachineVolumeApplyConfiguration {
-	b.EmptyDisk = value
 	return b
 }

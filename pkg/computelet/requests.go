@@ -228,8 +228,8 @@ func VolumeConnection(va *runtimev1alpha1.VolumeAttachment) (*corev1alpha1.Volum
 
 // Volumes returns inst's volumes as machine volumes. A grant's volume is
 // the VolumeConnection its context encodes, without a credential, until its
-// staged device takes its place (see StagedVolumes); an emptyDisk is
-// host-local scratch. vols holds the volume grant copies by name.
+// staged device takes its place (see StagedVolumes). vols holds the volume
+// grant copies by name.
 //
 // The first volume is the boot volume (BootOrder); the others carry no boot
 // order.
@@ -253,34 +253,21 @@ const BootOrder = 1
 
 // machineVolume is the machine volume of the instance volume v.
 func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Volume, error) {
-	switch {
-	case v.AttachmentName != "":
-		va, ok := vols[v.AttachmentName]
-		if !ok {
-			return nil, fmt.Errorf("volume %s: grant copy %s is not loaded", v.Name, v.AttachmentName)
-		}
-		conn, err := VolumeConnection(va)
-		if err != nil {
-			return nil, err
-		}
-		id, err := attachmentID(va)
-		if err != nil {
-			return nil, err
-		}
-		return &machinev1alpha1.Volume{Name: v.Name, AttachmentId: id, Device: &corev1alpha1.VolumeDevice{
-			Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
-		}}, nil
-	case v.EmptyDisk != nil:
-		var size int64
-		if v.EmptyDisk.Size != nil {
-			size = v.EmptyDisk.Size.Value()
-		}
-		return &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
-			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: size}},
-		}}, nil
-	default:
-		return nil, fmt.Errorf("%w: volume %s has no source", ErrInvalid, v.Name)
+	va, ok := vols[v.AttachmentName]
+	if !ok {
+		return nil, fmt.Errorf("volume %s: grant copy %s is not loaded", v.Name, v.AttachmentName)
 	}
+	conn, err := VolumeConnection(va)
+	if err != nil {
+		return nil, err
+	}
+	id, err := attachmentID(va)
+	if err != nil {
+		return nil, err
+	}
+	return &machinev1alpha1.Volume{Name: v.Name, AttachmentId: id, Device: &corev1alpha1.VolumeDevice{
+		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
+	}}, nil
 }
 
 // CreateMachineRequest creates inst's machine in the instance's mode (see

@@ -39,9 +39,6 @@ func (r *Reconciler) reservation(ctx context.Context, m *computev1alpha1.Machine
 		out.Interfaces = append(out.Interfaces, ReservedInterface(iface.Name, na))
 	}
 	for _, vol := range m.Spec.Volumes {
-		if vol.VolumeRef == nil {
-			continue
-		}
 		va := &runtimev1alpha1.VolumeAttachment{}
 		found, err := r.lookup(ctx, va, key(vol.Name))
 		if err != nil {

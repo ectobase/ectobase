@@ -65,7 +65,7 @@ func (r *instanceReconciler) authorizeAttach(ctx context.Context, inst *runtimev
 }
 
 // authorizeStart is the evidence for op, which starts execution inst's
-// machine: this pass staged every persistent volume of it, there is at least
+// machine: this pass staged every volume of it, there is at least
 // one, and each one's grant copy, read past the cache, still carries the
 // authorization of this binding. The volumes are what keeps two machines of
 // one Machine apart, so without one nothing is started. staged are the
@@ -77,12 +77,7 @@ func (r *instanceReconciler) authorizeStart(ctx context.Context, op gatedOp, ins
 			Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
 	}
 	host := &corev1alpha1.HostIncarnation{Name: r.host, Uid: string(current), Generation: inst.Spec.HostRef.Generation}
-	persistent := 0
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
-		persistent++
 		if staged[v.Name] == nil {
 			return wait("volume %s is not staged under the authorization of this binding", v.Name)
 		}
@@ -96,8 +91,8 @@ func (r *instanceReconciler) authorizeStart(ctx context.Context, op gatedOp, ins
 			return wait("the grant of volume %s carries no authorization for this binding to host %s (%s)%s", v.Name, r.host, current, refusedFor(live))
 		}
 	}
-	if persistent == 0 {
-		return wait("the execution has no persistent volume")
+	if len(inst.Spec.Volumes) == 0 {
+		return wait("the execution has no volume")
 	}
 	return nil
 }

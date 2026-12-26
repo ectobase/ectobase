@@ -1874,8 +1874,8 @@ section lists all it takes; the details are behind the links.
   `eri.ectobase.dev/delegation`, as Ceph and evpn do. Without it the VolumePool or the
   NetworkPlugin is not Ready and says why, and its backend gets no call for a grant or a
   Fence.
-- **The Machine has a persistent volume.** Without one, nothing would keep two runs of
-  it apart.
+- **The Machine has a Volume.** The API takes none without: nothing else would keep two
+  runs of it apart. A disk on the VM's own host is a Volume of the class `local-ephemeral`.
 - **The provider's certificate** for the cells lets it connect to them. Each cell reports
   which providers serve it (`status.servingProviders`), and central places a delegated
   Machine only where all of its own do.
@@ -1941,8 +1941,7 @@ the providers, or when it is deleted.
      resources: {cpu: "1", memory: 1Gi}
    ```
 
-7. **Create a Machine of this class** with at least one persistent volume
-   (`volumeRef`).
+7. **Create a Machine of this class** with at least one Volume (`volumeRef`).
 
 **How you see that it works.** A healthy delegated Machine shows:
 
@@ -1963,7 +1962,6 @@ goes up and `status.epoch` stays.
 |---|---|
 | a provider that runs | `DelegationReady=False/NoProvider`; the message names the pool or plugin. The Machine does not start. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
 | a backend that the provider reaches and that takes delegations | the same with the reason `ProviderUnavailable`; the message has what the provider's check found |
-| a persistent volume | `DelegationReady=False/NoPersistentVolume` |
 | the provider's certificate for the cells, a valid one, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/Unschedulable`, and the message names the provider that does not serve the cell ([Provider readiness and placement](#provider-readiness-and-placement)). It is missing in the ComputeCell's `status.servingProviders`, and the provider's log names the cell and the cause |
 | a host's address in the provider's `hostRanges` | the provider refuses the host: `HostScheduled=False/ProviderIneligible` if no other host takes the Machine; the message names the provider and why |
 | the volume plugin's certificate or the cell's CA at the Ceph provider | the Machine runs. A drain gets stuck: `LocalRecovery=False/Releasing` on the MachineInstance |

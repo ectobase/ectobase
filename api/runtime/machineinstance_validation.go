@@ -125,6 +125,11 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if n := len(inst.Spec.Interfaces); n > MaxInstanceInterfaces {
 		errs = append(errs, field.TooMany(spec.Child("interfaces"), n, MaxInstanceInterfaces))
 	}
+	for i, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			errs = append(errs, field.Required(spec.Child("volumes").Index(i).Child("attachmentName"), ""))
+		}
+	}
 	switch inst.Spec.Power {
 	case "", PowerOn, PowerOff:
 	default:
@@ -153,9 +158,7 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 			interfaces.Insert(f.Name)
 		}
 		for _, v := range inst.Spec.Volumes {
-			if v.AttachmentName != "" {
-				volumes.Insert(v.Name)
-			}
+			volumes.Insert(v.Name)
 		}
 		reserved := sets.New[string]()
 		for _, f := range r.Interfaces {
@@ -169,7 +172,7 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 			reserved.Insert(v.Name)
 		}
 		if !reserved.Equal(volumes) {
-			errs = append(errs, field.Invalid(path.Child("volumes"), sets.List(reserved), "must name exactly the volumes of spec.volumes that have an attachment"))
+			errs = append(errs, field.Invalid(path.Child("volumes"), sets.List(reserved), "must name exactly the volumes of spec.volumes"))
 		}
 	}
 	if ref := inst.Spec.TargetHostRef; ref != nil {

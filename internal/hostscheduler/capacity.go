@@ -185,9 +185,6 @@ func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 		}
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va, ok := vols[vol.AttachmentName]
 		if !ok || !volumeReadyFor(va, inst) {
 			return false

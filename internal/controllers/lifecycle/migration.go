@@ -138,7 +138,7 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 	return slices.Contains(mig.Modes, runtimev1alpha1.MigrationMode(mode))
 }
 
-// LiveEligibility lists every level that refuses a live migration of m from
+// LiveEligibility lists every level that refuses a live migration from
 // inst, whose grants at its epoch are nets and vols, in a fixed order, or
 // none when Live is possible (cell allocation and fencing design §4.24;
 // migration spec §2a). Policy and provider facts are both levels: each can
@@ -149,16 +149,13 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 //   - each volume grant: status.liveMigration, which its provider sets to
 //     the VolumeClass's policy AND the pool's writer handoff, with
 //     status.liveMigrationRefusal saying which failed
-//   - the EmptyDisks of the instance and of m (host-local scratch, which no
-//     host can hold from two hosts; m's own catch one just hot-plugged that
-//     the cached instance does not show yet)
 //   - the disks of the guest, as its host compares them with the instance's
 //     (Ready with reason VolumeNotPlugged)
 //   - the source host's live-migration capability, as the broker reflects
 //     its label, which its computelet sets only for a runtime with the whole
 //     protocol (live migration, durable cancellation, paused receive)
 //   - the source host's migration group
-func LiveEligibility(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) []string {
+func LiveEligibility(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) []string {
 	var refused []string
 	if !ModeAllowed(inst, computev1alpha1.MigrationModeLive) {
 		refused = append(refused, fmt.Sprintf("class %s does not allow Live", inst.Spec.Class.Name))
@@ -174,19 +171,6 @@ func LiveEligibility(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineIn
 	for i := range vols {
 		if !vols[i].Status.LiveMigration {
 			refused = append(refused, volumeRefusal(&vols[i]))
-		}
-	}
-	empty := map[string]bool{}
-	for _, v := range inst.Spec.Volumes {
-		if v.EmptyDisk != nil && !empty[v.Name] {
-			empty[v.Name] = true
-			refused = append(refused, fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host))
-		}
-	}
-	for _, v := range m.Spec.Volumes {
-		if v.EmptyDisk != nil && !empty[v.Name] {
-			empty[v.Name] = true
-			refused = append(refused, fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host))
 		}
 	}
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); c != nil && c.Reason == runtimev1alpha1.ReasonVolumeNotPlugged {
@@ -219,8 +203,8 @@ func volumeRefusal(va *runtimev1alpha1.VolumeAttachment) string {
 
 // LiveRefusal is LiveEligibility's levels, joined, or "" when Live is
 // possible: what ChooseMode takes.
-func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
-	return strings.Join(LiveEligibility(m, inst, nets, vols), "; ")
+func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) string {
+	return strings.Join(LiveEligibility(inst, nets, vols), "; ")
 }
 
 // StoppedMessage is why a stopped Machine is Blocked when Live is asked for.

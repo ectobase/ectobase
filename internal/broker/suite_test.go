@@ -175,7 +175,7 @@ func createMachine(ctx context.Context, namespace, name, cell string) *computev1
 					Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
 				},
 			}},
-			Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: root}}},
+			Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: root}}},
 		},
 	}
 	Expect(central.Create(ctx, m)).To(Succeed())

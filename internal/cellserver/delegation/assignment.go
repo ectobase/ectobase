@@ -287,9 +287,6 @@ func (p *Plugin) letGo(ctx context.Context, was *runtimeapi.InstanceExecution, a
 		}
 	}
 	for _, v := range asg.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue // host-local scratch
-		}
 		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, at(v.AttachmentName))
 		if err != nil {
 			return err
@@ -460,9 +457,6 @@ func (p *Plugin) basesOf(ctx context.Context, asg *runtimeapi.MachineInstance) (
 		}
 	}
 	for _, v := range asg.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue // host-local scratch
-		}
 		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, v.AttachmentName)
 		if err != nil {
 			return nil, err

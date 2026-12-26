@@ -99,7 +99,7 @@ func machineWith(namespace, name, class string, vol *storagev1alpha1.Volume, sel
 }
 
 func dataVolume(name string) computev1alpha1.MachineVolume {
-	return computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}
+	return computev1alpha1.MachineVolume{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}
 }
 
 // createMachine is machineWith for a spec that is not about the volume: it creates one,

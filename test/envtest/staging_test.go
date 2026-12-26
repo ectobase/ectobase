@@ -55,7 +55,7 @@ var _ = Describe("a host with a VolumePlugin", func() {
 				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": stagingCell}},
 				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
-				Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+				Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: vol.Name}}},
 			},
 		}
 		// Registered after cell-c, so it runs before cell-c stops.

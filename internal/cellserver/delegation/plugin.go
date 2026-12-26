@@ -399,9 +399,6 @@ func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance)
 		}
 	}
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", inst.Namespace, v.AttachmentName)
 		if err != nil {
 			return err

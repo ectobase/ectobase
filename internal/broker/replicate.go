@@ -54,9 +54,6 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell stri
 		}
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va, ok := grants.Volume[vol.AttachmentName]
 		if !ok || !readyOnCell(va, va.Status.Phase, va.Spec.CellRef) {
 			return false

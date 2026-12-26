@@ -301,6 +301,8 @@ message AtRestKey {
 
 // VolumeDevice is a concrete way for a hypervisor to reach a volume.
 message VolumeDevice {
+  reserved 4;
+  reserved "empty_disk";
   oneof kind {
     string block_path = 1;
     string vhost_user_blk_socket = 2;
@@ -308,13 +310,7 @@ message VolumeDevice {
     // computelet sends none: every volume is staged by a VolumePlugin, and
     // the machine gets the staged device.
     VolumeConnection connection = 3;
-    EmptyDisk empty_disk = 4;
   }
-}
-
-// EmptyDisk is host-local scratch space that lives as long as the machine.
-message EmptyDisk {
-  int64 size_bytes = 1;
 }
 
 // HostIncarnation names one incarnation of a host: the Host's name in its

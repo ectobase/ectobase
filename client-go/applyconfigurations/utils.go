@@ -53,8 +53,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.ComputeCellSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ComputeCellStatus"):
 		return &computev1alpha1.ComputeCellStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
-		return &computev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
 		return &computev1alpha1.LocalObjectReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Machine"):
@@ -147,8 +145,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.DelegatedSubjectsApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("DelegationSource"):
 		return &applyconfigurationsruntimev1alpha1.DelegationSourceApplyConfiguration{}
-	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
-		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EpochDelegation"):
 		return &applyconfigurationsruntimev1alpha1.EpochDelegationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionEnd"):

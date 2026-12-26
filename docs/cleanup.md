@@ -219,4 +219,4 @@ What a provider keeps, and who removes it, is in its own guide:
 - [evpn](https://github.com/ectobase/ectobase-provider-evpn/blob/main/docs/operations.md#what-stays-and-who-removes-it):
   addresses, routes, the records of interfaces, devices on a host;
 - [Cloud Hypervisor](https://github.com/ectobase/ectobase-provider-cloud-hypervisor/blob/main/docs/operations.md#what-stays-and-who-removes-it):
-  VM directories, scratch disks, the runtime's records.
+  VM directories, the runtime's records.

@@ -19,7 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/storage/names"
@@ -54,7 +53,7 @@ var _ = Describe("instance reconciler", func() {
 	// it, a pool instance copy bound to host:
 	//   - Active at epoch 1, power On, class 1 cpu / 1Gi
 	//   - interface eth0
-	//   - volumes root (a grant) and scratch (a 1Gi emptyDisk)
+	//   - volume root
 	// Its ERI ids are ci-<name> (instance), m-<name> (Machine),
 	// cn-<name>-eth0 and cv-<name>-root (grants), and vu-<name>-root (the
 	// Volume's UID).
@@ -76,7 +75,6 @@ var _ = Describe("instance reconciler", func() {
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 				Volumes: []runtimev1alpha1.InstanceVolume{
 					{Name: "root", AttachmentName: name + ".root"},
-					{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{Size: ptr.To(resource.MustParse("1Gi"))}},
 				},
 			},
 		}
@@ -128,9 +126,6 @@ var _ = Describe("instance reconciler", func() {
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
 		for _, vol := range inst.Spec.Volumes {
-			if vol.AttachmentName == "" {
-				continue
-			}
 			volume := inst.Name + "-" + vol.Name
 			va := &runtimev1alpha1.VolumeAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: vol.AttachmentName, Labels: map[string]string{
@@ -236,10 +231,9 @@ var _ = Describe("instance reconciler", func() {
 		Expect(create.GetSpec().GetResources().GetMemoryBytes()).To(Equal(int64(1 << 30)))
 		Expect(create.GetSpec().GetInterfaces()).To(HaveLen(1))
 		Expect(create.GetSpec().GetInterfaces()[0].GetDevice().GetTap()).NotTo(BeNil())
-		Expect(create.GetSpec().GetVolumes()).To(HaveLen(2))
-		root, scratch := create.GetSpec().GetVolumes()[0], create.GetSpec().GetVolumes()[1]
+		Expect(create.GetSpec().GetVolumes()).To(HaveLen(1))
+		root := create.GetSpec().GetVolumes()[0]
 		Expect(root.GetDevice().GetBlockPath()).To(Equal("/dev/fake/cv-web-root"))
-		Expect(scratch.GetDevice().GetEmptyDisk().GetSizeBytes()).To(Equal(int64(1 << 30)))
 
 		By("holding the attached interface's grant copy until it is detached")
 		na := &runtimev1alpha1.NetworkAttachment{}
@@ -563,7 +557,7 @@ var _ = Describe("instance reconciler", func() {
 			}
 			return names
 		}
-		Expect(plugged()).To(ConsistOf("root", "scratch", "data"))
+		Expect(plugged()).To(ConsistOf("root", "data"))
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(pool.Get(ctx, key("web.data"), va)).To(Succeed())
@@ -575,7 +569,7 @@ var _ = Describe("instance reconciler", func() {
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
 			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
-			got.Spec.Volumes = got.Spec.Volumes[:2]
+			got.Spec.Volumes = got.Spec.Volumes[:1]
 			g.Expect(pool.Update(ctx, got)).To(Succeed())
 		}).Should(Succeed())
 		Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.data"}})).To(Succeed())
@@ -590,7 +584,7 @@ var _ = Describe("instance reconciler", func() {
 		By("letting the unplug through")
 		h.calls.failWith(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName, nil)
 		Eventually(pool.Get).WithArguments(ctx, key("web.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Expect(plugged()).To(ConsistOf("root", "scratch"))
+		Expect(plugged()).To(ConsistOf("root"))
 		detach := h.calls.last(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName).(*machinev1alpha1.DetachVolumeRequest)
 		Expect(detach.GetName()).To(Equal("data"))
 		Expect(detach.GetRef().GetId()).To(Equal("ci-web"))
@@ -631,7 +625,7 @@ var _ = Describe("instance reconciler", func() {
 					g.Expect(pool.Get(ctx, key(name), va)).To(Succeed())
 					g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 				}
-				g.Expect(plugged()).To(ConsistOf("root", "scratch", "data", "logs"))
+				g.Expect(plugged()).To(ConsistOf("root", "data", "logs"))
 				got := &runtimev1alpha1.MachineInstance{}
 				g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
 				g.Expect(got.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
@@ -667,7 +661,7 @@ var _ = Describe("instance reconciler", func() {
 			got := &runtimev1alpha1.MachineInstance{}
 			Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
 			Expect(got.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
-			Expect(plugged()).To(ConsistOf("root", "scratch"))
+			Expect(plugged()).To(ConsistOf("root"))
 			Expect(h.volumePlugin.AttachmentIDs()).To(ConsistOf("cv-web-root"))
 			methods := h.calls.methods()
 			Expect(slices.Index(methods, machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName)).To(
@@ -1016,7 +1010,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
 
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Volumes = i.Spec.Volumes[1:] // scratch only
+			i.Spec.Volumes = nil
 		})
 		By("owning the grant copy by its instance copy, as the broker does, and labelling it for its host")
 		owned := na.DeepCopy()
@@ -1628,7 +1622,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(created).To(BeNumerically(">", staged), "the volume is staged before the machine is created")
 		for _, c := range h.calls.all() {
 			if c.Method == stageMethod {
-				Expect(c.Request.(*volumepluginv1alpha1.StageRequest).GetAttachmentId()).To(Equal("cv-web-root"), "only the grant volume is staged, never the emptyDisk")
+				Expect(c.Request.(*volumepluginv1alpha1.StageRequest).GetAttachmentId()).To(Equal("cv-web-root"))
 			}
 		}
 		stage := h.calls.last(stageMethod).(*volumepluginv1alpha1.StageRequest)
@@ -1638,10 +1632,9 @@ var _ = Describe("instance reconciler", func() {
 		Expect(stage.GetConnection().GetHandle()).To(Equal("web-root"))
 
 		create := h.calls.all()[created].Request.(*machinev1alpha1.CreateMachineRequest)
-		root, scratch := create.GetSpec().GetVolumes()[0], create.GetSpec().GetVolumes()[1]
+		root := create.GetSpec().GetVolumes()[0]
 		Expect(root.GetDevice().GetBlockPath()).To(Equal("/dev/fake/cv-web-root"))
 		Expect(root.GetBootOrder()).To(BeEquivalentTo(computelet.BootOrder))
-		Expect(scratch.GetDevice().GetEmptyDisk()).NotTo(BeNil())
 		Expect(h.volumePlugin.AttachmentIDs()).To(Equal([]string{"cv-web-root"}))
 	})
 
@@ -1698,7 +1691,7 @@ var _ = Describe("instance reconciler", func() {
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
 			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
-			got.Spec.Volumes = got.Spec.Volumes[:2]
+			got.Spec.Volumes = got.Spec.Volumes[:1]
 			g.Expect(pool.Update(ctx, got)).To(Succeed())
 		}).Should(Succeed())
 		Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.data"}})).To(Succeed())

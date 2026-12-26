@@ -15,7 +15,6 @@ import (
 func TestVolumeNeeds(t *testing.T) {
 	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Volumes: []runtimev1alpha1.InstanceVolume{
 		{Name: "root", AttachmentName: "web.root"},
-		{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
 		{Name: "bad", AttachmentName: "web.bad"},
 		{Name: "missing", AttachmentName: "web.missing"},
 	}}}

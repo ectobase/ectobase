@@ -129,7 +129,7 @@ var centralAway = scenario("central-away",
 
 		// Everything goes on as before.
 		if err := w.edit(ctx, m, func(s *computev1alpha1.MachineSpec) {
-			s.Volumes = append(s.Volumes, computev1alpha1.MachineVolume{Name: more, VolumeRef: &computev1alpha1.LocalObjectReference{Name: more}})
+			s.Volumes = append(s.Volumes, computev1alpha1.MachineVolume{Name: more, VolumeRef: computev1alpha1.LocalObjectReference{Name: more}})
 		}); err != nil {
 			return err
 		}

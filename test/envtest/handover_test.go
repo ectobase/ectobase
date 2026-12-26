@@ -45,7 +45,7 @@ var _ = Describe("Volume handover", func() {
 		boot.Name = "boot"
 		volumes := []computev1alpha1.MachineVolume{boot, dataVolume(volume)}
 		for _, v := range more {
-			volumes = append(volumes, computev1alpha1.MachineVolume{Name: v, VolumeRef: &computev1alpha1.LocalObjectReference{Name: v}})
+			volumes = append(volumes, computev1alpha1.MachineVolume{Name: v, VolumeRef: computev1alpha1.LocalObjectReference{Name: v}})
 		}
 		m := createMachineOn(ns.Name, name, "small", "", goldenOnly, volumes...)
 		DeferCleanup(func() { releaseMachine(m, hosts) })

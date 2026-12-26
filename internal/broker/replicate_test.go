@@ -46,7 +46,6 @@ func instance(pool string) *runtimev1alpha1.MachineInstance {
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e1.eth0"}},
 			Volumes: []runtimev1alpha1.InstanceVolume{
 				{Name: "root", AttachmentName: "web.e1.root"},
-				{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
 			},
 		},
 	}
@@ -168,7 +167,7 @@ func TestInstanceReplica(t *testing.T) {
 			"class": {"name": "small"},
 			"cellRef": {"name": "cell-a", "uid": "cell-uid"},
 			"interfaces": [{"name": "eth0", "attachmentName": "web.e1.eth0"}],
-			"volumes": [{"name": "root", "attachmentName": "web.e1.root"}, {"name": "scratch", "emptyDisk": {}}]
+			"volumes": [{"name": "root", "attachmentName": "web.e1.root"}]
 		}
 	}`)
 }

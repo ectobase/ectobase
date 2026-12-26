@@ -80,7 +80,7 @@ func runMachine(cfg *rest.Config) error {
 		Power:           computev1alpha1.PowerOn,
 		MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}}},
-		Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", VolumeRef: &computev1alpha1.LocalObjectReference{Name: boot.Name}}},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", VolumeRef: computev1alpha1.LocalObjectReference{Name: boot.Name}}},
 	}}
 	if err := c.Create(ctx, m); err != nil {
 		return err

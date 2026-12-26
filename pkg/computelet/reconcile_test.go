@@ -625,7 +625,7 @@ func (h *harness) running(t *testing.T, disks ...string) {
 	}
 	for i, d := range disks {
 		vol := &machinev1alpha1.Volume{Name: d, Device: &corev1alpha1.VolumeDevice{
-			Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1}},
+			Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + d},
 		}}
 		if i == 0 {
 			vol.BootOrder = BootOrder
@@ -1001,14 +1001,14 @@ func TestDisksDiffer(t *testing.T) {
 		named, has []*machinev1alpha1.Volume
 		differ     string
 	}{
-		"the same":                      {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{data, root}},
-		"none":                          {},
-		"one fewer":                     {[]*machinev1alpha1.Volume{root, data}, []*machinev1alpha1.Volume{root}, "has the disks [root (r1)], and its target would have [data (d1) root (r1)]"},
-		"one more":                      {[]*machinev1alpha1.Volume{root}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and"},
-		"another name":                  {[]*machinev1alpha1.Volume{root, disk("logs", "d1")}, []*machinev1alpha1.Volume{root, data}, "would have [logs (d1) root (r1)]"},
-		"another attachment":            {[]*machinev1alpha1.Volume{root, disk("data", "d2")}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and its target would have [data (d2) root (r1)]"},
-		"an attachment, not a scratch":  {[]*machinev1alpha1.Volume{root, disk("data", "")}, []*machinev1alpha1.Volume{root, data}, "would have [data root (r1)]"},
-		"an attachment it does not say": {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{disk("root", ""), data}},
+		"the same":                       {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{data, root}},
+		"none":                           {},
+		"one fewer":                      {[]*machinev1alpha1.Volume{root, data}, []*machinev1alpha1.Volume{root}, "has the disks [root (r1)], and its target would have [data (d1) root (r1)]"},
+		"one more":                       {[]*machinev1alpha1.Volume{root}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and"},
+		"another name":                   {[]*machinev1alpha1.Volume{root, disk("logs", "d1")}, []*machinev1alpha1.Volume{root, data}, "would have [logs (d1) root (r1)]"},
+		"another attachment":             {[]*machinev1alpha1.Volume{root, disk("data", "d2")}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and its target would have [data (d2) root (r1)]"},
+		"the target names no attachment": {[]*machinev1alpha1.Volume{root, disk("data", "")}, []*machinev1alpha1.Volume{root, data}, "would have [data root (r1)]"},
+		"an attachment it does not say":  {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{disk("root", ""), data}},
 	} {
 		if got := disksDiffer(tt.named, &machinev1alpha1.Machine{Volumes: tt.has}); (got != "") != (tt.differ != "") || !strings.Contains(got, tt.differ) {
 			t.Errorf("%s: %q, want %q", name, got, tt.differ)

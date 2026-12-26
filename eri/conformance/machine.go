@@ -46,8 +46,9 @@ type MachineFixture struct {
 	// interface on a tap device.
 	NewInterface func(t *testing.T, name string) *machinev1alpha1.Interface
 	// NewVolume returns a volume named name whose device Source can
-	// hot-plug. It is called once per attached volume. Default: a virtio
-	// empty disk of 1 MiB.
+	// hot-plug. It is called once per attached volume. A runtime that opens
+	// the device needs it. Default: a virtio disk on a block path that does
+	// not exist.
 	NewVolume func(t *testing.T, name string) *machinev1alpha1.Volume
 	// GuestReleasesDevices says whether the guests of NewSpec's machines
 	// release a hot-unplugged device (they answer the hypervisor's eject
@@ -647,8 +648,10 @@ func (s *machineSuite) newVolume(t *testing.T, name string) *machinev1alpha1.Vol
 	if s.f.NewVolume != nil {
 		return s.f.NewVolume(t, name)
 	}
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
 	return &machinev1alpha1.Volume{Name: name, Bus: "virtio", Device: &corev1alpha1.VolumeDevice{
-		Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1 << 20}}}}
+		Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/conformance-" + hex.EncodeToString(b)}}}
 }
 
 // checkIdentity fails the test unless m is the machine req created.

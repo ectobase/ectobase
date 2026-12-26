@@ -40,6 +40,7 @@ var _ = Describe("Machine", func() {
 		m.GenerateName = "test-"
 		m.Spec.Power = computev1alpha1.PowerOn
 		m.Spec.MachineClassRef = computev1alpha1.LocalObjectReference{Name: "small"}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 
 		By("reading it back with the spec intact")
@@ -81,8 +82,8 @@ var _ = Describe("Machine", func() {
 		m.GenerateName = "twice-"
 		m.Spec.MachineClassRef = computev1alpha1.LocalObjectReference{Name: "small"}
 		m.Spec.Volumes = []computev1alpha1.MachineVolume{
-			{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}},
-			{Name: "again", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}},
+			{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "data"}},
+			{Name: "again", VolumeRef: computev1alpha1.LocalObjectReference{Name: "data"}},
 		}
 		err := k8sClient.Create(ctx, m)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
@@ -90,15 +91,15 @@ var _ = Describe("Machine", func() {
 		m.Spec.Volumes = m.Spec.Volumes[:1]
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{
-			Name: "again", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"},
+			Name: "again", VolumeRef: computev1alpha1.LocalObjectReference{Name: "data"},
 		})
 		err = k8sClient.Update(ctx, m)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 	})
 
 	It("keeps a Machine's boot volume, the first entry, and lets later volumes come and go", func() {
-		boot := computev1alpha1.MachineVolume{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "root"}}
-		data := computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}}
+		boot := computev1alpha1.MachineVolume{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}
+		data := computev1alpha1.MachineVolume{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: "data"}}
 		m := &computev1alpha1.Machine{}
 		m.Namespace = ns.Name
 		m.GenerateName = "boot-"
@@ -107,12 +108,11 @@ var _ = Describe("Machine", func() {
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 
 		rejected := map[string][]computev1alpha1.MachineVolume{
-			"removed":    {data},
-			"reordered":  {data, boot},
-			"renamed":    {{Name: "boot", VolumeRef: boot.VolumeRef}, data},
-			"re-sourced": {{Name: "root", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}, data},
-			"replaced":   {{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "other"}}, data},
-			"all gone":   nil,
+			"removed":   {data},
+			"reordered": {data, boot},
+			"renamed":   {{Name: "boot", VolumeRef: boot.VolumeRef}, data},
+			"replaced":  {{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "other"}}, data},
+			"all gone":  nil,
 		}
 		for what, volumes := range rejected {
 			update := m.DeepCopy()
@@ -185,6 +185,7 @@ var _ = Describe("Machine", func() {
 
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "nets"}, Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "unheard-of"}}},
 		}}
 		err := k8sClient.Create(ctx, m)

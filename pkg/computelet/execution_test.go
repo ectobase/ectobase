@@ -217,20 +217,22 @@ func TestAnExecutionIsNotCreatedOnceItsAuthorizationIsGone(t *testing.T) {
 	}
 }
 
-// TestAnExecutionWithoutAPersistentVolumeIsNotStarted: its volumes are what
-// keeps a second machine of the Machine from running.
-func TestAnExecutionWithoutAPersistentVolumeIsNotStarted(t *testing.T) {
-	for name, volumes := range map[string][]runtimev1alpha1.InstanceVolume{
-		"no volume":         nil,
-		"only an emptyDisk": {{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			inst := boundInstance(anExecution)
-			inst.Spec.Volumes = volumes
-			h := newHarness(t, inst, boundGrant(withFinalizer, ofExecution))
-			h.reconcileOK(t)
-			h.expectNoStage(t)
-		})
+// TestAnExecutionWithoutAVolumeIsNotStarted: its volumes are what keeps a
+// second machine of the Machine from running.
+func TestAnExecutionWithoutAVolumeIsNotStarted(t *testing.T) {
+	h := newHarness(t, boundInstance(anExecution, withVolumes()), boundGrant(withFinalizer, ofExecution))
+	h.reconcileOK(t)
+	h.expectNoStage(t)
+}
+
+// TestAMissingGrantHoldsTheMachine: a volume whose grant copy the cell does not
+// have yet is waited for, never passed over.
+func TestAMissingGrantHoldsTheMachine(t *testing.T) {
+	h := newHarness(t, boundInstance(anExecution, withVolumes("root", "data")), boundGrant(withFinalizer, ofExecution), volumeGrant("root", itsVolume))
+	h.reconcileOK(t)
+	h.expectCalls(t, map[string]int{stageMethod: 0, createMachine: 0})
+	if reason := h.readyReason(); reason != runtimev1alpha1.ReasonWaitingForGrants {
+		t.Errorf("Ready reason %s", reason)
 	}
 }
 

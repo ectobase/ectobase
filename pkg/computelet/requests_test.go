@@ -21,7 +21,6 @@ import (
 )
 
 func testInstance() *runtimev1alpha1.MachineInstance {
-	size := resource.MustParse("10Gi")
 	return &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "tenant-a", Name: "web.e3", Generation: 4,
@@ -40,7 +39,7 @@ func testInstance() *runtimev1alpha1.MachineInstance {
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e3.eth0"}},
 			Volumes: []runtimev1alpha1.InstanceVolume{
 				{Name: "root", AttachmentName: "web.e3.root"},
-				{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{Size: &size}},
+				{Name: "data", AttachmentName: "web.e3.data"},
 			},
 		},
 	}
@@ -60,6 +59,13 @@ func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Volume: "root", Epoch: 3},
 		Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: context},
 	}
+}
+
+// dataGrant is the grant copy of testInstance's second volume.
+func dataGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
+	va := testVolumeGrant(context)
+	va.Name, va.Labels[runtimev1alpha1.LabelCentralUID], va.Spec.Volume = "web.e3.data", "cd-uid", "data"
+	return va
 }
 
 func encodedConnection(t *testing.T, conn *corev1alpha1.VolumeConnection) []byte {
@@ -136,7 +142,8 @@ func TestDeleteMachineRequest(t *testing.T) {
 
 func TestVolumes(t *testing.T) {
 	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "web-root", Attributes: map[string]string{"pool": "rbd"}}
-	vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(encodedConnection(t, conn))}
+	data := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "web-data"}
+	vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(encodedConnection(t, conn)), "web.e3.data": dataGrant(encodedConnection(t, data))}
 
 	got, err := Volumes(testInstance(), vols)
 	if err != nil {
@@ -148,9 +155,13 @@ func TestVolumes(t *testing.T) {
 	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}})
-	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "scratch", Device: &corev1alpha1.VolumeDevice{
-		Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 10 << 30}},
+	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "data", AttachmentId: "cd-uid", Device: &corev1alpha1.VolumeDevice{
+		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: data},
 	}})
+	delete(vols, "web.e3.data")
+	if got, err := Volumes(testInstance(), vols); err == nil {
+		t.Fatalf("a volume without its grant copy was passed over: %v", got)
+	}
 
 	for name, context := range map[string][]byte{
 		"empty context":       nil,
@@ -158,7 +169,7 @@ func TestVolumes(t *testing.T) {
 		"no driver":           encodedConnection(t, &corev1alpha1.VolumeConnection{Handle: "web-root"}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			bad := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(context)}
+			bad := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(context), "web.e3.data": dataGrant(encodedConnection(t, data))}
 			if _, err := Volumes(testInstance(), bad); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("err = %v, want ErrInvalid", err)
 			}
@@ -172,7 +183,7 @@ func TestCreateMachineRequest(t *testing.T) {
 		Mac:    "02:00:00:00:00:01",
 		Mtu:    1500,
 	})}
-	vols := []*machinev1alpha1.Volume{{Name: "scratch"}}
+	vols := []*machinev1alpha1.Volume{{Name: "data"}}
 
 	req, err := CreateMachineRequest(testInstance(), ifaces, vols)
 	if err != nil {
@@ -248,20 +259,19 @@ func TestDeviceKinds(t *testing.T) {
 }
 
 // TestVolumesBootFromTheFirst pins the boot volume convention: the first
-// volume of the instance, whatever its source, boots first; the others
-// carry no boot order.
+// volume of the instance boots first; the others carry no boot order.
 func TestVolumesBootFromTheFirst(t *testing.T) {
 	inst := testInstance()
 	inst.Spec.Volumes[0], inst.Spec.Volumes[1] = inst.Spec.Volumes[1], inst.Spec.Volumes[0]
 	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "web-root"}
-	vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(encodedConnection(t, conn))}
+	vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.e3.root": testVolumeGrant(encodedConnection(t, conn)), "web.e3.data": dataGrant(encodedConnection(t, conn))}
 
 	got, err := Volumes(inst, vols)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[0].GetName() != "scratch" || got[0].GetBootOrder() != 1 {
-		t.Fatalf("first volume %s has boot order %d, want scratch at 1", got[0].GetName(), got[0].GetBootOrder())
+	if got[0].GetName() != "data" || got[0].GetBootOrder() != 1 {
+		t.Fatalf("first volume %s has boot order %d, want data at 1", got[0].GetName(), got[0].GetBootOrder())
 	}
 	if got[1].GetBootOrder() != 0 {
 		t.Fatalf("volume %s has boot order %d, want 0", got[1].GetName(), got[1].GetBootOrder())

@@ -225,7 +225,6 @@ func TestBindable(t *testing.T) {
 		i.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}}
 		i.Spec.Volumes = []runtimev1alpha1.InstanceVolume{
 			{Name: "root", AttachmentName: "web.root"},
-			{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
 		}
 		return &i
 	}
@@ -277,6 +276,9 @@ func TestBindable(t *testing.T) {
 	}{
 		{"every grant Ready for the instance", nil, na(ready, 1), va(ready, "web"), true},
 		{"a grant copy missing", nil, nil, va(ready, "web"), false},
+		{"a volume's grant copy missing", func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
+		}, na(ready, 1), va(ready, "web"), false},
 		{"a grant not Ready", nil, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
 		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
 		// A lingering same-name copy of an earlier incarnation of the Machine,

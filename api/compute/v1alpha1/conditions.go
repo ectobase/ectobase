@@ -90,9 +90,6 @@ const (
 	// Machine away from its cell or to delete it, and a backend has not
 	// confirmed it yet.
 	ReasonDelegationRevoking = "DelegationRevoking"
-	// ReasonNoPersistentVolume: the Machine has no persistent volume, so
-	// nothing would keep two executions of it apart.
-	ReasonNoPersistentVolume = "NoPersistentVolume"
 	// ReasonIntegrityIncident: a provider reports an open integrity incident.
 	// (One that is not ready is ReasonProviderUnavailable, one that does not
 	// run ReasonNoProvider.)

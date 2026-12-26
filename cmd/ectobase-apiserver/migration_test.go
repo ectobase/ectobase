@@ -35,7 +35,8 @@ var _ = Describe("migration fields", func() {
 	It("keeps a migration's target above the epoch, and its last attempt from going down", func() {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+			Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+				Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}},
 		}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		apply := func(manager string, status *computeac.MachineStatusApplyConfiguration) error {
@@ -74,7 +75,8 @@ var _ = Describe("migration fields", func() {
 		machine := func(annotations map[string]string) *computev1alpha1.Machine {
 			return &computev1alpha1.Machine{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, GenerateName: "web-", Annotations: annotations},
-				Spec:       computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}},
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+					Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}},
 			}
 		}
 		for _, bad := range []map[string]string{

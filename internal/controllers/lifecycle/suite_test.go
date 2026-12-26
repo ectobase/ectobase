@@ -236,7 +236,7 @@ func machineNamed(name, class string, mutate ...func(*computev1alpha1.Machine)) 
 	vol := newVolume(name + "-root")
 	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
 		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
-		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: vol.Name}}},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
 	}}
 	for _, f := range mutate {

@@ -38,7 +38,6 @@ func NextEpoch(m *computev1alpha1.Machine) int64 {
 // (DelegationReady): the first that holds is shown.
 var refusalOrder = []string{
 	computev1alpha1.ReasonEpochsExhausted,
-	computev1alpha1.ReasonNoPersistentVolume,
 	computev1alpha1.ReasonNoProvider,
 	computev1alpha1.ReasonProviderUnavailable,
 	computev1alpha1.ReasonIntegrityIncident,
@@ -81,8 +80,7 @@ func (r refusals) condition() *metav1.Condition {
 // reason, no epoch is taken and no instance created. It goes by what the
 // providers advertise and report, never by who they are:
 //   - the ranges of the Machine and of every volume fit
-//   - there is a persistent volume, which is what keeps two executions apart
-//   - the pool of every persistent volume, and the plugin of every interface,
+//   - the pool of every volume, and the plugin of every interface,
 //     runs, is Ready and has no open integrity incident. One whose backend does not
 //     advertise delegation is not Ready
 //
@@ -94,12 +92,7 @@ func (r *Reconciler) Ineligible(ctx context.Context, m *computev1alpha1.Machine,
 	if _, err := runtimev1alpha1.DelegatedRangeEnd(epoch, runtimev1alpha1.MaxDelegatedMachineEpoch); err != nil {
 		out.add(computev1alpha1.ReasonEpochsExhausted, "the Machine: %v", err)
 	}
-	persistent := false
 	for _, mv := range m.Spec.Volumes {
-		if mv.VolumeRef == nil {
-			continue
-		}
-		persistent = true
 		vol := &storagev1alpha1.Volume{}
 		found, err := lookupIn(ctx, r.APIReader, vol, client.ObjectKey{Namespace: m.Namespace, Name: mv.VolumeRef.Name})
 		if err != nil {
@@ -114,9 +107,6 @@ func (r *Reconciler) Ineligible(ctx context.Context, m *computev1alpha1.Machine,
 			return nil, err
 		}
 		out.merge(refused)
-	}
-	if !persistent {
-		out.add(computev1alpha1.ReasonNoPersistentVolume, "a delegated Machine needs a persistent volume: nothing else keeps two executions of it apart")
 	}
 	networks, err := r.networks(ctx, m, epoch)
 	if noClass := classNotFound(ctx, err); noClass != nil {

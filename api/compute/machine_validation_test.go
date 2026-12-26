@@ -23,8 +23,8 @@ func validMachine() *Machine {
 				{Name: "eth0", Attachment: NetworkAttachmentSource{ClassName: "evpn"}},
 			},
 			Volumes: []MachineVolume{
-				{Name: "root", VolumeRef: &LocalObjectReference{Name: "web-0-root"}},
-				{Name: "scratch", EmptyDisk: &EmptyDiskSource{}},
+				{Name: "root", VolumeRef: LocalObjectReference{Name: "web-0-root"}},
+				{Name: "data", VolumeRef: LocalObjectReference{Name: "web-0-data"}},
 			},
 		},
 	}
@@ -73,14 +73,10 @@ func TestValidateMachine(t *testing.T) {
 			wantErr: "spec.volumes[2].name: Duplicate value",
 		},
 		{
-			name:    "volume without source",
-			mutate:  func(m *Machine) { m.Spec.Volumes[0].VolumeRef = nil },
-			wantErr: "spec.volumes[0]: Required value",
-		},
-		{
-			name:    "volume with both sources",
-			mutate:  func(m *Machine) { m.Spec.Volumes[0].EmptyDisk = &EmptyDiskSource{} },
-			wantErr: "spec.volumes[0]: Forbidden",
+			// Nothing else keeps two runs of a Machine apart.
+			name:    "no volume",
+			mutate:  func(m *Machine) { m.Spec.Volumes = nil },
+			wantErr: "spec.volumes: Required value",
 		},
 		{
 			name:    "volumeRef without name",
@@ -90,14 +86,14 @@ func TestValidateMachine(t *testing.T) {
 		{
 			name: "two volumes naming one Volume",
 			mutate: func(m *Machine) {
-				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "again", VolumeRef: &LocalObjectReference{Name: "web-0-root"}})
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "again", VolumeRef: LocalObjectReference{Name: "web-0-root"}})
 			},
 			wantErr: "spec.volumes[2].volumeRef.name: Duplicate value",
 		},
 		{
 			name: "volumes naming different Volumes",
 			mutate: func(m *Machine) {
-				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "data", VolumeRef: &LocalObjectReference{Name: "web-0-data"}})
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "more", VolumeRef: LocalObjectReference{Name: "web-0-more"}})
 			},
 		},
 		{
@@ -176,7 +172,7 @@ func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
 		{
 			name: "a later volume added",
 			mutate: func(m *Machine) {
-				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "data", VolumeRef: &LocalObjectReference{Name: "web-0-data"}})
+				m.Spec.Volumes = append(m.Spec.Volumes, MachineVolume{Name: "more", VolumeRef: LocalObjectReference{Name: "web-0-more"}})
 			},
 		},
 		{
@@ -188,7 +184,7 @@ func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
 			name:    "the only volume removed",
 			old:     func(m *Machine) { m.Spec.Volumes = m.Spec.Volumes[:1] },
 			mutate:  func(m *Machine) { m.Spec.Volumes = nil },
-			wantErr: "spec.volumes: Forbidden",
+			wantErr: "spec.volumes: Required value",
 		},
 		{
 			name: "the boot volume reordered",
@@ -206,18 +202,6 @@ func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
 			name:    "the boot volume naming another Volume",
 			mutate:  func(m *Machine) { m.Spec.Volumes[0].VolumeRef.Name = "web-0-other" },
 			wantErr: "spec.volumes[0]: Forbidden",
-		},
-		{
-			name: "the boot volume's source replaced",
-			mutate: func(m *Machine) {
-				m.Spec.Volumes[0].VolumeRef, m.Spec.Volumes[0].EmptyDisk = nil, &EmptyDiskSource{}
-			},
-			wantErr: "spec.volumes[0]: Forbidden",
-		},
-		{
-			name:   "a boot volume added to a Machine that had none",
-			old:    func(m *Machine) { m.Spec.Volumes = nil },
-			mutate: func(*Machine) {},
 		},
 	}
 	for _, tt := range tests {

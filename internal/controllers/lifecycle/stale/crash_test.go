@@ -605,7 +605,7 @@ func newWorld(ctx context.Context, ns string, e ending) *world {
 		Expect(unlimited.Create(ctx, vol)).To(Succeed())
 		Expect(unlimited.Status().Apply(ctx, storageac.Volume(name, ns).WithStatus(storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName("vpool-crash"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
-		m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}})
+		m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: name, VolumeRef: computev1alpha1.LocalObjectReference{Name: name}})
 	}
 	Expect(unlimited.Create(ctx, m)).To(Succeed())
 	return w

@@ -383,9 +383,7 @@ func names(x *runtimev1alpha1.MachineInstance, name string) bool {
 func (s *state) attachments() []string {
 	var out []string
 	for _, v := range s.asg.Spec.Volumes {
-		if v.AttachmentName != "" { // else host-local scratch
-			out = append(out, v.AttachmentName)
-		}
+		out = append(out, v.AttachmentName)
 	}
 	for _, i := range s.asg.Spec.Interfaces {
 		out = append(out, i.AttachmentName)

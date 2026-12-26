@@ -19,7 +19,6 @@ import (
 )
 
 func testMachine() *computev1alpha1.Machine {
-	size := resource.MustParse("10Gi")
 	return &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-0", Namespace: "tenant-a", UID: "m-uid"},
 		Spec: computev1alpha1.MachineSpec{
@@ -36,8 +35,8 @@ func testMachine() *computev1alpha1.Machine {
 				}},
 			},
 			Volumes: []computev1alpha1.MachineVolume{
-				{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-0-root"}},
-				{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: &size}},
+				{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "web-0-root"}},
+				{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: "web-0-data"}},
 			},
 		},
 	}
@@ -121,7 +120,7 @@ func TestExpandInstance(t *testing.T) {
 			],
 			"volumes": [
 				{"name": "root", "attachmentName": "web-0.e2.root"},
-				{"name": "scratch", "emptyDisk": {"size": "10Gi"}}
+				{"name": "data", "attachmentName": "web-0.e2.data"}
 			]
 		}
 	}`)
@@ -144,7 +143,7 @@ func testNetworks() map[string]NetworkResolution {
 func TestExpandGrants(t *testing.T) {
 	nets, vols := ExpandGrants(testMachine(), 2, "i-uid", testVolumes(), testNetworks())
 	if len(nets) != 2 || len(vols) != 1 {
-		t.Fatalf("got %d network and %d volume grants, want 2 and 1 (emptyDisk has no grant)", len(nets), len(vols))
+		t.Fatalf("got %d network and %d volume grants, want 2 and 1 (one volume has none yet)", len(nets), len(vols))
 	}
 
 	owner := `[{

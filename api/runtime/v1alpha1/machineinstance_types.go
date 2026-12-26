@@ -133,13 +133,10 @@ type InstanceInterface struct {
 	AttachmentName string `json:"attachmentName"`
 }
 
-// InstanceVolume links a volume to its VolumeAttachment, or describes host-local scratch.
+// InstanceVolume links a volume to its VolumeAttachment.
 type InstanceVolume struct {
-	Name string `json:"name"`
-	// +optional
-	AttachmentName string `json:"attachmentName,omitempty"`
-	// +optional
-	EmptyDisk *EmptyDiskSource `json:"emptyDisk,omitempty"`
+	Name           string `json:"name"`
+	AttachmentName string `json:"attachmentName"`
 }
 
 // MachineInstanceStatus reports the instance's progress.

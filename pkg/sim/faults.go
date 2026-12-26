@@ -217,8 +217,7 @@ func (e *Env) Silences(ctx context.Context) ([]Silence, error) {
 }
 
 // Devices returns the attachments whose disk or interface a machine on the host has now,
-// by the names that they have at their providers. A disk without an attachment, such as
-// an emptyDisk, has the name "".
+// by the names that they have at their providers.
 func (h *Host) Devices(ctx context.Context) ([]string, error) {
 	answer, err := h.env.query(ctx, wire.Request{Do: wire.HostDevices, Name: h.name})
 	return answer.Devices, err

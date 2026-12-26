@@ -325,46 +325,6 @@ var _ = Describe("a delegated Machine", func() {
 		movedOn(m, vol, 1)
 	})
 
-	It("keeps its range once its last persistent volume is unplugged, gets no other, and says why", func() {
-		m, vol := machineNamed("web", "small", func(m *computev1alpha1.Machine) {
-			m.Spec.Volumes = append([]computev1alpha1.MachineVolume{{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{}}}, m.Spec.Volumes...)
-		})
-		active(1)
-		root := m.Spec.Volumes[1:]
-		plug := func(volumes ...computev1alpha1.MachineVolume) {
-			GinkgoHelper()
-			Eventually(func(g Gomega) {
-				got := &computev1alpha1.Machine{}
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-				got.Spec.Volumes = append(got.Spec.Volumes[:1], volumes...)
-				g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
-			}).Should(Succeed())
-		}
-		plug()
-		Consistently(func(g Gomega) {
-			g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
-			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		}).WithTimeout(time.Second).Should(Succeed(), "it runs on in the range it has")
-
-		annotate(m, "1")
-		inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
-		Eventually(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionDelegationReady)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonNoPersistentVolume))
-			r := recoveryOf(g, m)
-			g.Expect(r.Reason).To(Equal(computev1alpha1.ReasonNoPersistentVolume))
-			g.Expect(r.Message).To(ContainSubstring("needs a persistent volume"))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
-
-		By("given one again")
-		plug(root...)
-		movedOn(m, vol, 1)
-	})
-
 	It("goes by a Fence made by hand that ends above its record, and by no other", func() {
 		m, vol := machine()
 		a := active(1)

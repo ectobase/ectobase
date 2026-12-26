@@ -5,7 +5,6 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -419,12 +418,6 @@ type TypedObjectReference struct {
 	APIGroup string `json:"apiGroup,omitempty"`
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
-}
-
-// EmptyDiskSource is host-local scratch space that lives as long as the instance.
-type EmptyDiskSource struct {
-	// +optional
-	Size *resource.Quantity `json:"size,omitempty"`
 }
 
 // MigrationMode is a mode an instance's class allows it to migrate in. It

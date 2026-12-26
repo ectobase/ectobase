@@ -53,7 +53,7 @@ var change = scenario("change",
 
 		// It gets both. Nothing is plugged into a guest that runs.
 		if err := w.edit(ctx, m, func(s *computev1alpha1.MachineSpec) {
-			s.Volumes = append(s.Volumes, computev1alpha1.MachineVolume{Name: more, VolumeRef: &computev1alpha1.LocalObjectReference{Name: "image"}})
+			s.Volumes = append(s.Volumes, computev1alpha1.MachineVolume{Name: more, VolumeRef: computev1alpha1.LocalObjectReference{Name: "image"}})
 			s.Interfaces = append(s.Interfaces, computev1alpha1.MachineInterface{Name: second, Attachment: *w.network.DeepCopy()})
 		}); err != nil {
 			return err

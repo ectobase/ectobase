@@ -4,7 +4,6 @@
 package compute
 
 import (
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -58,21 +57,15 @@ type TypedObjectReference struct {
 	Name     string
 }
 
-// MachineVolume is one disk of a Machine. Exactly one source is set.
+// MachineVolume is one disk of a Machine: a Volume of its namespace.
 type MachineVolume struct {
 	Name      string
-	VolumeRef *LocalObjectReference
-	EmptyDisk *EmptyDiskSource
+	VolumeRef LocalObjectReference
 }
 
 // LocalObjectReference references an object by name in the same namespace.
 type LocalObjectReference struct {
 	Name string
-}
-
-// EmptyDiskSource is host-local scratch space that lives as long as the instance.
-type EmptyDiskSource struct {
-	Size *resource.Quantity
 }
 
 type MachineState string

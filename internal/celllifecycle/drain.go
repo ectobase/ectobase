@@ -379,7 +379,7 @@ func (s *state) reservation(x *runtimev1alpha1.MachineInstance, live string) (*r
 	for _, v := range s.asg.Spec.Volumes {
 		g := granted(v.AttachmentName)
 		if g == nil {
-			continue // host-local scratch, or without a grant
+			continue
 		}
 		reserved, err := instance.ReservedVolume(v.Name, g.Object.(*runtimev1alpha1.VolumeAttachment))
 		if err != nil {

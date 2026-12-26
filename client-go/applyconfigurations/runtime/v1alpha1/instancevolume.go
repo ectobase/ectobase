@@ -8,11 +8,10 @@ package v1alpha1
 // InstanceVolumeApplyConfiguration represents a declarative configuration of the InstanceVolume type for use
 // with apply.
 //
-// InstanceVolume links a volume to its VolumeAttachment, or describes host-local scratch.
+// InstanceVolume links a volume to its VolumeAttachment.
 type InstanceVolumeApplyConfiguration struct {
-	Name           *string                            `json:"name,omitempty"`
-	AttachmentName *string                            `json:"attachmentName,omitempty"`
-	EmptyDisk      *EmptyDiskSourceApplyConfiguration `json:"emptyDisk,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	AttachmentName *string `json:"attachmentName,omitempty"`
 }
 
 // InstanceVolumeApplyConfiguration constructs a declarative configuration of the InstanceVolume type for use with
@@ -34,13 +33,5 @@ func (b *InstanceVolumeApplyConfiguration) WithName(value string) *InstanceVolum
 // If called multiple times, the AttachmentName field is set to the value of the last call.
 func (b *InstanceVolumeApplyConfiguration) WithAttachmentName(value string) *InstanceVolumeApplyConfiguration {
 	b.AttachmentName = &value
-	return b
-}
-
-// WithEmptyDisk sets the EmptyDisk field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the EmptyDisk field is set to the value of the last call.
-func (b *InstanceVolumeApplyConfiguration) WithEmptyDisk(value *EmptyDiskSourceApplyConfiguration) *InstanceVolumeApplyConfiguration {
-	b.EmptyDisk = value
 	return b
 }

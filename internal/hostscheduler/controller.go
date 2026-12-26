@@ -670,9 +670,6 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	}
 	vols := map[string]*runtimev1alpha1.VolumeAttachment{}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		va := &runtimev1alpha1.VolumeAttachment{}
 		err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va)
 		switch {

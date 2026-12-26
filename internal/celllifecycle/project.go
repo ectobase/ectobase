@@ -36,13 +36,10 @@ func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.M
 	}
 	want.Spec.Power, want.Spec.Reservation, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil, nil
 	for _, v := range s.asg.Spec.Volumes {
-		if v.AttachmentName != "" {
-			if !s.serves(v.AttachmentName, x) {
-				continue
-			}
+		if s.serves(v.AttachmentName, x) {
 			v.AttachmentName = s.rename(v.AttachmentName)
+			want.Spec.Volumes = append(want.Spec.Volumes, v)
 		}
-		want.Spec.Volumes = append(want.Spec.Volumes, *v.DeepCopy())
 	}
 	for _, i := range s.asg.Spec.Interfaces {
 		if s.serves(i.AttachmentName, x) {

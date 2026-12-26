@@ -164,8 +164,7 @@ func saysNoPlace(a *runtimev1alpha1.MachineInstance) {
 func TestWhatAPlaceIsHeldFor(t *testing.T) {
 	a := assignment(6)
 	a.Spec.MigrationGroup, a.Spec.Power = "g1", runtimev1alpha1.PowerOn
-	a.Spec.Volumes = append(a.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
-		runtimev1alpha1.InstanceVolume{Name: "new", AttachmentName: "web.e5.new"})
+	a.Spec.Volumes = append(a.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "new", AttachmentName: "web.e5.new"})
 	r := reconciler(a, base(), readyGrant(6), host(false), drained())
 	s, err := r.read(context.Background(), client.ObjectKeyFromObject(a))
 	if err != nil {

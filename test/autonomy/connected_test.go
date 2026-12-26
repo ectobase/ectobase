@@ -112,7 +112,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		}
 
 		By("adding it")
-		with := computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: data.Name}}
+		with := computev1alpha1.MachineVolume{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: data.Name}}
 		attach(boot, with)
 		before := attached(first)
 		old := volumes.Delegation(id)

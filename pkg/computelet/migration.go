@@ -817,9 +817,6 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	}
 	var volumePromotes []volumePromote
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		req, err := PromoteVolumeRequest(vols[v.AttachmentName])
 		if err != nil {
 			return err
@@ -851,9 +848,6 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 	for _, vol := range inst.Spec.Volumes {
-		if vol.AttachmentName == "" {
-			continue
-		}
 		if err := r.setFinalizer(ctx, vols[vol.AttachmentName], true); err != nil {
 			return err
 		}
@@ -1021,9 +1015,6 @@ func memoryMatches(inst *runtimev1alpha1.MachineInstance, vols map[string]*runti
 	durable := inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites
 	var unmatched []string
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		switch h := vols[v.AttachmentName].Status.Handover; {
 		case h == nil || h.Source != runtimev1alpha1.HandoverReleased && h.Source != runtimev1alpha1.HandoverFenced:
 			unmatched = append(unmatched, "volume "+v.Name+" may have had another writer since the migration's source")
@@ -1070,9 +1061,6 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 		}
 	}
 	for _, v := range inst.Spec.Volumes {
-		if v.AttachmentName == "" {
-			continue
-		}
 		if va := vols[v.AttachmentName]; !handedOver(va.Spec.Mode, va.Status.Conditions) || va.Status.PromotedEpoch != va.Spec.Epoch || va.Status.Handover == nil {
 			pending = append(pending, "volume "+v.Name)
 		}

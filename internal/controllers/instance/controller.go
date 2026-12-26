@@ -303,7 +303,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		var reqs []reconcile.Request
 		for i := range machines.Items {
 			for _, v := range machines.Items[i].Spec.Volumes {
-				if v.VolumeRef != nil && v.VolumeRef.Name == volume {
+				if v.VolumeRef.Name == volume {
 					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
 					break
 				}

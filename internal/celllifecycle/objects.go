@@ -67,13 +67,11 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 		spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: p.HostRef.Name}
 	}
 	for _, v := range s.asg.Spec.Volumes {
-		if v.AttachmentName != "" {
-			if !has(v.AttachmentName) {
-				continue
-			}
-			v.AttachmentName = s.rename(v.AttachmentName)
+		if !has(v.AttachmentName) {
+			continue
 		}
-		spec.Volumes = append(spec.Volumes, *v.DeepCopy())
+		v.AttachmentName = s.rename(v.AttachmentName)
+		spec.Volumes = append(spec.Volumes, v)
 	}
 	for _, i := range s.asg.Spec.Interfaces {
 		if !has(i.AttachmentName) {

@@ -427,7 +427,7 @@ func (r *Reconciler) liveRefusal(ctx context.Context, m *computev1alpha1.Machine
 	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return "", fmt.Errorf("listing volume attachments: %w", err)
 	}
-	return LiveRefusal(m, inst, nets.Items, vols.Items), nil
+	return LiveRefusal(inst, nets.Items, vols.Items), nil
 }
 
 // targetLost returns why the live target is lost (see TargetLost), reading

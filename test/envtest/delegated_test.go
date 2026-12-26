@@ -94,7 +94,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		Expect(central.Status().Apply(ctx, storageac.Volume(vol.Name, ns.Name).WithStatus(storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName(delegatedPool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
 		return createMachineOn(ns.Name, "far", delegatedClass, delegatedPlugin, &metav1.LabelSelector{MatchLabels: map[string]string{"golden": ns.Name}},
-			computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}), vol
+			computev1alpha1.MachineVolume{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: vol.Name}}), vol
 	}
 
 	// waitsFor is what far waits for: how far its move is, why it has no cell, and what each

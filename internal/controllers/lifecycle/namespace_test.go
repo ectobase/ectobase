@@ -54,7 +54,8 @@ var _ = Describe("a namespace being deleted", func() {
 		Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
 		Eventually(func() bool {
 			err := k8sClient.Create(ctx, &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "refused"},
-				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}}}, client.DryRunAll)
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+					Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "root"}}}}}, client.DryRunAll)
 			return apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)
 		}).Should(BeTrue(), "the apiserver knows that the namespace is going")
 	}

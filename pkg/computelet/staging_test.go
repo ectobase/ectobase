@@ -84,18 +84,18 @@ func TestStagedVolumes(t *testing.T) {
 	root := &machinev1alpha1.Volume{Name: "root", BootOrder: BootOrder, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: &corev1alpha1.VolumeConnection{Driver: "ceph-rbd", Handle: "pool/v/disk"}},
 	}}
-	scratch := &machinev1alpha1.Volume{Name: "scratch", Device: &corev1alpha1.VolumeDevice{
-		Kind: &corev1alpha1.VolumeDevice_EmptyDisk{EmptyDisk: &corev1alpha1.EmptyDisk{SizeBytes: 1 << 30}},
+	data := &machinev1alpha1.Volume{Name: "data", Device: &corev1alpha1.VolumeDevice{
+		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: &corev1alpha1.VolumeConnection{Driver: "ceph-rbd", Handle: "pool/v/data"}},
 	}}
 	socket := &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_VhostUserBlkSocket{VhostUserBlkSocket: "/run/qsd/att/vhost.sock"}}
 
-	got := StagedVolumes([]*machinev1alpha1.Volume{root, scratch}, map[string]*corev1alpha1.VolumeDevice{"root": socket})
+	got := StagedVolumes([]*machinev1alpha1.Volume{root, data}, map[string]*corev1alpha1.VolumeDevice{"root": socket})
 	if len(got) != 2 || got[0].GetName() != "root" || got[0].GetBootOrder() != BootOrder ||
 		got[0].GetDevice().GetVhostUserBlkSocket() != "/run/qsd/att/vhost.sock" {
 		t.Fatalf("StagedVolumes = %v, want root on the staged socket, still the boot volume", got)
 	}
-	if !proto.Equal(got[1], scratch) {
-		t.Fatalf("an emptyDisk changed: %v", got[1])
+	if !proto.Equal(got[1], data) {
+		t.Fatalf("a volume that is not staged changed: %v", got[1])
 	}
 	if root.GetDevice().GetConnection() == nil {
 		t.Fatal("StagedVolumes changed its input")

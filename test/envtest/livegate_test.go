@@ -263,7 +263,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		before := disks(1)
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: "extra", VolumeRef: &computev1alpha1.LocalObjectReference{Name: extra.Name}})
+			m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: "extra", VolumeRef: computev1alpha1.LocalObjectReference{Name: extra.Name}})
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {

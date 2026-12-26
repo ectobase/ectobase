@@ -103,7 +103,7 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 			nets = append(nets, *b.Object.(*runtimev1alpha1.NetworkAttachment))
 		}
 	}
-	refusal := lifecycle.LiveRefusal(&computev1alpha1.Machine{}, inst, nets, vols)
+	refusal := lifecycle.LiveRefusal(inst, nets, vols)
 	if refusal == "" && s.nextEpoch() >= s.asg.Spec.Delegation.UpToEpoch {
 		refusal = "the cell has one epoch left, and none for a recovery while the guest is sent"
 	}
@@ -142,9 +142,7 @@ func (r *Reconciler) begin(ctx context.Context, s *state, t *runtimev1alpha1.Mac
 func attached(x *runtimev1alpha1.MachineInstance) []string {
 	var out []string
 	for _, v := range x.Spec.Volumes {
-		if v.AttachmentName != "" {
-			out = append(out, v.AttachmentName)
-		}
+		out = append(out, v.AttachmentName)
 	}
 	for _, i := range x.Spec.Interfaces {
 		out = append(out, i.AttachmentName)

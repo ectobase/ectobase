@@ -35,7 +35,7 @@ func (w *world) silent(ctx context.Context) error {
 		}
 	}
 	m := w.machine("silent", w.cells[:1], withVolume("silent"), ofClass(class))
-	m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: "more", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "silent-more"}})
+	m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: "more", VolumeRef: computev1alpha1.LocalObjectReference{Name: "silent-more"}})
 	writers := w.watchWriters(ctx)
 	if err := w.create(ctx, m); err != nil {
 		return err

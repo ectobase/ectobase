@@ -53,7 +53,6 @@ var _ = Describe("instance controller", func() {
 	It("expands a Machine into its assignment and base grants, each owned by the one above it", func() {
 		m := f.started(func(m *computev1alpha1.Machine) {
 			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin))
-			m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{}})
 		})
 		a := f.instanceAt(Default, 1)
 		Expect(a.Spec.Epoch).To(Equal(int64(1)))
@@ -62,7 +61,7 @@ var _ = Describe("instance controller", func() {
 		Expect(a.Spec.MachineRef.UID).To(Equal(m.UID))
 		Expect(a.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelMachineUID, string(m.UID)))
 		Expect(metav1.IsControlledBy(a, m)).To(BeTrue())
-		Expect(a.Spec.Volumes).To(HaveLen(2))
+		Expect(a.Spec.Volumes).To(HaveLen(1))
 		var fields string
 		for _, e := range a.ManagedFields {
 			if e.Manager == instance.FieldManager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == "" {
@@ -87,7 +86,6 @@ var _ = Describe("instance controller", func() {
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, f.pool))
 		Expect(va.Spec.StorageProviderRef).To(Equal(&runtimev1alpha1.StorageProviderReference{Name: f.pool, UID: pool.UID}))
-		Expect(hasAttachment("web", "scratch")).To(BeFalse(), "emptyDisk volumes get no grant")
 		volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())

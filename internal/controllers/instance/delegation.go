@@ -402,9 +402,6 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that exist
 	names := map[types.UID]string{}                 // the grant each Volume wants
 	for _, mv := range m.Spec.Volumes {
-		if mv.VolumeRef == nil {
-			continue
-		}
 		vol := &storagev1alpha1.Volume{}
 		found, err := lookupIn(ctx, r.APIReader, vol, client.ObjectKey{Namespace: m.Namespace, Name: mv.VolumeRef.Name})
 		if err != nil {
@@ -450,9 +447,6 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	}
 	added := false
 	for _, mv := range m.Spec.Volumes {
-		if mv.VolumeRef == nil {
-			continue
-		}
 		issue := func(reason, format string, args ...any) {
 			p.issues = append(p.issues, VolumeIssue{Volume: mv.Name, Reason: reason, Message: fmt.Sprintf(format, args...)})
 		}
@@ -535,7 +529,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			return s != nil && !slices.ContainsFunc(p.grants, func(g client.Object) bool { return s.Of(a, g) && !g.GetDeletionTimestamp().IsZero() })
 		}
 		listedVolumes = slices.DeleteFunc(slices.Clone(listedVolumes), func(mv computev1alpha1.MachineVolume) bool {
-			return mv.VolumeRef != nil && (volumes[mv.Name] == nil || !listed(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID }))
+			return volumes[mv.Name] == nil || !listed(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID })
 		})
 		listedInterfaces = slices.DeleteFunc(slices.Clone(listedInterfaces), func(i computev1alpha1.MachineInterface) bool {
 			return !listed(func(s Subject) bool { return s.Interface == i.Name })

@@ -148,7 +148,7 @@ var _ = Describe("a pass of the instance controller", func() {
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName(pool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
 	}
 	volume := func(name string) computev1alpha1.MachineVolume {
-		return computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}
+		return computev1alpha1.MachineVolume{Name: name, VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}
 	}
 	counter := func(name string) int64 {
 		GinkgoHelper()

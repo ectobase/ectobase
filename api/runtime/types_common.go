@@ -5,7 +5,6 @@ package runtime
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -378,11 +377,6 @@ type TypedObjectReference struct {
 	APIGroup string
 	Kind     string
 	Name     string
-}
-
-// EmptyDiskSource is host-local scratch space that lives as long as the instance.
-type EmptyDiskSource struct {
-	Size *resource.Quantity
 }
 
 // MigrationMode is a mode an instance's class allows it to migrate in. It

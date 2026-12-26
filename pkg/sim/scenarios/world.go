@@ -386,7 +386,7 @@ func (w *world) machine(name string, cells []*cell, options ...func(*computev1al
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
 			CellSelector:    &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: wire.CellLabel, Operator: metav1.LabelSelectorOpIn, Values: names}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: *w.network.DeepCopy()}},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}},
+			Volumes:         []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}},
 		},
 	}
 	for _, o := range options {
@@ -398,7 +398,7 @@ func (w *world) machine(name string, cells []*cell, options ...func(*computev1al
 // withVolume makes the Volume volume the Machine's only disk.
 func withVolume(volume string) func(*computev1alpha1.Machine) {
 	return func(m *computev1alpha1.Machine) {
-		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}}}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: computev1alpha1.LocalObjectReference{Name: volume}}}
 	}
 }
 

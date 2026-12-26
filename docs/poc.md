@@ -109,7 +109,8 @@ provider combination is qualified ([Live migration
 capabilities](deployment.md#live-migration-capabilities)). An explicit
 `Live` request is `Blocked`; `Auto` moves offline. Every move, within a
 cell or across cells, stops the VM, waits until its host let go of it and
-starts it on the target. Scratch disks (`emptyDisk`) do not survive a move.
+starts it on the target. A local disk, a Volume of the class
+`local-ephemeral`, begins empty there.
 
 An experimental opt-in turns live migration on in the end-to-end
 environment (`make e2e-live-migration`). A VM with a Ceph volume and an
