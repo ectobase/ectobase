@@ -259,26 +259,23 @@ func TestCreateVolumeRequestKeepsTheCreationSizeWhileProvisioning(t *testing.T) 
 }
 
 // TestStageUsesThePublishedAttachmentID pins the VolumePlugin contract that a
-// Stage's attachment_id is the one its connection was published for: the
-// volumeprovider publishes under the central grant's UID, and the computelet
-// stages its copy under the central-uid label the broker copies it.
+// Stage's attachment_id is the one its connection was published for: the volumeprovider
+// and the computelet name an execution's grant alike.
 func TestStageUsesThePublishedAttachmentID(t *testing.T) {
-	central := testGrant()
-	copied := central.DeepCopy()
-	copied.UID = "pool-copy-uid"
-	copied.Labels[runtimev1alpha1.LabelCentralUID] = string(central.UID)
-	copied.Status.Context = fakes.VolumeContext(central.Spec.VolumeRef.Name)
+	grant := testGrant()
+	grant.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e0", UID: "a-uid", GrantUID: "base-uid"}
+	grant.Status.Context = fakes.VolumeContext(grant.Spec.VolumeRef.Name)
 
-	publish, err := PublishRequest(central)
+	publish, err := PublishRequest(grant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
-	stage, err := computelet.StageRequest(inst, copied)
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleExecution}}
+	stage, err := computelet.StageRequest(inst, grant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stage.GetAttachmentId() != publish.GetAttachmentId() || stage.GetVolumeId() != publish.GetVolumeId() || stage.GetEpoch() != publish.GetEpoch() {
+	if stage.GetAttachmentId() != "base-uid.4" || stage.GetAttachmentId() != publish.GetAttachmentId() || stage.GetVolumeId() != publish.GetVolumeId() || stage.GetEpoch() != publish.GetEpoch() {
 		t.Fatalf("Stage %s/%s@%d, want the published %s/%s@%d", stage.GetAttachmentId(), stage.GetVolumeId(), stage.GetEpoch(),
 			publish.GetAttachmentId(), publish.GetVolumeId(), publish.GetEpoch())
 	}

@@ -453,7 +453,7 @@ func TestTakeOver(t *testing.T) {
 		})
 	}
 	runs := held()
-	runs.Spec.Role, runs.Spec.Reservation = runtimeapi.RoleActive, nil
+	runs.Spec.Role, runs.Spec.Reservation = runtimeapi.RoleExecution, nil
 	for _, tc := range []struct {
 		name      string
 		held, run *runtimeapi.MachineInstance

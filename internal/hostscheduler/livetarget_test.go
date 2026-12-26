@@ -49,8 +49,8 @@ func TestLiveTargetMessage(t *testing.T) {
 	if msg := LiveTargetMessage([]HostInfo{host("h-a", false, "g1"), host("h-b", true, "g1")}, hinted); !strings.Contains(msg, "h-a: its MachineRuntime") || strings.Contains(msg, "h-b") {
 		t.Errorf("a host the migration asks for: %q", msg)
 	}
-	active := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
-	if msg := LiveTargetMessage([]HostInfo{host("h-a", false, "g1")}, active); msg != "" {
-		t.Errorf("an Active instance: %q", msg)
+	run := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleExecution}}
+	if msg := LiveTargetMessage([]HostInfo{host("h-a", false, "g1")}, run); msg != "" {
+		t.Errorf("an execution: %q", msg)
 	}
 }

@@ -55,7 +55,7 @@ func instance(name, class string, resources corev1.ResourceList, hostName string
 		ObjectMeta: metav1.ObjectMeta{Name: name, UID: apitypes.UID("uid-" + name)},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			Epoch: 1,
-			Role:  runtimev1alpha1.RoleActive,
+			Role:  runtimev1alpha1.RoleReservation,
 			Class: runtimev1alpha1.InstanceClass{Name: class, Resources: resources},
 		},
 	}

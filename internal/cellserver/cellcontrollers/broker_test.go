@@ -22,7 +22,7 @@ import (
 // fields (cell-controllers spec §5.4, plan B D-B3).
 func TestBroker(t *testing.T) {
 	p := testPlugin(hosts{"lost": lostHost("lost")})
-	inst := with(instance(), func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleReservation })
+	inst := instance()
 	b := bound("a")
 	identity := &runtimeapi.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: "local", UID: "ci"},
 		Spec: runtimeapi.CellIdentitySpec{ComputeCellRef: runtimeapi.CellObjectReference{Name: "cell-a"}}}

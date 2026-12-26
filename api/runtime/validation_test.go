@@ -193,10 +193,11 @@ func validMachineInstance() *MachineInstance {
 		Spec: MachineInstanceSpec{
 			MachineRef: MachineReference{Name: "web", UID: "m-uid"},
 			Epoch:      1,
-			Role:       RoleActive,
+			Role:       RoleExecution,
 			Power:      PowerOn,
-			Class:      InstanceClass{Name: "small"},
-			HostRef:    &HostReference{Name: "host-1", UID: "h-uid", Generation: "x"},
+			CellRef:    &CellObjectReference{Name: "cell-a", UID: "u1"}, AssignmentRef: &AssignmentReference{Name: "web.e0", UID: "a-uid"},
+			Class:   InstanceClass{Name: "small"},
+			HostRef: &HostReference{Name: "host-1", UID: "h-uid", Generation: "x"},
 		},
 		Status: MachineInstanceStatus{Host: "host-1", State: InstanceStateRunning},
 	}
@@ -227,21 +228,9 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "spec.power: Unsupported value",
 		},
 		{
-			name:   "a previous cell",
-			mutate: func(i *MachineInstance) { i.Spec.PreviousCellRef = &CellObjectReference{Name: "cell-a", UID: "c1"} },
-		},
-		{
 			name:    "a previous cell without its UID",
 			mutate:  func(i *MachineInstance) { i.Spec.PreviousCellRef = &CellObjectReference{Name: "cell-a"} },
 			wantErr: "spec.previousCellRef.uid: Required value",
-		},
-		{
-			name: "a migration target with its group and host",
-			mutate: func(i *MachineInstance) {
-				i.Spec.Role = RoleMigrationTarget
-				i.Spec.MigrationGroup = "rack-a"
-				i.Spec.TargetHostRef = &LocalObjectReference{Name: "host-2"}
-			},
 		},
 		{
 			name:    "a target host that is not a label",
@@ -704,9 +693,9 @@ func TestCellRefIsSetOnce(t *testing.T) {
 			if errs := va.ValidateUpdate(context.Background(), oldVA); (len(errs) == 0) != tc.ok {
 				t.Errorf("VolumeAttachment: %v", errs)
 			}
-			inst := validMachineInstance()
+			inst := validAssignment()
 			inst.Spec.CellRef = tc.cur
-			oldInst := validMachineInstance()
+			oldInst := validAssignment()
 			oldInst.Spec.CellRef = tc.old
 			if errs := inst.ValidateUpdate(context.Background(), oldInst); (len(errs) == 0) != tc.ok {
 				t.Errorf("MachineInstance: %v", errs)
@@ -738,7 +727,8 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 	// It is written only with the commit: in the update that sets the
 	// cellRef, never later (no backdating a commit).
 	pool := &CellObjectReference{Name: "cell-a", UID: "c1"}
-	unplaced, committing := validMachineInstance(), validMachineInstance()
+	unplaced, committing := validAssignment(), validAssignment()
+	unplaced.Spec.CellRef = nil
 	committing.Spec.CellRef = pool
 	committing.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T10:00:00Z"}
 	if errs := committing.ValidateUpdate(context.Background(), unplaced); len(errs) > 0 {
@@ -750,9 +740,9 @@ func TestPlacedAtIsSetOnce(t *testing.T) {
 	if errs := late.ValidateUpdate(context.Background(), committed); len(errs) == 0 {
 		t.Fatal("a placed-at added after the commit must be refused")
 	}
-	early := validMachineInstance()
+	early := unplaced.DeepCopy()
 	early.Annotations = map[string]string{AnnotationPlacedAt: "2026-12-18T09:00:00Z"}
-	if errs := early.ValidateUpdate(context.Background(), validMachineInstance()); len(errs) == 0 {
+	if errs := early.ValidateUpdate(context.Background(), unplaced); len(errs) == 0 {
 		t.Fatal("a placed-at without a commit must be refused")
 	}
 }
@@ -817,7 +807,7 @@ func TestCellLabelIsDerived(t *testing.T) {
 			Spec: VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", CellRef: pool, Epoch: 1}}
 	}
 	mi := func(label string, pool *CellObjectReference) *MachineInstance {
-		i := validMachineInstance()
+		i := validAssignment()
 		i.Labels, i.Spec.CellRef = labelled(label), pool
 		return i
 	}
@@ -981,8 +971,8 @@ func TestValidateMachineInstanceReceiveAttemptID(t *testing.T) {
 	}
 }
 
-// TestValidateMachineInstanceDurableWrites: only a live migration's Active target
-// has it, from the write that turned it Active on; and only a migration that
+// TestValidateMachineInstanceDurableWrites: only a live migration's target has it,
+// from the write that made it an execution on; and only a migration that
 // Succeeded reports it.
 func TestValidateMachineInstanceDurableWrites(t *testing.T) {
 	with := func(role Role, m *InstanceMigration) *MachineInstance {
@@ -991,17 +981,17 @@ func TestValidateMachineInstanceDurableWrites(t *testing.T) {
 		return i
 	}
 	target := with(RoleMigrationTarget, &InstanceMigration{ReceiveAttemptID: "r1"})
-	without := with(RoleActive, &InstanceMigration{ReceiveAttemptID: "r1"})
+	without := with(RoleExecution, &InstanceMigration{ReceiveAttemptID: "r1"})
 	said := &InstanceMigration{ReceiveAttemptID: "r1", DurableWrites: true}
 	for _, tt := range []struct {
 		name     string
 		old, new *MachineInstance
 		wantErr  string
 	}{
-		{name: "with the role", old: target, new: with(RoleActive, said)},
+		{name: "with the role", old: target, new: with(RoleExecution, said)},
 		{name: "before the role", old: target, new: with(RoleMigrationTarget, said), wantErr: "spec.migration.durableWrites: Invalid value"},
-		{name: "after the role", old: without, new: with(RoleActive, said), wantErr: "spec.migration.durableWrites: Invalid value"},
-		{name: "taken back", old: with(RoleActive, said), new: without, wantErr: "spec.migration.durableWrites: Invalid value"},
+		{name: "after the role", old: without, new: with(RoleExecution, said), wantErr: "spec.migration.durableWrites: Invalid value"},
+		{name: "taken back", old: with(RoleExecution, said), new: without, wantErr: "spec.migration.durableWrites: Invalid value"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			errs := tt.new.ValidateUpdate(context.Background(), tt.old)
@@ -1030,23 +1020,24 @@ func TestFrozenWhileBound(t *testing.T) {
 	}
 	unbound := func() *MachineInstance { i := bound(); i.Spec.HostRef = nil; i.Status.Host = ""; return i }
 	changes := []struct {
-		name   string
-		change func(*MachineInstance)
-		frozen string // the field refused while bound; "" for a change always allowed
+		name    string
+		change  func(*MachineInstance)
+		frozen  string // the field refused while bound; "" for a change always allowed
+		forGood bool   // refused before too
 	}{
-		{"spec.epoch", func(i *MachineInstance) { i.Spec.Epoch = 2 }, "spec.epoch"},
-		{"spec.machineRef.uid", func(i *MachineInstance) { i.Spec.MachineRef.UID = "m-other" }, "spec.machineRef.uid"},
-		{"the machine-uid label", func(i *MachineInstance) { i.Labels[LabelMachineUID] = "m-other" }, LabelMachineUID},
-		{"class cpu", func(i *MachineInstance) { i.Spec.Class.Resources[corev1.ResourceCPU] = resource.MustParse("3") }, "spec.class.resources"},
-		{"a gpu added to the class", func(i *MachineInstance) { i.Spec.Class.Resources["nvidia.com/gpu"] = resource.MustParse("1") }, "spec.class.resources"},
-		{"an existing interface's attachment", func(i *MachineInstance) { i.Spec.Interfaces[1].AttachmentName = "web.e1.other" }, "spec.interfaces"},
-		{"an interface renamed", func(i *MachineInstance) { i.Spec.Interfaces[1].Name = "eth9" }, "spec.interfaces"},
+		{"spec.epoch", func(i *MachineInstance) { i.Spec.Epoch = 2 }, "spec.epoch", true},
+		{"spec.machineRef.uid", func(i *MachineInstance) { i.Spec.MachineRef.UID = "m-other" }, "spec.machineRef.uid", true},
+		{"the machine-uid label", func(i *MachineInstance) { i.Labels[LabelMachineUID] = "m-other" }, LabelMachineUID, false},
+		{"class cpu", func(i *MachineInstance) { i.Spec.Class.Resources[corev1.ResourceCPU] = resource.MustParse("3") }, "spec.class.resources", false},
+		{"a gpu added to the class", func(i *MachineInstance) { i.Spec.Class.Resources["nvidia.com/gpu"] = resource.MustParse("1") }, "spec.class.resources", false},
+		{"an existing interface's attachment", func(i *MachineInstance) { i.Spec.Interfaces[1].AttachmentName = "web.e1.other" }, "spec.interfaces", false},
+		{"an interface renamed", func(i *MachineInstance) { i.Spec.Interfaces[1].Name = "eth9" }, "spec.interfaces", false},
 		{"an interface appended", func(i *MachineInstance) {
 			i.Spec.Interfaces = append(i.Spec.Interfaces, InstanceInterface{Name: "eth2", AttachmentName: "web.e1.eth2"})
-		}, ""},
-		{"an interface removed", func(i *MachineInstance) { i.Spec.Interfaces = i.Spec.Interfaces[:1] }, ""},
-		{"spec.power", func(i *MachineInstance) { i.Spec.Power = PowerOff }, ""},
-		{"the class's name", func(i *MachineInstance) { i.Spec.Class.Name = "renamed" }, ""},
+		}, "", false},
+		{"an interface removed", func(i *MachineInstance) { i.Spec.Interfaces = i.Spec.Interfaces[:1] }, "", false},
+		{"spec.power", func(i *MachineInstance) { i.Spec.Power = PowerOff }, "", false},
+		{"the class's name", func(i *MachineInstance) { i.Spec.Class.Name = "renamed" }, "", false},
 	}
 	for _, tc := range changes {
 		cur := bound()
@@ -1058,13 +1049,13 @@ func TestFrozenWhileBound(t *testing.T) {
 		case tc.frozen != "" && !strings.Contains(fmt.Sprint(errs), tc.frozen):
 			t.Errorf("bound, %s: %v, want %s frozen", tc.name, errs, tc.frozen)
 		}
-		// Unbound, every change is allowed: the bind is admitted only at the
+		// Unbound, its demand may change: the bind is admitted only at the
 		// reserved revision, so a changed demand is never bound against an
-		// old reservation.
+		// old reservation. Its Machine and its epoch never do.
 		cur = unbound()
 		tc.change(cur)
-		if errs := cur.ValidateUpdate(ctx, unbound()); len(errs) > 0 {
-			t.Errorf("unbound, %s: %v", tc.name, errs)
+		if errs := cur.ValidateUpdate(ctx, unbound()); (len(errs) > 0) != tc.forGood {
+			t.Errorf("unbound, %s: %v, refused: want %v", tc.name, errs, tc.forGood)
 		}
 		// The bind and the unbind themselves change nothing frozen (review
 		// minor 1): the bind is checked against the reservation of the

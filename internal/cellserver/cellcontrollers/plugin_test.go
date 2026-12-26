@@ -144,14 +144,14 @@ func cond(typ string, status metav1.ConditionStatus, reason string) metav1.Condi
 	return metav1.Condition{Type: typ, Status: status, Reason: reason, LastTransitionTime: metav1.Unix(1, 0)}
 }
 
-// instance is the instance copy t/web.e1 (UID u1) as the broker delivered
+// instance is the place t/web.e1 (UID u1) as the broker delivered
 // it, unbound.
 func instance() *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1", ResourceVersion: "10",
 			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c1", runtimev1alpha1.LabelCell: "cell-a"}},
 		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web"}, Epoch: 1,
-			Role: runtimeapi.RoleActive, Class: runtimeapi.InstanceClass{Name: "small"}, CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}},
+			Role: runtimeapi.RoleReservation, Class: runtimeapi.InstanceClass{Name: "small"}, CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}},
 	}
 }
 

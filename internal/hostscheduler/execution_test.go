@@ -254,7 +254,7 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 		"held for it":                      {func(_, _ *runtimev1alpha1.MachineInstance) {}, true},
 		"held for a guest of another cell": {func(_, run *runtimev1alpha1.MachineInstance) { run.Spec.Role = runtimev1alpha1.RoleMigrationTarget }, true},
 		"an instance that ran": {func(held, _ *runtimev1alpha1.MachineInstance) {
-			held.Spec.Role, held.Spec.Reservation = runtimev1alpha1.RoleActive, nil
+			held.Spec.Role, held.Spec.Reservation = runtimev1alpha1.RoleExecution, nil
 		}, false},
 		"held for a later one": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
 		"another Machine": {func(_, run *runtimev1alpha1.MachineInstance) {

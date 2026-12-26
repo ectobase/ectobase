@@ -152,7 +152,7 @@ func boundInstance(n, host string, uid types.UID) *runtimeapi.MachineInstance {
 	i := &runtimeapi.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web" + n + ".e1", UID: types.UID("i" + n), ResourceVersion: "500",
 			Labels: map[string]string{runtimeapi.LabelMachineUID: "m" + n}},
-		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web" + n, UID: types.UID("m" + n)}, Epoch: 1,
+		Spec: runtimeapi.MachineInstanceSpec{MachineRef: runtimeapi.MachineReference{Name: "web" + n, UID: types.UID("m" + n)}, Epoch: 1, Role: runtimeapi.RoleReservation,
 			Class: runtimeapi.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 			Interfaces: []runtimeapi.InstanceInterface{{Name: "eth0", AttachmentName: "web" + n + ".e1.eth0"}}},
