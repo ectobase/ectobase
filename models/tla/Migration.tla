@@ -200,9 +200,9 @@ Advance ==
     /\ epoch' = TgtEpoch(cur)
     /\ UNCHANGED <<cur, ph, result, handedOff, fence, scl, net, prv, tgt, pmv, dst, oth>>
 
-RoleActive(x) ==
+RoleExecution(x) ==
     /\ epoch = TgtEpoch(x) /\ tgt[x].role = "Target"
-    /\ tgt' = [tgt EXCEPT ![x].role = "Active"]
+    /\ tgt' = [tgt EXCEPT ![x].role = "Execution"]
     /\ UNCHANGED <<cen, scl, net, prv, pmv, dst, oth>>
 
 PruneSource ==
@@ -543,11 +543,11 @@ DeleteSourceMachine ==
 
 -----------------------------------------------------------------------------
 (* The target computelet, its runtime, and the destination.                 *)
-\* The permission to execute ([af] §4.8): role Active (central committed
+\* The permission to execute ([af] §4.8): role Execution (central committed
 \* the epoch), the copy's recorded incarnation is the Host's current one,
 \* no inventory quarantine (or restore), the assignment not superseded.
 Permitted(x) ==
-    /\ tgt[x].role = "Active" /\ ~tgt[x].del /\ ~tgt[x].lost
+    /\ tgt[x].role = "Execution" /\ ~tgt[x].del /\ ~tgt[x].lost
     /\ epoch = TgtEpoch(x) /\ tgt[x].inc = dInc
     /\ ~quar /\ ~fence
 
@@ -576,7 +576,7 @@ PromoteNV(x) ==
 \* open completion lets the gate skip the quarantine, which M1 forbids).
 Gate(x) ==
     IF Mutation = "gateIgnoresQuarantine" /\ pj[x]
-    THEN Permitted(x) \/ (quar /\ ~fence /\ tgt[x].role = "Active" /\ ~tgt[x].del
+    THEN Permitted(x) \/ (quar /\ ~fence /\ tgt[x].role = "Execution" /\ ~tgt[x].del
                           /\ ~tgt[x].lost /\ epoch = TgtEpoch(x) /\ tgt[x].inc = dInc)
     ELSE Permitted(x)
 
@@ -816,7 +816,7 @@ CentralSteps ==
     \/ EndSucceeded \/ WithdrawPlain \/ DeleteTarget \/ EndRolledBack \/ WithdrawNamed
     \/ OutcomeNone \/ FenceBeforeEnd \/ EndByRecovery \/ Retry
     \/ RecoveryFence \/ RecoveryAdvance \/ RecoveryBoot \/ OperatorRecover
-    \/ \E x \in Attempts : RoleActive(x)
+    \/ \E x \in Attempts : RoleExecution(x)
 
 HostSteps ==
     \/ SrcCallMigrate \/ SrcWithdraw \/ SrcReport \/ SrcTimeout
@@ -847,7 +847,7 @@ Fairness ==
     /\ WF_vars(DeleteSourceMachine) /\ WF_vars(Requarantine) /\ WF_vars(ClearQuarantine)
     /\ WF_vars(OperatorRemovesForeign)
     /\ \A x \in Attempts :
-         /\ WF_vars(RoleActive(x)) /\ WF_vars(ProvAbort(x)) /\ WF_vars(Forward(x))
+         /\ WF_vars(RoleExecution(x)) /\ WF_vars(ProvAbort(x)) /\ WF_vars(Forward(x))
          /\ WF_vars(CompleteArrives(x)) /\ WF_vars(CompleteDropped(x)) /\ WF_vars(OkArrives(x))
          /\ WF_vars(RollForward(x)) /\ WF_vars(Prepare(x)) /\ WF_vars(ReportTargetReady(x))
          /\ WF_vars(PromoteNV(x)) /\ WF_vars(IssuePromote(x)) /\ WF_vars(ApplyPromote(x))
@@ -885,7 +885,7 @@ EpochMonotone == [][epoch' >= epoch]_vars
 \* The destination owns the Machine iff the epoch advanced to it.
 DestOwnsIffAdvanced ==
     \A x \in Attempts :
-       /\ (tgt[x].role = "Active" \/ tgt[x].prom) => epoch >= TgtEpoch(x)
+       /\ (tgt[x].role = "Execution" \/ tgt[x].prom) => epoch >= TgtEpoch(x)
        /\ epoch = TgtEpoch(x) => (~tgt[x].del /\ pst[x] = "Succeeded" /\ srcVM # "run")
 
 \* An attempt rolled back (not by recovery) never sent Complete.

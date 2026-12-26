@@ -533,7 +533,7 @@ operation, including the `Promote` that alone would resolve it.
 Trace (`MCMigrationLive`, `CommittedDestinationExecutes`): `Prepare`,
 `ReportTargetReady`, `HandOff`, `DeliverHandOff`, `SrcCallMigrate`, the
 provider starts, `Forward`, `CompleteArrives`, `OkArrives`, the source reports
-`Succeeded`, `SwitchOver`, `Advance`, `RoleActive`, `PruneSource`,
+`Succeeded`, `SwitchOver`, `Advance`, `RoleExecution`, `PruneSource`,
 `DeleteSourceMachine`, `PromoteNV`, `IssuePromote`, `ApplyPromote`,
 `LosePromoteResp`, `PromoteTimeout`, `Requarantine`, then stuttering.
 
@@ -582,7 +582,7 @@ no recovery.
 Trace (`ScnDeathBeforePromote`, liveness `ScnDeathBeforePromote`): the usual
 hand-off and transfer, `CompleteArrives`, `OkArrives`, `SrcReport`,
 `SwitchOver`, `Advance`, `VmmDies` (death2), `PruneSource`,
-`DeleteSourceMachine`, `RoleActive`, `PromoteNV`, `IssuePromote`,
+`DeleteSourceMachine`, `RoleExecution`, `PromoteNV`, `IssuePromote`,
 `ApplyPromote` (no VMM: success), `PromoteResp` (`Promoted`), `EndSucceeded`,
 stuttering. `ScnDeathBeforeCommit` and `ScnDeathAfterResume` end the same way.
 
@@ -1625,7 +1625,7 @@ still goes by `lifecycle/migration.go` for what ends an attempt. A move between 
 | `DeliverHandOff` | `tell`; with `FixM3` it carries the attempt ID |
 | `StartRollback`, `CauseRollback`, `RealCause` | `live`: `rollingBack` on the record; `lifecycle/migration.go` `RollbackCause` |
 | `SwitchOver`, `Advance` | `arrive`, one write of the record, on `HandOffOutcome` = OutcomeSucceeded |
-| `RoleActive`, `PruneSource` | `project` (the target's role becomes `Execution`) and `activate`; `clear` deletes the old execution and its grants |
+| `RoleExecution`, `PruneSource` | `project` (the target's role becomes `Execution`) and `activate`; `clear` deletes the old execution and its grants |
 | `EndSucceeded` | no step of its own: the write of `arrive` ends the attempt |
 | `WithdrawPlain`, `DeleteTarget`, `EndRolledBack` | `back` without a hand-off takes the attempt off the record; `clear` deletes the target |
 | `WithdrawNamed`, `OutcomeNone` | `back`: `tell` with `withdrawn`, then `HandOffOutcome` (with `FixM3`: positive evidence only, [af] §4.22.1) |
