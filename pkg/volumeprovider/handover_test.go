@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -34,10 +33,12 @@ const (
 )
 
 // handover is a live migration that central committed, on a backend that needs
-// the source host's word: the source h1 (web.e1.root, epoch 1) is connected, the
-// target's grant (web.e2.root, epoch 2) just turned Active.
+// the source host's word: the source h1 (web.e2.root, epoch 2) is connected, the
+// target's grant (web.e3.root, epoch 3) just turned Active.
 type handover struct {
 	*harness
+	// cell is the cell's side of the backend, past the counted calls.
+	cell   volumeruntimev1alpha1.VolumeRuntimeClient
 	key    ctrl.Request
 	signer *statement.Signer
 	clock  time.Time
@@ -50,23 +51,16 @@ const sourceClient = "client-of-h1"
 
 func newHandover(t *testing.T, setUp ...func(*fake.VolumeRuntime)) *handover {
 	t.Helper()
-	vol := placedVolume()
-	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
-	class := standardClass()
-	class.Spec.LiveMigration = true
-	source := sourceGrant()
-	source.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+	source := execution(2)
 	source.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
-	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x-of-h1"}, InstanceUID: "test-instance-uid", MachineEpoch: 4}
-	target := placedGrant()
-	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
-	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
-	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x-of-h1"}, InstanceUID: "web.e2", MachineEpoch: 4}
+	target := heldBy(execution(3), targetBinding)
+	target.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
 	target.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
-	target.Status.HostBinding = targetBinding
 
-	h := &handover{harness: newHarness(t, vol, class, source, target, targetReport()), clock: time.Unix(1000, 0),
+	h := &handover{harness: newHarness(t, source, target, targetReport()), clock: time.Unix(1000, 0),
 		key: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(target)}}
+	h.cell = asCell(h.calls.ClientConnInterface)
 	cas := fake.NewCellCAs()
 	h.backend.NeedStatements(cas.Roots)
 	for _, set := range setUp {
@@ -74,22 +68,19 @@ func newHandover(t *testing.T, setUp ...func(*fake.VolumeRuntime)) *handover {
 	}
 	h.signer = cas.Signer("cell-a-uid", "h1")
 	h.grants.handovers.now = func() time.Time { return h.clock }
-	ctx := t.Context()
-	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.backend.Publish(ctx, sourcePublish); err != nil {
+	h.inCell(t)
+	if _, err := h.cell.Publish(ofAssignment(t), sourcePublish); err != nil {
 		t.Fatal(err)
 	}
 	authorize, err := AuthorizeHostRequest(source, []string{"192.0.2.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorized, err := h.backend.AuthorizeHost(ctx, authorize)
+	authorized, err := h.cell.AuthorizeHost(ofAssignment(t), authorize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.backend.Connect("va-1", sourceClient, authorized.GetCredential()); err != nil {
+	if err := h.backend.Connect(sourceID, sourceClient, authorized.GetCredential()); err != nil {
 		t.Fatal(err)
 	}
 	h.pass(t)
@@ -115,7 +106,7 @@ func (h *handover) say(t *testing.T, outcome corev1alpha1.ReleaseOutcome) {
 
 func (h *handover) sayWhy(t *testing.T, outcome corev1alpha1.ReleaseOutcome, why corev1alpha1.UnsureReason) {
 	t.Helper()
-	signed, err := h.signer.Sign(&corev1alpha1.ReleaseStatement{AttachmentId: "va-1", VolumeId: "v-uid", Epoch: 1, BindingRevision: 1,
+	signed, err := h.signer.Sign(&corev1alpha1.ReleaseStatement{AttachmentId: sourceID, VolumeId: "v-uid", Epoch: 2, BindingRevision: 1,
 		Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "h1-uid", Generation: h.generation}, Outcome: outcome, UnsureReason: why, Clients: []string{sourceClient}, Settled: true})
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +116,7 @@ func (h *handover) sayWhy(t *testing.T, outcome corev1alpha1.ReleaseOutcome, why
 		t.Fatal(err)
 	}
 	va := &runtimev1alpha1.VolumeAttachment{}
-	if err := h.grants.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}, va); err != nil {
+	if err := h.grants.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}, va); err != nil {
 		t.Fatal(err)
 	}
 	va.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): text}
@@ -143,7 +134,7 @@ func (h *handover) doubted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.backend.Unpublish(t.Context(), req); !releaseUnsure(err) {
+	if _, err := h.cell.Unpublish(ofAssignment(t), req); !releaseUnsure(err) {
 		t.Fatalf("Unpublish: %v, want RELEASE_UNSURE", err)
 	}
 }
@@ -160,7 +151,7 @@ func (h *handover) ended() (runtimev1alpha1.HandoverEnd, bool) {
 func (h *handover) wantPromoted(t *testing.T, end runtimev1alpha1.HandoverEnd, complete bool) {
 	t.Helper()
 	got := h.lastGrantStatus()
-	if got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 {
+	if got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 3 {
 		t.Fatalf("the target is not promoted: %+v", got.Status)
 	}
 	if e, c := h.ended(); e != end || c != complete {
@@ -258,7 +249,7 @@ func TestHandoverFences(t *testing.T) {
 func (h *handover) saysCutOff() int {
 	n := 0
 	for _, o := range h.applies() {
-		if va, ok := o.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && *va.Name == "web.e1.root" && va.Status != nil &&
+		if va, ok := o.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && *va.Name == "web.e2.root" && va.Status != nil &&
 			*va.Status.Conditions[0].Status == metav1.ConditionFalse && *va.Status.Conditions[0].Reason == runtimev1alpha1.ReasonReleaseUnsure {
 			n++
 		}
@@ -300,7 +291,7 @@ func (h *handover) target(t *testing.T) *runtimev1alpha1.VolumeAttachment {
 func (h *handover) source(t *testing.T) *runtimev1alpha1.VolumeAttachment {
 	t.Helper()
 	va := &runtimev1alpha1.VolumeAttachment{}
-	if err := h.grants.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}, va); err != nil {
+	if err := h.grants.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}, va); err != nil {
 		t.Fatal(err)
 	}
 	return va
@@ -309,7 +300,7 @@ func (h *handover) source(t *testing.T) *runtimev1alpha1.VolumeAttachment {
 // fence cuts the source off, as for a lost host.
 func (h *handover) fence(t *testing.T) {
 	t.Helper()
-	if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
+	if _, err := h.cell.Fence(ofAssignment(t), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 2, Reason: "HostLost"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -335,7 +326,7 @@ func (h *handover) released(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.backend.Unpublish(t.Context(), req); err != nil {
+	if _, err := h.cell.Unpublish(ofAssignment(t), req); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -452,7 +443,7 @@ func (p *process) apply(obj runtime.ApplyConfiguration) error {
 func (h *handover) run(t *testing.T, calls int) bool {
 	t.Helper()
 	p := &process{ClientConnInterface: h.calls, left: calls}
-	h.grants.volumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(p)
+	h.grants.volumes = asCell(p)
 	h.grants.handovers = handovers{now: h.grants.handovers.now}
 	h.applyErr = p.apply
 	if _, err := h.grants.Reconcile(t.Context(), h.key); err != nil && !p.died {
@@ -501,12 +492,12 @@ func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
 					t.Fatalf("after %d calls: promoted at %d, %+v; want nothing, or both and %+v", calls, left.PromotedEpoch, left.Handover, tc.want)
 				}
 				// The backend holds a promoted target as active.
-				_, err := h.backend.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-2", VolumeId: "v-uid", Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+				_, err := h.cell.Publish(ofAssignment(t), &volumeruntimev1alpha1.PublishRequest{AttachmentId: targetID, VolumeId: "v-uid", Epoch: 3, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
 				if err == nil && left.Handover == nil {
 					unsaid++
 				}
 				h.run(t, -1)
-				if got := h.target(t).Status; got.PromotedEpoch != 2 || got.Handover == nil || *got.Handover != tc.want {
+				if got := h.target(t).Status; got.PromotedEpoch != 3 || got.Handover == nil || *got.Handover != tc.want {
 					t.Fatalf("after a crash behind %d calls, which left %+v: promoted at %d, %+v; want %+v",
 						calls, left.Handover, got.PromotedEpoch, got.Handover, tc.want)
 				}
@@ -526,7 +517,8 @@ func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
 // says that it does not know of the source, whatever the holder's own host says,
 // or the known grants'.
 func TestHandoverOfAnUnknownHolder(t *testing.T) {
-	// The backend knows va-1, the grants only say va-0.
+	// The backend knows the execution at epoch 2, the grants only say one of the
+	// assignment before.
 	unknown := func(t *testing.T) (h *handover, release *volumeruntimev1alpha1.UnpublishRequest) {
 		h = newHandover(t)
 		h.say(t, flushed)
@@ -535,8 +527,8 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.forget(t)
-		known := sourceGrant()
-		known.Name, known.UID = "web.e0.root", "va-0"
+		known := execution(1)
+		known.Spec.AssignmentRef.GrantUID = "va-before"
 		known.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
 		if err := h.grants.Create(t.Context(), known); err != nil {
 			t.Fatal(err)
@@ -552,7 +544,7 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 	})
 	t.Run("released on its host's word", func(t *testing.T) {
 		h, release := unknown(t)
-		if _, err := h.backend.Unpublish(t.Context(), release); err != nil {
+		if _, err := h.cell.Unpublish(ofAssignment(t), release); err != nil {
 			t.Fatal(err)
 		}
 		h.pass(t)
@@ -588,10 +580,9 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 	if err := h.grants.Update(t.Context(), calledOff); err != nil {
 		t.Fatal(err)
 	}
-	target := placedGrant()
-	target.Name, target.UID, target.Spec.Epoch = "web.e4.root", "va-4", 4
+	target := execution(5)
 	target.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
-	prev := &volumeruntimev1alpha1.PreviousWriter{AttachmentId: "va-1", Epoch: 1, Outcome: flushed}
+	prev := &volumeruntimev1alpha1.PreviousWriter{AttachmentId: sourceID, Epoch: 2, Outcome: flushed}
 	complete := func() bool {
 		ended, _, err := h.grants.endedAs(t.Context(), target, prev)
 		if err != nil {
@@ -603,11 +594,11 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 		return ended.Complete
 	}
 	if !complete() {
-		t.Fatal("web.e2.root, which was never promoted, counts as the source")
+		t.Fatal("web.e3.root, which was never promoted, counts as the source")
 	}
 	source := h.source(t)
 	source.ResourceVersion = ""
-	source.Name, source.UID, source.Spec.Epoch = "web.e3.root", "va-3", 3
+	source.Name, source.UID, source.Spec.Epoch = "web.e4.root", "copy-web.e4", 4
 	bound := source.Status.HostBinding
 	if err := h.grants.Create(t.Context(), source); err != nil {
 		t.Fatal(err)
@@ -619,7 +610,7 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 	if complete() {
 		t.Fatal("complete on the word of a holder from before the source")
 	}
-	prev.AttachmentId, prev.Epoch = "va-3", 3
+	prev.AttachmentId, prev.Epoch = "va-uid.4", 4
 	if !complete() {
 		t.Fatal("not complete on the source's word")
 	}
@@ -635,7 +626,7 @@ func TestHandoverFromARestartedHostIsNotComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp, err := h.backend.Unpublish(t.Context(), source); err != nil || !resp.GetExcluded() || resp.GetOutcome() != unsure {
+	if resp, err := h.cell.Unpublish(ofAssignment(t), source); err != nil || !resp.GetExcluded() || resp.GetOutcome() != unsure {
 		t.Fatalf("Unpublish answers %v, %v; want it excluded, and unsure", resp, err)
 	}
 	h.pass(t)
@@ -687,7 +678,7 @@ func TestHandoverFenceFailsFirst(t *testing.T) {
 // taken for a promoted target, though its status does not say Ready yet.
 func TestActiveGrantIsNoTarget(t *testing.T) {
 	h := newHandover(t)
-	if is, err := h.grants.promotedUnsaid(t.Context(), h.source(t), sourcePublish); is || err != nil {
+	if is, err := h.grants.promotedUnsaid(ofAssignment(t), h.source(t), sourcePublish); is || err != nil {
 		t.Fatalf("the source is taken for a promoted target: %v, %v", is, err)
 	}
 }
@@ -723,7 +714,7 @@ func TestReleaseNeverFences(t *testing.T) {
 			if tc.say != 0 {
 				h.say(t, tc.say)
 			}
-			key := client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}
+			key := client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}
 			va := &runtimev1alpha1.VolumeAttachment{}
 			if err := h.grants.Get(t.Context(), key, va); err != nil {
 				t.Fatal(err)
@@ -736,7 +727,7 @@ func TestReleaseNeverFences(t *testing.T) {
 				t.Fatalf("%v, %v; want it looked at again after the resync interval", result, err)
 			}
 			got := h.lastGrantStatus()
-			if *got.Name != "web.e1.root" || *got.Status.Conditions[0].Reason != tc.reason {
+			if *got.Name != "web.e2.root" || *got.Status.Conditions[0].Reason != tc.reason {
 				t.Fatalf("got %+v, want Ready=False/%s", got, tc.reason)
 			}
 			if h.fences() != 0 || !h.backend.CanWrite(sourceClient) {
@@ -781,7 +772,7 @@ func TestHandoverOfATargetThatIsRefused(t *testing.T) {
 	t.Run("until the Fence is repeated", func(t *testing.T) {
 		h := refused(t)
 		h.backend.FailCall("Promote", "v-uid", nil)
-		if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 2, Reason: string(runtimev1alpha1.FenceReasonHostLost)}); err != nil {
+		if _, err := h.cell.Fence(ofAssignment(t), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 3, Reason: string(runtimev1alpha1.FenceReasonHostLost)}); err != nil {
 			t.Fatal(err)
 		}
 		h.pass(t)

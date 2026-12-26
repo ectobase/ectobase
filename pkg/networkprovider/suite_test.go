@@ -26,12 +26,10 @@ import (
 
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 
@@ -158,50 +156,54 @@ func subject(machine string) *corev1alpha1.NetworkSubject {
 	return &corev1alpha1.NetworkSubject{MachineId: "m-" + machine, Interface: "eth0"}
 }
 
-// newGrant creates, as the instance controller would, the NetworkAttachment
-// <machine>.e<epoch>.eth0 of b's plugin for Machine m-<machine> in ns, in mode;
-// placed sets its cellRef, as the machine scheduler would.
-func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1.GrantMode, placed bool) *runtimev1alpha1.NetworkAttachment {
-	na := &runtimev1alpha1.NetworkAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("%s.e%d.eth0", machine, epoch), Labels: map[string]string{
-			runtimev1alpha1.LabelProvider:   b.plugin,
-			runtimev1alpha1.LabelMachine:    machine,
-			runtimev1alpha1.LabelMachineUID: "m-" + machine,
-			runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
-		}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: b.registration()}, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
-			Epoch: epoch, Mode: mode,
-		},
-	}
+// newGrant creates, as the instance controller would, the base grant <machine>.e1.eth0 of
+// b's plugin for Machine m-<machine> in ns, and its assignment; placed sets their cellRef,
+// as the machine scheduler would. The grant has no finalizer, so that a spec sees when the
+// networkprovider adds its own.
+func (b *backend) newGrant(ns, machine string, placed bool) *runtimev1alpha1.NetworkAttachment {
+	return b.newGrants(ns, machine, 1, placed, runtimev1alpha1.HostFencingRequired)[0]
+}
+
+// newGrants is newGrant at epoch, with a grant for each of hostFencing: of eth0, eth1 and
+// so on.
+func (b *backend) newGrants(ns, machine string, epoch int64, placed bool, hostFencing ...runtimev1alpha1.HostFencing) []*runtimev1alpha1.NetworkAttachment {
+	GinkgoHelper()
 	var cell *runtimev1alpha1.CellObjectReference
 	if placed {
 		cell = testenv.TestCell()
 	}
-	na.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, ns, na.Spec.InstanceName, cell)
-	na.Spec.CellRef = cell
-	Expect(central.Create(ctx, na)).To(Succeed())
-	return na
+	var interfaces []string
+	for i := range hostFencing {
+		interfaces = append(interfaces, fmt.Sprintf("eth%d", i))
+	}
+	instance, registration := fmt.Sprintf("%s.e%d", machine, epoch), b.registration()
+	uid := testenv.NewAssignment(ctx, central, ns, instance, cell, runtimev1alpha1.DelegatedSubjects{
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: b.plugin, Interfaces: interfaces}}})
+	var grants []*runtimev1alpha1.NetworkAttachment
+	for i, iface := range interfaces {
+		na := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "." + iface, Labels: map[string]string{
+				runtimev1alpha1.LabelProvider:   b.plugin,
+				runtimev1alpha1.LabelMachine:    machine,
+				runtimev1alpha1.LabelMachineUID: "m-" + machine,
+				runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
+			}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: registration},
+				InstanceName: instance, InstanceUID: uid, Interface: iface, CellRef: cell,
+				Epoch: epoch, Mode: runtimev1alpha1.GrantModeActive, HostFencing: hostFencing[i], Delegation: testenv.DelegatedRange(epoch),
+			},
+		}
+		Expect(central.Create(ctx, na)).To(Succeed())
+		grants = append(grants, na)
+	}
+	return grants
 }
 
-// bind applies na's binding at its epoch, and host-1 as the host the cell
-// committed it to, as the cell shows them.
-func bind(na *runtimev1alpha1.NetworkAttachment, binding string) {
-	obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
-		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithData([]byte(binding)...).WithEpoch(na.Spec.Epoch)).
-			WithHostBinding(runtimeac.HostBinding().WithRevision(1).WithInstanceUID(na.Spec.InstanceUID).WithMachineEpoch(na.Spec.Epoch).
-				WithHostRef(runtimeac.HostReference().WithName("host-1").WithUID("host-1-uid").WithGeneration("x"))))
-	Expect(central.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
-}
-
-// setMode switches na's mode, as the lifecycle controller's switch-over does.
-func setMode(na *runtimev1alpha1.NetworkAttachment, mode runtimev1alpha1.GrantMode) {
-	Eventually(func(g Gomega) {
-		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-		na.Spec.Mode = mode
-		g.Expect(central.Update(ctx, na)).To(Succeed())
-	}).Should(Succeed())
+// delegated waits until na is Ready: the backend took its delegation.
+func delegated(na *runtimev1alpha1.NetworkAttachment) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 }
 
 // newNamespace creates a namespace for one spec.
@@ -285,15 +287,6 @@ type recorder struct {
 	// hung are the methods whose calls wait until unhung (or their
 	// context ends), by the channel that releases them.
 	hung map[string]chan struct{}
-	// after fails the next call to a method once a call to another was made.
-	after *afterFault
-}
-
-// afterFault fails the first call to method made after a call to trigger.
-type afterFault struct {
-	trigger, method string
-	err             error
-	armed           bool
 }
 
 // call is one recorded call.
@@ -308,14 +301,6 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 	r.mu.Lock()
 	err := r.faults[method]
 	release := r.hung[method]
-	if a := r.after; a != nil {
-		switch {
-		case method == a.trigger:
-			a.armed = true
-		case method == a.method && a.armed:
-			err, r.after = a.err, nil
-		}
-	}
 	if !strings.HasPrefix(method, identityMethods) {
 		r.calls = append(r.calls, call{method: method, request: args})
 	}
@@ -396,12 +381,4 @@ func (r *recorder) unhang(method string) {
 		close(c)
 		delete(r.hung, method)
 	}
-}
-
-// failAfter makes the first call to method made after a call to trigger
-// fail with err, once.
-func (r *recorder) failAfter(trigger, method string, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.after = &afterFault{trigger: trigger, method: method, err: err}
 }

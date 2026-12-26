@@ -5,6 +5,7 @@ package cellprovider_test
 
 import (
 	"fmt"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,19 +22,19 @@ import (
 )
 
 var _ = Describe("a live migration inside a cell", func() {
-	// begun is an execution that runs, and one that is to receive its guest: with central
-	// down, the providers hold it beside the first, and it can write nothing.
+	// begin starts a move of a Machine of its own on b's backends, whose providers run: an
+	// execution runs, and another is to receive its guest. With central down, the providers
+	// hold it beside the first, and it can write nothing.
 	n := 0
-	begun := func() (b *backends, source, target *execution) {
+	begin := func(b *backends) (source, target *execution) {
 		GinkgoHelper()
-		b, i := newBackends(), newIDs()
+		i := newIDs()
 		b.delegate(i, siteA.uid)
 		// Addresses of their own: one that another host has too is never cut off.
 		n += 2
 		h, h2 := siteA.host(fmt.Sprintf("%s8.%d", siteA.prefix, n)), siteA.host(fmt.Sprintf("%s8.%d", siteA.prefix, n+1))
 		b.reports(siteA, h)
 		b.reports(siteA, h2)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
 		m := b.deliver(siteA, i)
 		source = m.run(1)
 		source.bind(h)
@@ -49,6 +50,13 @@ var _ = Describe("a live migration inside a cell", func() {
 			g.Expect(target.eth0.Status.CommittedEpoch).To(Equal(machGen + target.k))
 		}).Should(Succeed())
 		source.serving() // the traffic still goes there
+		return source, target
+	}
+	begun := func() (b *backends, source, target *execution) {
+		GinkgoHelper()
+		b = newBackends()
+		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		source, target = begin(b)
 		return b, source, target
 	}
 	// arrives has the cell make the target's epoch the current one, and its grants Active.
@@ -128,6 +136,36 @@ var _ = Describe("a live migration inside a cell", func() {
 			}
 		})
 	}
+
+	It("hands one disk over while the Promote of another takes long", func() {
+		b := newBackends()
+		b.callTimeout = time.Minute // no call times out during the spec
+		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		promoted := func(g Gomega, e *execution) bool {
+			g.Expect(siteA.admin.Get(ctx, client.ObjectKeyFromObject(e.disk), e.disk)).To(Succeed())
+			return e.disk.Status.PromotedEpoch == diskGen+e.k
+		}
+		slowSource, slow := begin(b)
+		source, target := begin(b)
+		release := b.volumes.HoldCall("Promote", slow.volume)
+		DeferCleanup(release)
+		held := b.volumes.Holding("Promote", slow.volume)
+		arrive := func(source, target *execution) {
+			GinkgoHelper()
+			tell(target)
+			left(source)
+			arrives(target)
+		}
+		arrive(slowSource, slow)
+		Eventually(held).Should(BeClosed())
+		arrive(source, target)
+		Eventually(func(g Gomega) { g.Expect(promoted(g, target)).To(BeTrue()) }).Should(Succeed())
+		Expect(promoted(Default, slow)).To(BeFalse())
+
+		By("the slow Promote answered")
+		release()
+		Eventually(func(g Gomega) { g.Expect(promoted(g, slow)).To(BeTrue()) }).Should(Succeed())
+	})
 
 	It("lets go of a target that never came to write without a word of its host, and of no other grant", func() {
 		b, source, target := begun()

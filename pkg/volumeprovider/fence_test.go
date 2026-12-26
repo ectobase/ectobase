@@ -17,8 +17,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/eri/eristatus"
-	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -61,13 +59,11 @@ var _ = Describe("fence enforcement", func() {
 		return runtimev1alpha1.EnforcerStatus(f, name)
 	}
 
-	It("fences its pool's volumes up to the Fence's epochs and reports Enforced; a Publish at the fenced epoch is then FENCED", func() {
+	It("fences its pool's volumes up to the Fence's epochs and reports Enforced; a grant at the fenced epoch is then refused", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
 		vol := available(b, ns)
-		va := newGrant(vol, "web.e1.root", 3, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 
 		mine := runtimev1alpha1.VolumePoolEnforcer(b.pool)
 		f := newFence(ns, []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, UpToEpoch: 3, Pool: b.pool}}, mine, "evpn")
@@ -80,18 +76,16 @@ var _ = Describe("fence enforcement", func() {
 		Expect(b.calls.count(fenceCall)).To(BeNumerically(">=", 1))
 		Expect(f.Status.Enforcers).To(HaveLen(1), "the volumeprovider reports its own entry only")
 
-		_, err := b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{
-			AttachmentId: "zombie", VolumeId: string(vol.UID), Epoch: 3, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
-		})
-		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "a Publish at the fenced epoch: got %v", err)
-		_, err = b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{
-			AttachmentId: "next", VolumeId: string(vol.UID), Epoch: 4, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
-		})
-		Expect(err).NotTo(HaveOccurred(), "the next holder's epoch is above the fence")
+		zombie := newGrant(vol, "web.e1.root", 3, true)
 		Eventually(func(g Gomega) {
-			c := readyOf(g, va)
+			c := readyOf(g, zombie)
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded), "the fenced grant's next Publish is refused")
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonSuperseded))
+			g.Expect(c.Message).To(ContainSubstring("fenced"))
+		}).Should(Succeed())
+		next := newGrant(vol, "web.e2.root", 4, true)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, next).Status).To(Equal(metav1.ConditionTrue), "the next holder's epoch is above the fence")
 		}).Should(Succeed())
 	})
 
@@ -100,8 +94,6 @@ var _ = Describe("fence enforcement", func() {
 		ns := newNamespace()
 		b.start()
 		vol := available(b, ns)
-		va := newGrant(vol, "web.e1.root", 2, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, va).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 
 		mine := runtimev1alpha1.VolumePoolEnforcer(b.pool)
 		f := &runtimev1alpha1.Fence{
@@ -160,8 +152,7 @@ var _ = Describe("fence enforcement", func() {
 				ContainSubstring("annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")))
 		}).Should(Succeed())
 		for _, v := range volumes {
-			_, err := b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: "zombie", VolumeId: string(v.VolumeUID), Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
-			Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "each volume is fenced all the same: got %v", err)
+			Expect(b.volumes.FencedUpTo(string(v.VolumeUID))).To(BeEquivalentTo(2), "each volume is fenced all the same")
 		}
 		Consistently(func(g Gomega) {
 			g.Expect(entryOf(g, f, mine).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))

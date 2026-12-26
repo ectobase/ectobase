@@ -21,7 +21,6 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -93,36 +92,23 @@ var _ = Describe("fences", func() {
 			g.Expect(central.Update(ctx, f)).To(Succeed())
 		}).Should(Succeed())
 	}
-	commitAt := func(b *backend, id, iface string, epoch int64) error {
-		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
-			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface}, Epoch: epoch,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: "host-9", Uid: "h9", Generation: "z"}, Binding: []byte("vtep-z"),
+	// delegateAt asks the backend for web's iface from epoch on, as the next assignment
+	// would.
+	delegateAt := func(b *backend, iface string, epoch int64) error {
+		_, err := b.raw.Delegate(ctx, &networkruntimev1alpha1.DelegateRequest{
+			Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface},
+			Delegation: &corev1alpha1.Delegation{AssignmentUid: "next", CellUid: "cell-9", BaseEpoch: epoch, UpToEpoch: epoch + runtimev1alpha1.DelegatedEpochs,
+				BaseAttachmentId: "next-" + iface, Context: []byte("ctx")},
 		})
 		return err
 	}
-
-	// grant creates, as the instance controller would, Machine web's grant of
-	// iface at epoch, of a class with hostFencing.
-	grant := func(b *backend, ns string, epoch int64, iface string, hostFencing runtimev1alpha1.HostFencing) {
-		inst := fmt.Sprintf("web.e%d", epoch)
-		Expect(central.Create(ctx, &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst + "." + iface, Labels: map[string]string{
-				runtimev1alpha1.LabelProvider: b.plugin, runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelMachineUID: "m-web", runtimev1alpha1.LabelEpoch: fmt.Sprint(epoch),
-			}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: b.registration()},
-				InstanceName: inst, InstanceUID: testenv.EnsureInstance(ctx, central, ns, inst, nil), Interface: iface,
-				Epoch: epoch, Mode: runtimev1alpha1.GrantModeActive, HostFencing: hostFencing,
-			},
-		})).To(Succeed())
-	}
+	const required, notRequired = runtimev1alpha1.HostFencingRequired, runtimev1alpha1.HostFencingNotRequired
 
 	It("fences each interface up to the Fence's epoch, cuts the lost host off, and reports Enforced under its own manager", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
-		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingRequired)
+		b.newGrants(ns, "web", 3, false, required, required)
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, b.plugin, "volumepool/vpool-a")
 
 		enforced(f, b.plugin)
@@ -131,8 +117,8 @@ var _ = Describe("fences", func() {
 		Expect(f.ManagedFields).To(ContainElement(SatisfyAll(
 			HaveField("Manager", runtimev1alpha1.FenceEnforcerFieldManager(b.plugin)), HaveField("Subresource", "status"))))
 		for _, iface := range []string{"eth0", "eth1"} {
-			Expect(eristatus.Reason(commitAt(b, "zombie-"+iface, iface, 3))).To(Equal(eristatus.ReasonFenced), "a commit at the fenced epoch on %s", iface)
-			Expect(commitAt(b, "next-"+iface, iface, 4)).To(Succeed(), "the next epoch is above the fence")
+			Expect(eristatus.Reason(delegateAt(b, iface, 3))).To(Equal(eristatus.ReasonFenced), "the fenced epoch on %s", iface)
+			Expect(delegateAt(b, iface, 4)).To(Succeed(), "the next epoch is above the fence")
 		}
 		fence := b.calls.requests(fenceCall)[0].(*networkruntimev1alpha1.FenceRequest)
 		Expect(fence.GetReason()).To(Equal("HostLost"))
@@ -142,7 +128,7 @@ var _ = Describe("fences", func() {
 	stillFenced := func(b *backend) {
 		GinkgoHelper()
 		Expect(b.calls.count(fenceCall)).To(BeNumerically(">", 0))
-		Expect(eristatus.Reason(commitAt(b, "zombie", "eth0", 3))).To(Equal(eristatus.ReasonFenced), "its interfaces are fenced all the same")
+		Expect(eristatus.Reason(delegateAt(b, "eth0", 3))).To(Equal(eristatus.ReasonFenced), "its interfaces are fenced all the same")
 	}
 	failed := func(f *runtimev1alpha1.Fence, name string, message ...string) {
 		GinkgoHelper()
@@ -161,9 +147,8 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
-		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
-		grant(b, ns, 2, "eth0", runtimev1alpha1.HostFencingRequired) // another epoch's: not the Fence's
+		b.newGrants(ns, "web", 3, false, notRequired, notRequired)
+		b.newGrants(ns, "web", 2, false, required) // another epoch's: not the Fence's
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, b.plugin)
 		enforced(f, b.plugin)
 		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(
@@ -176,8 +161,7 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
-		grant(b, ns, 3, "eth1", "") // empty means Required
+		b.newGrants(ns, "web", 3, false, notRequired, "") // empty means Required
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, b.plugin)
 		failed(f, b.plugin, "its interfaces were not cut off from the network on the lost host", b.plugin+" does not declare subject-fencing", "interface(s) eth1 require", "annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
 		stillFenced(b)
@@ -196,7 +180,7 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		b.newGrants(ns, "web", 3, false, notRequired)
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, b.plugin)
 		failed(f, b.plugin, "interface(s) eth1 require")
 	})
@@ -206,8 +190,7 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
-		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingRequired)
+		b.newGrants(ns, "web", 3, false, notRequired, required)
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, b.plugin)
 		failed(f, b.plugin, "its interfaces were not cut off from the network on the lost host", "interface(s) eth1 require",
 			"annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
@@ -247,8 +230,7 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
-		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
+		b.newGrants(ns, "web", 3, false, required, notRequired)
 		f := fenceOf(ns, 3, runtimev1alpha1.FenceReasonManual, b.plugin)
 		f.Spec.HostExclusionRequired = true
 		failed(create(f), b.plugin, "its interfaces were not cut off from the network on the host", "interface(s) eth0 require", "The VM may still run there")
@@ -260,7 +242,7 @@ var _ = Describe("fences", func() {
 		delete(b.network.Capabilities, capability.SubjectFencing)
 		ns := newNamespace()
 		b.start()
-		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+		b.newGrants(ns, "web", 3, false, required)
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonCellLost, b.plugin)
 		enforced(f, b.plugin)
 		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(ContainSubstring("its interfaces were not cut off from the network on the lost host"),
@@ -276,7 +258,7 @@ var _ = Describe("fences", func() {
 			}
 			ns := newNamespace()
 			b.start()
-			grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+			b.newGrants(ns, "web", 3, false, required)
 			f := fenceOf(ns, 3, runtimev1alpha1.FenceReasonManual, b.plugin)
 			f.Spec.HostAddresses = addresses
 			enforced(create(f), b.plugin)
@@ -336,8 +318,8 @@ var _ = Describe("fences", func() {
 		Eventually(func() error { return central.Get(ctx, client.ObjectKeyFromObject(f), f) }).Should(Satisfy(isNotFound))
 		Consistently(func() int { return b.calls.count(fenceCall) }).WithTimeout(2 * time.Second).Should(Equal(calls))
 		for _, iface := range []string{"eth0", "eth1"} {
-			Expect(eristatus.Reason(commitAt(b, "after-"+iface, iface, 3))).To(Equal(eristatus.ReasonFenced), iface)
-			Expect(commitAt(b, "next-"+iface, iface, 4)).To(Succeed(), iface)
+			Expect(eristatus.Reason(delegateAt(b, iface, 3))).To(Equal(eristatus.ReasonFenced), iface)
+			Expect(delegateAt(b, iface, 4)).To(Succeed(), iface)
 		}
 	})
 })

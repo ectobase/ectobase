@@ -12,10 +12,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellconn"
@@ -123,14 +123,13 @@ func refusedForGood(va *runtimev1alpha1.VolumeAttachment) bool {
 // once its cause is gone. Without a definitive answer va keeps what it
 // shows for that binding, and the error is retried.
 //
-// In a cell the host has to hold the grant first, as only then it says that it
-// let go.
+// The host has to hold the grant first, as only then it says that it let go.
 func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (authorization, error) {
 	kept := keptAuthorization(va)
 	if va.Status.HostBinding == nil || refusedForGood(va) {
 		return kept, nil
 	}
-	if r.inCell && !binding.HeldFor(va, va.Status.HostBinding.HostRef) {
+	if !binding.HeldFor(va, va.Status.HostBinding.HostRef) {
 		return kept, nil // the label enqueues the grant
 	}
 	addresses, err := r.hostAddresses(ctx, va)
@@ -149,7 +148,7 @@ func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.Vol
 	}
 	resp, err := eriCall(ctx, r.callTimeout, r.volumes.AuthorizeHost, req)
 	if err != nil {
-		if refused, ok := cellconn.RefusalOf(err); ok && r.inCell {
+		if refused, ok := cellconn.RefusalOf(err); ok {
 			return refusal(va, refused.Reason, err.Error()), nil
 		}
 		if reason := RefusalReason(err); reason != "" {
@@ -169,11 +168,9 @@ func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.Vol
 // is bound to, from the pool's report for it, or NotFound without one. A cell
 // has no VolumePool: there the grant names the pool's UID.
 func (r *grantReconciler) hostAddresses(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) ([]string, error) {
-	pool := &storagev1alpha1.VolumePool{}
-	if ref := va.Spec.StorageProviderRef; r.inCell && ref != nil {
-		pool.UID = ref.UID
-	} else if err := r.Get(ctx, client.ObjectKey{Name: r.pool}, pool); err != nil {
-		return nil, err
+	var pool types.UID
+	if ref := va.Spec.StorageProviderRef; ref != nil {
+		pool = ref.UID
 	}
 	cell := va.Spec.CellRef
 	if cell == nil {
@@ -181,7 +178,7 @@ func (r *grantReconciler) hostAddresses(ctx context.Context, va *runtimev1alpha1
 		return nil, apierrors.NewNotFound(runtimev1alpha1.Resource("hostproviderstatuses"), va.Status.HostBinding.HostRef.Name)
 	}
 	report := &runtimev1alpha1.HostProviderStatus{}
-	name := runtimev1alpha1.HostProviderStatusName(cell.UID, va.Status.HostBinding.HostRef.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)
+	name := runtimev1alpha1.HostProviderStatusName(cell.UID, va.Status.HostBinding.HostRef.UID, runtimev1alpha1.ProviderVolumePool, pool)
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, report); err != nil {
 		return nil, err
 	}

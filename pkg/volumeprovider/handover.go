@@ -27,8 +27,8 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
-// The end of a live migration, for one volume (M5 contracts 13.6). Central has
-// committed: the target's grant is Active, and its Promote answers
+// The end of a live migration, for one volume (M5 contracts 13.6), in the target's cell. It
+// has committed: the target's grant is Active, and its Promote answers
 // RELEASE_REQUIRED while the source is still a holder. The source's host lets
 // go by itself, and its statement comes with the source's grant.
 //
@@ -272,7 +272,7 @@ func (r *grantReconciler) earlierGrants(ctx context.Context, va *runtimev1alpha1
 	}
 	var earlier []*runtimev1alpha1.VolumeAttachment
 	for i := range list.Items {
-		if g := &list.Items[i]; g.Spec.Epoch < va.Spec.Epoch && r.ours(g) && g.Spec.Delegation == nil {
+		if g := &list.Items[i]; g.Spec.Epoch < va.Spec.Epoch && r.ours(g) {
 			earlier = append(earlier, g)
 		}
 	}

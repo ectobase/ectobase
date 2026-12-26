@@ -4,27 +4,24 @@
 // Package networkprovider drives one network plugin's backend through
 // the ERI NetworkRuntime (network-provider spec): the network counterpart of
 // pkg/volumeprovider. Against central:
-//   - it constrains and prepares the NetworkAttachments of its plugin (label
-//     runtime.ectobase.dev/provider) through the provider's Hooks
-//   - it commits each Ready grant once the host that attached it reported
-//     its binding (status.binding, written by the computelet and reflected by
-//     the broker), every resync, and promotes a migration target that turned
-//     Active
-//   - it withdraws a grant, and has the provider release it, as it goes
+//   - it constrains the base grants of assignments, the NetworkAttachments of its plugin
+//     (label runtime.ectobase.dev/provider), through the provider's Hooks
 //   - it enforces the Fences that name its plugin, per interface subject; what
 //     it fenced stays fenced for good
-//   - it prepares a base grant and delegates its epochs to the assignment's cell
+//   - it prepares a base grant (Hooks) and delegates its epochs to the assignment's cell
 //     with the stored context (Delegate), and ends the delegation with the
-//     grant's release or a Fence of the whole range. The backend has to declare
+//     grant's release, after which the provider releases it too, or a Fence of the whole
+//     range. The backend has to declare
 //     eri.ectobase.dev/delegation, or it fails its check
 //
 // One instance per plugin is active (leader election).
 //
 // With Options.Cells it also finds the cells in central (pkg/providercell) and serves each
 // straight from its API:
-// it commits and withdraws the grants of the cell's own executions, with the
-// base grant's context, enforces their Fences, and reports on the
-// cell's hosts. No Hook is called for them. The rest is as in
+// it commits each grant of the cell's own executions, with the base grant's context, once
+// the host that attached it reported its binding (status.binding, written by the
+// computelet), every resync, and promotes a migration target that turned Active. It
+// withdraws them, enforces their Fences, and reports on the cell's hosts. No Hook is called for them. The rest is as in
 // pkg/volumeprovider: connections that do not wait for each other, no outer
 // leader election that needs central, and every call through internal/cellconn.
 //
@@ -63,14 +60,13 @@
 // In a cell the provider is system:provider:<plugin>, in the group
 // ectobase:cell-providers, by its client certificate, and its Leases are in the
 // namespace ectobase-election. The cell's API has the rights built in.
-// The broker needs patch on central NetworkAttachments' status to reflect
-// the binding, and the computelet patch on the pool copies' status to write it.
+//
+// Only a cell's grants have a binding: the computelet writes it there.
 //
 // The binding is opaque, the provider's own NetworkPlugin's answer, and
 // trusted as the computelet wrote it: the library forwards its bytes to the
 // backend and checks nothing in them against the host the instance is bound
-// to. Restricting who may patch the pool copies' status (the computelets of
-// the pool, and the broker) is what guards it.
+// to. Restricting who may write it (the cell's computelets) is what guards it.
 //
 // A Fence cuts the Machine's interfaces off from the network on a lost host if the
 // backend declares eri.ectobase.dev/subject-fencing: whoever holds the subject loses its

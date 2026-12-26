@@ -78,23 +78,18 @@ var _ = Describe("provider Lease", func() {
 		}).Should(Succeed())
 	})
 
-	It("goes on from the stored sequence after a restart, which changes no grant, binding or report", func() {
+	It("goes on from the stored sequence after a restart, which changes no grant or report", func() {
 		b := newBackend()
 		ns := newNamespace()
 		stop := b.run()
 		plugin := &networkingv1alpha1.NetworkPlugin{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
 		rep := newReport(plugin)
-		na := b.newGrant(ns, "web", 1, runtimev1alpha1.GrantModeActive, true)
+		na := b.newGrant(ns, "web", true)
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(rep), rep)).To(Succeed())
 			g.Expect(rep.Status.ObservedGeneration).To(Equal(rep.Generation))
-		}).Should(Succeed())
-		bind(na, "node-1")
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
-			g.Expect(na.Status.Binding).NotTo(BeNil())
 		}).Should(Succeed())
 		stop()
 		lease := &coordinationv1.Lease{}
@@ -113,8 +108,7 @@ var _ = Describe("provider Lease", func() {
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), after)).To(Succeed())
 		Expect(after.UID).To(Equal(na.UID))
 		Expect(after.Spec).To(Equal(na.Spec))
-		Expect(after.Status.Binding).To(Equal(na.Status.Binding))
-		Expect(after.Status.Phase).To(Equal(na.Status.Phase))
+		Expect(after.Status).To(Equal(na.Status))
 		again := &runtimev1alpha1.HostProviderStatus{}
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(rep), again)).To(Succeed())
 		Expect(again.Spec).To(Equal(rep.Spec))

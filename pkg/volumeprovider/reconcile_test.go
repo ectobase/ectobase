@@ -6,6 +6,7 @@ package volumeprovider
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 const testPool = "vp"
@@ -277,8 +280,8 @@ func TestVolumeWaitsForItsEndpoint(t *testing.T) {
 	}
 }
 
-// placedGrant is a VolumeAttachment of placedVolume at epoch 1, placed by
-// the machine scheduler, with no finalizer yet.
+// placedGrant is the base grant of an assignment that has placedVolume: placed on cell-a,
+// with the epochs above 1, and no finalizer yet.
 func placedGrant() *runtimev1alpha1.VolumeAttachment {
 	return &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1.root", UID: "va-uid", Generation: 1, Labels: map[string]string{
@@ -288,11 +291,63 @@ func placedGrant() *runtimev1alpha1.VolumeAttachment {
 		Spec: runtimev1alpha1.VolumeAttachmentSpec{
 			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: "test-instance-uid", Volume: "root",
 			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs},
 		},
 	}
 }
 
-func TestGrantOnAStaleCachePublishesNothing(t *testing.T) {
+// cellA is the cell that placedGrant delegates to.
+var cellA = providercell.Cell{Name: "cell-a", UID: "cell-a-uid", HostRanges: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
+
+// execution is the grant of the execution at epoch, which cell-a made under placedGrant.
+// No host has it.
+func execution(epoch int64) *runtimev1alpha1.VolumeAttachment {
+	va := placedGrant()
+	machine := fmt.Sprintf("web.e%d", epoch)
+	va.Name, va.UID = machine+".root", types.UID("copy-"+machine)
+	va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+	va.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e1", UID: va.Spec.InstanceUID, GrantUID: "va-uid"}
+	va.Spec.InstanceName, va.Spec.InstanceUID, va.Spec.Epoch, va.Spec.Delegation = machine, types.UID(machine), epoch, nil
+	return va
+}
+
+// heldBy has the host of b hold va, and binds va to it.
+func heldBy(va *runtimev1alpha1.VolumeAttachment, b *runtimev1alpha1.HostBinding) *runtimev1alpha1.VolumeAttachment {
+	va.Labels[runtimev1alpha1.LabelHost] = b.HostRef.Name
+	va.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: string(b.HostRef.UID)}
+	va.Finalizers = append(va.Finalizers, runtimev1alpha1.FinalizerComputelet)
+	va.Status.HostBinding = b
+	return va
+}
+
+// asCell calls the backend behind conn as cell-a. Its calls take ofAssignment's context.
+func asCell(conn grpc.ClientConnInterface) volumeruntimev1alpha1.VolumeRuntimeClient {
+	return volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cellA, conn))
+}
+
+func ofAssignment(t *testing.T) context.Context {
+	return cellconn.WithAssignment(t.Context(), placedGrant().Spec.InstanceUID)
+}
+
+// inCell creates the volume at the backend, delegates it under placedGrant, and makes
+// h.grants the side of cell-a.
+func (h *harness) inCell(t *testing.T) *harness {
+	t.Helper()
+	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := DelegateRequest(placedGrant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.backend.Delegate(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	h.grants.inCell, h.grants.volumes = true, asCell(h.calls)
+	return h
+}
+
+func TestGrantOnAStaleCacheDelegatesNothing(t *testing.T) {
 	for name, answer := range staleAnswers {
 		t.Run(name, func(t *testing.T) {
 			vol := placedVolume()
@@ -306,11 +361,11 @@ func TestGrantOnAStaleCachePublishesNothing(t *testing.T) {
 			if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}}); err != nil {
 				t.Fatalf("Reconcile: %v", err)
 			}
-			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
-				t.Fatalf("%d Publish calls, want none: nothing would unpublish it", n)
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != 0 {
+				t.Fatalf("%d Delegate calls, want none: nothing would end the delegation", n)
 			}
-			if ids := h.backend.AttachmentIDs(); len(ids) != 0 {
-				t.Fatalf("the backend publishes %v", ids)
+			if d := h.backend.Delegation("v-uid"); d != nil {
+				t.Fatalf("the backend delegates %+v", d)
 			}
 		})
 	}
@@ -371,7 +426,7 @@ func deletingVolume() *storagev1alpha1.Volume {
 	return vol
 }
 
-// deletingGrant is placedGrant, published, with the finalizer, being deleted.
+// deletingGrant is placedGrant, delegated, with the finalizer, being deleted.
 func deletingGrant() *runtimev1alpha1.VolumeAttachment {
 	va := placedGrant()
 	va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
@@ -465,7 +520,7 @@ func TestGrantReleaseCountsNotFoundAsDone(t *testing.T) {
 	}
 }
 
-func TestGrantOfAnEarlierVolumeIncarnationIsNotPublished(t *testing.T) {
+func TestGrantOfAnEarlierVolumeIncarnationIsNotDelegated(t *testing.T) {
 	vol := placedVolume()
 	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
 	// The grant names the UID of a Volume deleted and re-created under its name.
@@ -476,8 +531,8 @@ func TestGrantOfAnEarlierVolumeIncarnationIsNotPublished(t *testing.T) {
 	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
-		t.Fatalf("%d Publish calls for a grant of an earlier incarnation of its Volume", n)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != 0 {
+		t.Fatalf("%d Delegate calls for a grant of an earlier incarnation of its Volume", n)
 	}
 	if len(h.applies()) != 0 {
 		t.Fatalf("applied %v to a grant of an earlier incarnation of its Volume", h.applies())
@@ -506,8 +561,8 @@ func TestGrantOfATerminatingVolumeWaits(t *testing.T) {
 	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
-		t.Fatalf("%d Publish calls for a grant of a Volume being deleted", n)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != 0 {
+		t.Fatalf("%d Delegate calls for a grant of a Volume being deleted", n)
 	}
 	if len(h.applies()) != 0 {
 		t.Fatalf("applied %v to a grant of a Volume being deleted", h.applies())
@@ -524,8 +579,8 @@ func TestGrantWaitsForItsEndpoint(t *testing.T) {
 	if err != nil || res.RequeueAfter != endpointsRetry {
 		t.Fatalf("Reconcile = %+v, %v; want a requeue after %v", res, err, endpointsRetry)
 	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
-		t.Fatalf("%d Publish calls while the endpoint is not ready", n)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != 0 {
+		t.Fatalf("%d Delegate calls while the endpoint is not ready", n)
 	}
 	// It only says so (see showEndpoint).
 	if n := len(h.applies()); n != 1 {
@@ -535,7 +590,7 @@ func TestGrantWaitsForItsEndpoint(t *testing.T) {
 
 func TestTerminatingGrantWithoutTheFinalizerIsLeftAlone(t *testing.T) {
 	// Another controller's finalizer keeps the grant; the volumeprovider never
-	// published it.
+	// delegated it.
 	va := deletingGrant()
 	va.Finalizers = []string{"example.com/other"}
 	h := newHarness(t, va)
@@ -545,10 +600,10 @@ func TestTerminatingGrantWithoutTheFinalizerIsLeftAlone(t *testing.T) {
 		t.Fatalf("Reconcile = %+v, %v; want nothing to do", res, err)
 	}
 	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Unpublish_FullMethodName); n != 0 {
-		t.Fatalf("%d Unpublish calls for a grant the volumeprovider never published", n)
+		t.Fatalf("%d Unpublish calls for a grant the volumeprovider never delegated", n)
 	}
 	if len(h.applies()) != 0 {
-		t.Fatalf("applied %v to a grant the volumeprovider never published", h.applies())
+		t.Fatalf("applied %v to a grant the volumeprovider never delegated", h.applies())
 	}
 }
 

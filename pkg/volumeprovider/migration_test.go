@@ -55,47 +55,13 @@ func TestPromoteOnConflict(t *testing.T) {
 // TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive drives the dual
 // hold of migration spec §3.3 and the promote of §3.7.4 on the fake backend.
 func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
-	vol := placedVolume()
-	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
-	class := standardClass()
-	class.Spec.LiveMigration = true
-	target := placedGrant()
-	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
-	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
-	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
-	target.Status.HostBinding = targetBinding
-	h := newHarness(t, vol, class, sourceGrant(), target, targetReport())
+	h, key := publishedTarget(t)
 	ctx := t.Context()
-	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
-		t.Fatal(err)
-	}
-	source := &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-1", VolumeId: "v-uid", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
-	if _, err := h.backend.Publish(ctx, source); err != nil {
-		t.Fatal(err)
-	}
-	lastStatus := func() *runtimeac.VolumeAttachmentApplyConfiguration {
-		applies := h.applies()
-		for i := len(applies) - 1; i >= 0; i-- {
-			if va, ok := applies[i].(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Status != nil {
-				return va
-			}
-		}
-		return nil
-	}
-	key := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}}
-
-	if _, err := h.grants.Reconcile(ctx, key); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	got := lastStatus()
-	if got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonMigrationTarget || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
-		t.Fatalf("a target publication: %+v", got)
-	}
-	if !h.backend.Usable("va-1") || !h.backend.Usable("va-2") {
+	if !h.backend.Usable(sourceID) || !h.backend.Usable(targetID) {
 		t.Fatal("source and target both hold the volume: the dual hold")
 	}
-	asTarget := got.Status.Authorization
-	if asTarget == nil || *asTarget.BindingRevision != 1 || h.backend.Authorization("va-2").GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+	asTarget := h.lastGrantStatus().Status.Authorization
+	if asTarget == nil || *asTarget.BindingRevision != 1 || h.backend.Authorization(targetID).GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		t.Fatalf("the target's authorization %+v, want one of its binding, held as a target", asTarget)
 	}
 
@@ -120,51 +86,44 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 2 {
 		t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 	}
-	got = lastStatus()
-	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
+	got := h.lastGrantStatus()
+	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 3 || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
 		t.Fatalf("after the promote: %+v", got)
 	}
 	if a := got.Status.Authorization; a == nil || *a.BindingRevision != 1 || string(a.Credential) != string(asTarget.Credential) {
 		t.Fatalf("the promote changed the authorization: %+v, want %+v", a, asTarget)
 	}
-	if _, err := h.backend.Publish(ctx, source); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
+	if _, err := asCell(h.calls).Publish(ofAssignment(t), sourcePublish); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
 		t.Fatalf("a Publish at the old epoch after the promote: %v, want STALE_EPOCH", err)
 	}
 }
 
 // targetBinding is the binding of the target's grant in these tests, and
 // targetReport the pool's report of its host.
-var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid", Generation: "x"}, InstanceUID: "test-instance-uid", MachineEpoch: 5}
+var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid", Generation: "x"}, InstanceUID: "web.e3", MachineEpoch: 5}
 
 func targetReport() *runtimev1alpha1.HostProviderStatus {
 	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-a-uid", "h2-uid", runtimev1alpha1.ProviderVolumePool, "")},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: targetBinding.HostRef, Addresses: []string{"192.0.2.2"}}}
 }
 
-// publishedTarget is a harness holding web.e2.root, a grant published as the
-// live migration target of web.e1.root's volume at epoch 2, with the source
-// va-1 active at epoch 1. It returns the harness and the target's key.
+// sourceID and targetID are the ids of a live migration within cell-a, from the execution
+// at epoch 2 to the one at epoch 3.
+const sourceID, targetID = "va-uid.2", "va-uid.3"
+
+// publishedTarget is a harness in cell-a holding web.e3.root, a grant published as the
+// live migration target of web.e2.root's volume, with the source active. It returns the
+// harness and the target's key.
 func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
 	t.Helper()
-	vol := placedVolume()
-	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
-	class := standardClass()
-	class.Spec.LiveMigration = true
-	target := placedGrant()
-	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
-	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
-	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
-	target.Status.HostBinding = targetBinding
-	h := newHarness(t, vol, class, sourceGrant(), target, targetReport())
-	ctx := t.Context()
-	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+	target := heldBy(execution(3), targetBinding)
+	target.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
+	h := newHarness(t, execution(2), target, targetReport()).inCell(t)
+	if _, err := asCell(h.calls).Publish(ofAssignment(t), sourcePublish); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.backend.Publish(ctx, sourcePublish); err != nil {
-		t.Fatal(err)
-	}
-	key := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e2.root"}}
-	if _, err := h.grants.Reconcile(ctx, key); err != nil {
+	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(target)}
+	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	if got := h.lastGrantStatus(); got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonMigrationTarget {
@@ -173,15 +132,8 @@ func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
 	return h, key
 }
 
-// sourceGrant is the grant sourcePublish is of.
-func sourceGrant() *runtimev1alpha1.VolumeAttachment {
-	va := placedGrant()
-	va.UID = "va-1"
-	return va
-}
-
 // sourcePublish is the source's publication in publishedTarget.
-var sourcePublish = &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-1", VolumeId: "v-uid", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
+var sourcePublish = &volumeruntimev1alpha1.PublishRequest{AttachmentId: sourceID, VolumeId: "v-uid", Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}
 
 // lastGrantStatus returns the last VolumeAttachment status apply.
 func (h *harness) lastGrantStatus() *runtimeac.VolumeAttachmentApplyConfiguration {
@@ -230,9 +182,9 @@ func TestFlippedTargetIsPromotedWhateverItsReadyShows(t *testing.T) {
 		t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 	}
 	got := h.lastGrantStatus()
-	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 ||
+	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 3 ||
 		*got.Status.Conditions[0].Status != metav1.ConditionTrue || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
-		t.Fatalf("after the flip: %+v, want Ready=True/Ready, promotedEpoch 2", got)
+		t.Fatalf("after the flip: %+v, want Ready=True/Ready, promotedEpoch 3", got)
 	}
 }
 
@@ -270,14 +222,14 @@ func TestPromotedEpochSurvivesAFailedPublish(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, key := publishedTarget(t)
 			h.flip(t, key, grantedAsTarget())
-			h.grants.volumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(&promoteThenFail{countingConn: h.calls, err: tc.err})
+			h.grants.volumes = asCell(&promoteThenFail{countingConn: h.calls, err: tc.err})
 			_, _ = h.grants.Reconcile(t.Context(), key)
 			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 2 {
 				t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 			}
 			got := h.lastGrantStatus()
-			if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != tc.reason {
-				t.Fatalf("after the failed Publish: %+v, want Ready reason %s and promotedEpoch 2", got, tc.reason)
+			if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 3 || *got.Status.Conditions[0].Reason != tc.reason {
+				t.Fatalf("after the failed Publish: %+v, want Ready reason %s and promotedEpoch 3", got, tc.reason)
 			}
 			if got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
 				t.Fatalf("the failed pass dropped liveMigration: %+v", got.Status)
@@ -286,37 +238,27 @@ func TestPromotedEpochSurvivesAFailedPublish(t *testing.T) {
 	}
 }
 
-// TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch: an ACTIVE Publish
-// that conflicts because another holder is the target at the grant's epoch
-// tries a Promote, which finds nothing of the grant's to promote: the grant
-// reports the Publish's Conflict, not the Promote's NotFound as a lost
-// volume, and claims no promote.
+// TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch: an ACTIVE Publish that conflicts
+// for another reason than a target of its own tries a Promote, which finds nothing of the
+// grant's to promote: the grant reports the Publish's Conflict, not the Promote's
+// NotFound as a lost volume, and claims no promote.
 func TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch(t *testing.T) {
-	h, _ := publishedTarget(t)
-	other := placedGrant()
-	other.Name, other.UID, other.Spec.InstanceName, other.Spec.Epoch = "web.e3.root", "va-3", "web.e3", 2
-	other.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
-	if err := h.grants.Create(t.Context(), other); err != nil {
-		t.Fatal(err)
-	}
-	other.Status.HostBinding = targetBinding
-	if err := h.grants.Status().Update(t.Context(), other); err != nil {
-		t.Fatal(err)
-	}
-	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}
-	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
+	va := heldBy(execution(3), targetBinding)
+	h := newHarness(t, va, targetReport()).inCell(t)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName, eristatus.Conflict("taken"))
+	if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(va)}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	got := h.lastGrantStatus()
-	if got == nil || *got.Name != "web.e3.root" || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonConflict || got.Status.PromotedEpoch != nil {
-		t.Fatalf("got %+v, want Ready=False/Conflict and no promotedEpoch", got)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
+		t.Fatalf("%d Promote calls, want one", n)
 	}
-	if !h.backend.Usable("va-1") || !h.backend.Usable("va-2") {
-		t.Fatal("the source and the target still hold the volume")
+	got := h.lastGrantStatus()
+	if got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonConflict || got.Status.PromotedEpoch != nil {
+		t.Fatalf("got %+v, want Ready=False/Conflict and no promotedEpoch", got)
 	}
 }
 
-// activeGrant is a harness holding placedGrant, Active at epoch 1 and
+// activeGrant is a harness holding placedGrant,
 // showing liveMigration shown, of a created Volume of a class whose
 // liveMigration is class.
 func activeGrant(t *testing.T, class, shown bool) *harness {
@@ -353,20 +295,6 @@ func TestGrantLiveMigrationIsItsClass(t *testing.T) {
 	}
 }
 
-// TestFailedGrantWritesItsClassLiveMigration: a failed Publish writes the
-// liveMigration its class says, not the one the grant shows.
-func TestFailedGrantWritesItsClassLiveMigration(t *testing.T) {
-	h := activeGrant(t, true, false)
-	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName, status.Error(codes.InvalidArgument, "bad"))
-	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	got := h.lastGrantStatus()
-	if got == nil || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonInvalid || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
-		t.Fatalf("got %+v, want Ready=False/Invalid with the class's liveMigration", got)
-	}
-}
-
 // TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead: a class read that
 // fails other than NotFound keeps the liveMigration the grant shows, and
 // the pass is retried; a class that is gone does not allow it.
@@ -382,7 +310,7 @@ func TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead(t *testing.T) {
 		t.Fatal("a pass that could not read the class is not retried")
 	}
 	if got := h.lastGrantStatus(); got == nil || got.Status.LiveMigration == nil || !*got.Status.LiveMigration {
-		t.Fatalf("got %+v, want the grant published with the liveMigration it shows", got)
+		t.Fatalf("got %+v, want the grant delegated with the liveMigration it shows", got)
 	}
 
 	h = activeGrant(t, false, true)
@@ -474,10 +402,9 @@ func TestGrantLiveMigrationNeedsTheWriterHandoff(t *testing.T) {
 // host scheduler labels the grant. No host is authorized before it holds the
 // grant for that binding, as only then it says that it let go.
 func TestCellAuthorizesOnlyAHeldGrant(t *testing.T) {
-	va := placedGrant()
-	va.Status.HostBinding = targetBinding
-	h := newHarness(t, va, targetReport())
-	h.grants.inCell = true
+	va := execution(3)
+	va.Finalizers, va.Status.HostBinding = nil, targetBinding
+	h := newHarness(t, va, targetReport()).inCell(t)
 	va.Spec.StorageProviderRef = &runtimev1alpha1.StorageProviderReference{Name: h.grants.pool} // a cell has no VolumePool
 	calls := func() int { return h.calls.count(volumeruntimev1alpha1.VolumeRuntime_AuthorizeHost_FullMethodName) }
 	host := targetBinding.HostRef
@@ -492,12 +419,12 @@ func TestCellAuthorizesOnlyAHeldGrant(t *testing.T) {
 		"held for an earlier incarnation": func() { label(host.Name, "earlier", runtimev1alpha1.FinalizerComputelet) },
 	} {
 		set()
-		if got, err := h.grants.authorize(t.Context(), va); err != nil || got.granted != nil || got.condition != nil || calls() != 0 {
+		if got, err := h.grants.authorize(ofAssignment(t), va); err != nil || got.granted != nil || got.condition != nil || calls() != 0 {
 			t.Fatalf("%s: %+v, %v after %d calls, want nothing asked", name, got, err, calls())
 		}
 	}
 	label(host.Name, host.UID, runtimev1alpha1.FinalizerComputelet)
-	if got, err := h.grants.authorize(t.Context(), va); calls() != 1 {
+	if got, err := h.grants.authorize(ofAssignment(t), va); calls() != 1 {
 		t.Fatalf("held: %+v, %v after %d calls, want one", got.condition, err, calls())
 	}
 }
@@ -506,12 +433,11 @@ func TestCellAuthorizesOnlyAHeldGrant(t *testing.T) {
 // one without a cell has none. It is refused as one whose host has no report
 // yet, which every pass tries again, and granted once it names the cell.
 func TestAuthorizeWithoutACell(t *testing.T) {
-	va := placedGrant()
-	va.Status.HostBinding = targetBinding
-	h := newHarness(t, va, targetReport())
+	va := heldBy(execution(3), targetBinding)
+	h := newHarness(t, va, targetReport()).inCell(t)
 	cell := va.Spec.CellRef
 	va.Spec.CellRef = nil
-	got, err := h.grants.authorize(t.Context(), va)
+	got, err := h.grants.authorize(ofAssignment(t), va)
 	if err != nil || got.granted != nil || got.condition == nil || got.condition.Reason != runtimev1alpha1.ReasonProviderNotReady {
 		t.Fatalf("without a cell: %+v, %v, want %s", got, err, runtimev1alpha1.ReasonProviderNotReady)
 	}

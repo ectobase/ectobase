@@ -175,8 +175,8 @@ func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (
 }
 
 // done returns err, the answer to a call for f, unless it says that nothing is
-// left to do: NotFound for an undelegated Machine, and in a cell that the
-// delegation is over (cellconn.Over). For a delegated Machine NotFound says
+// left to do: NotFound for a Fence that names no assignment, and in a cell that the
+// delegation is over (cellconn.Over). For one that names an assignment NotFound says
 // nothing, as the NetworkRuntime creates the record it does not have (M5
 // contracts, 1.2).
 func (r *fenceReconciler) done(f *runtimev1alpha1.Fence, err error) error {

@@ -37,14 +37,15 @@ import (
 // backend's to decide, and one that comes too early is asked for again.
 const grantWorkers = 16
 
-// grantReconciler constrains, publishes and unpublishes the VolumeAttachments
-// of the Volumes placed on its pool, and delegates those of assignments.
+// grantReconciler serves the VolumeAttachments of the Volumes placed on its pool: in
+// central it constrains and delegates the base grants of assignments, and in a cell it
+// publishes and unpublishes those of executions.
 type grantReconciler struct {
 	client.Client
 	// inCell: the reconciler serves a cell, and volumes is a cellconn.Conn. It
 	// is a property of the connection, never of an object. A cell's side serves
 	// the grants of the cell's own executions and nothing else, central's side
-	// every other (see ours).
+	// the base grants of assignments (see ours).
 	inCell bool
 	// reader reads past the cache: dropping the finalizer re-reads a grant
 	// the patch found changed (see setFinalizer).
@@ -64,24 +65,19 @@ type grantReconciler struct {
 // Reconcile drives one VolumeAttachment (spec §5):
 //   - while the endpoint fails its check, only say so on a grant that is not
 //     Ready yet (see showEndpoint)
-//   - wait while its Volume is not Available, is being deleted, or is
-//     another incarnation than the one its volume-uid label names
-//   - constrain it to the pool's reachability while it is not placed
-//   - once placed: add the finalizer, Publish, and write the connection as
-//     its context with phase Ready. Every reconcile publishes again; ERI
-//     calls are idempotent.
-//   - once its cell committed it to a host (status.hostBinding): AuthorizeHost
-//     for that binding, and write the answer as its authorization and
-//     Authorized condition (see authorize)
+//   - an assignment's, in central: wait while its Volume is not Available, is being
+//     deleted, or is another incarnation than the one its volume-uid label names;
+//     constrain it to the pool's reachability while it is not placed; once placed, add
+//     the finalizer and delegate it to its cell (see delegate)
+//   - an execution's, in its cell: Publish, and write the connection as its context with
+//     phase Ready. Every reconcile publishes again; ERI calls are idempotent. It has its
+//     finalizer, its Volume and its placement from its create. Once the cell committed it
+//     to a host (status.hostBinding): AuthorizeHost for that binding, and write the answer
+//     as its authorization and Authorized condition (see authorize)
 //   - on delete, once no other finalizer holds it (see foreignFinalizers), or
 //     its cell cut its lost host off (see lostHostCutOff), or it is the source of a
 //     live migration that was cut off at the handover (see showCutOff): Unpublish
 //     with the same ids and epoch, then drop the finalizer
-//
-// An assignment's grant is delegated instead of published (see delegate). In
-// a cell a grant has its finalizer, its Volume and its placement from its
-// create: it is published and authorized as above, and never constrained or
-// promoted.
 //
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -157,13 +153,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, nil
 	}
 	facts, classErr := r.liveMigration(ctx, va, vol)
-	var result ctrl.Result
-	var err error
-	if va.Spec.Delegation != nil {
-		result, err = r.delegate(ctx, va, facts)
-	} else {
-		result, err = r.grant(ctx, va, facts)
-	}
+	result, err := r.delegate(ctx, va, facts)
 	if err == nil && classErr != nil {
 		// The pass kept the liveMigration va shows: read the class again.
 		return ctrl.Result{}, classErr
@@ -172,9 +162,12 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // ours reports whether va is this side's: in a cell the grants of its
-// executions, in central all but those. Any other gets no call and no status.
+// executions, in central those of assignments. Any other gets no call and no status.
 func (r *grantReconciler) ours(va *runtimev1alpha1.VolumeAttachment) bool {
-	return r.inCell == (va.Spec.AssignmentRef != nil)
+	if r.inCell {
+		return va.Spec.AssignmentRef != nil
+	}
+	return va.Spec.Delegation != nil
 }
 
 // showEndpoint says on va, a grant that is not Ready yet, why it does not
@@ -218,24 +211,9 @@ func (r *grantReconciler) showEndpoint(ctx context.Context, va *runtimev1alpha1.
 	return r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, show, facts)
 }
 
-// grant constrains or publishes va, a grant not held of an Available
-// Volume, and writes facts with what it finds (see Reconcile).
+// grant publishes va, an execution's grant that is not held, and writes facts with
+// what it finds (see Reconcile).
 func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts grantFacts) (ctrl.Result, error) {
-	if va.Spec.CellRef == nil {
-		// Constrain, without overwriting a later phase.
-		phase := runtimev1alpha1.GrantPhaseConstrained
-		if va.Status.Phase == runtimev1alpha1.GrantPhaseReady {
-			phase = runtimev1alpha1.GrantPhaseReady
-		}
-		return ctrl.Result{}, r.setStatus(ctx, va, phase, va.Status.Context, pendingPlacement(), facts)
-	}
-
-	// The finalizer keeps the grant until it is unpublished: it must be on
-	// before the first Publish, so a grant that is gone stops here with
-	// nothing published.
-	if err := setFinalizer(ctx, r.Client, r.reader, va, true); err != nil {
-		return ctrl.Result{}, err
-	}
 	// Publish in the grant's mode: MIGRATION_TARGET holds the volume next to
 	// its active holder (the dual hold of migration spec §3.3).
 	pub, err := PublishRequest(va)
@@ -388,11 +366,11 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 //     grant is Ready, and False/IntegrityIncident before: no host is chosen
 //     until it is
 //   - transient: requeue with backoff, conditions unchanged
-//   - Superseded: Ready=False/Superseded, and no more Publish (recovery is
-//     the next slice's); Unpublish still runs on delete. A grant bound to a
-//     host is no longer Authorized, with the same reason
+//   - a refusal of the cell's authority, a superseded epoch above all: see
+//     refusedInCell. Unpublish still runs on delete
 //   - Conflict: Ready=False/Conflict, retried after the resync interval
-//   - Invalid: Ready=False/Invalid, held until the generation changes
+//   - Invalid: Ready=False/Invalid, retried after the resync interval, as the cause may
+//     be the provider's configuration
 //   - NotFound: the backend lost the Volume. Ready=False/VolumeLost, retried
 //     after the resync interval; the Volume reports it too.
 //
@@ -405,10 +383,8 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if phase == "" {
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
-	if r.inCell {
-		if refused, ok := cellconn.RefusalOf(err); ok {
-			return r.refusedInCell(ctx, va, refused, err, facts)
-		}
+	if refused, ok := cellconn.RefusalOf(err); ok {
+		return r.refusedInCell(ctx, va, refused, err, facts)
 	}
 	if VolumeLost(err) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
@@ -432,14 +408,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		}
 		return ctrl.Result{}, err
 	}
-	var result ctrl.Result
-	if outcome == computelet.Conflict || r.inCell {
-		result.RequeueAfter = r.resync
-	}
-	if outcome == computelet.Superseded && va.Status.HostBinding != nil {
-		facts.authorization = refusal(va, outcome.Reason(), err.Error())
-	}
-	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
+	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
 }
 
 // setFacts writes facts if va shows others, and leaves the rest as it is.
@@ -457,9 +426,7 @@ func (r *grantReconciler) setFacts(ctx context.Context, va *runtimev1alpha1.Volu
 
 // release unpublishes va with the ids and epoch it was published with, then
 // drops the finalizer. Cleanup verbs never fail on staleness, so a
-// superseded grant is released too; ERI NotFound counts as done. A grant
-// whose ids are missing had nothing published under them: it is logged and
-// let go.
+// superseded grant is released too; ERI NotFound counts as done.
 //
 // A backend that needs the word of va's host refuses while it is missing, or
 // UNSURE: Ready says so, with the host's name, and the grant and its Volume
@@ -470,12 +437,11 @@ func (r *grantReconciler) setFacts(ctx context.Context, va *runtimev1alpha1.Volu
 // source ended: that is looked up by this grant (see endedAs), and without it
 // the guest would lose its memory.
 //
-// A delegated Machine's grant goes only on an answer of the backend, whatever
+// A grant goes only on an answer of the backend, whatever
 // is wrong with it: central takes its finalizer's absence for the end of the
 // delegation, and the cell for the release of the holder. In a cell the end of
 // the delegation is such an answer (see cellconn.Over).
 func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (ctrl.Result, error) {
-	delegated := va.Spec.Delegation != nil || r.inCell
 	unpub, err := UnpublishRequest(va)
 	if err == nil {
 		_, err = eriCall(ctx, r.callTimeout, r.volumes.Unpublish, unpub)
@@ -487,14 +453,8 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 	case err == nil:
 	case r.inCell && cutOffAtHandover(va):
 		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err) // what va says must stay
-	case delegated:
-		return r.showRefusal(ctx, va, fmt.Errorf("unpublishing: %w", err))
-	case errors.Is(err, computelet.ErrInvalid):
-		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
-	case releaseMissing(err) || releaseUnsure(err):
-		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, notReady(RefusalReason(err), err.Error()), factsOf(va))
 	default:
-		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err)
+		return r.showRefusal(ctx, va, fmt.Errorf("unpublishing: %w", err))
 	}
 	if awaited, err := r.awaitedByTarget(ctx, va); err != nil || awaited {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, err

@@ -40,6 +40,8 @@ type backends struct {
 	network             *fake.NetworkRuntime
 	calls               *recorder
 	hooks               *hooks
+	// callTimeout is how long the libraries wait for an answer.
+	callTimeout time.Duration
 
 	volumeConn, networkConn grpc.ClientConnInterface
 	rawVolumes              volumeruntimev1alpha1.VolumeRuntimeClient
@@ -49,7 +51,7 @@ type backends struct {
 func newBackends() *backends {
 	id := short()
 	b := &backends{pool: "pool-" + id, plugin: "net-" + id, class: "class-" + id,
-		volumes: fake.NewVolumeRuntime(), network: fake.NewNetworkRuntime(), calls: &recorder{}, hooks: &hooks{}}
+		volumes: fake.NewVolumeRuntime(), network: fake.NewNetworkRuntime(), calls: &recorder{}, hooks: &hooks{}, callTimeout: 5 * time.Second}
 	b.volumeConn, b.networkConn = fake.Serve(GinkgoT(), b.volumes.Register), fake.Serve(GinkgoT(), b.network.Register)
 	b.rawVolumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(b.volumeConn)
 	b.rawNetwork = networkruntimev1alpha1.NewNetworkRuntimeClient(b.networkConn)
@@ -117,11 +119,11 @@ func (b *backends) start(via *proxy, links ...link) (stop func()) {
 		ofPool, ofPlugin = cells(b.volumeEnforcer(), links), cells(b.plugin, links)
 	}
 	vp, err := volumeprovider.New(volumeprovider.Options{Pool: b.pool, Provisioner: b.class + ".storage.ectobase.dev", Capacity: resource.MustParse("100Gi"),
-		ReachableFrom: &metav1.LabelSelector{}, Config: volumes, VolumeRuntime: b.calls.over(b.volumeConn), ResyncInterval: time.Second, CallTimeout: 5 * time.Second,
+		ReachableFrom: &metav1.LabelSelector{}, Config: volumes, VolumeRuntime: b.calls.over(b.volumeConn), ResyncInterval: time.Second, CallTimeout: b.callTimeout,
 		LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: ofPool})
 	Expect(err).NotTo(HaveOccurred())
 	np, err := networkprovider.New(networkprovider.Options{Plugin: b.plugin, Hooks: b.hooks, Config: network, NetworkRuntime: b.calls.over(b.networkConn),
-		ResyncInterval: time.Second, CallTimeout: 5 * time.Second, LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: ofPlugin})
+		ResyncInterval: time.Second, CallTimeout: b.callTimeout, LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: ofPlugin})
 	Expect(err).NotTo(HaveOccurred())
 
 	pctx, cancel := context.WithCancel(context.Background())

@@ -130,8 +130,7 @@ func TestHeld(t *testing.T) {
 		{"above its delegation's range", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonDelegatedRangeExceeded, 3), true},
 		{"no delegation yet", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonNotDelegated, 3), false},
 		{"another delegation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonDelegatedToAnother, 3), false},
-		{"Invalid at the current generation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 3), true},
-		{"Invalid at an earlier generation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 2), false},
+		{"Invalid", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 3), false},
 		{"Pending", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 3), false},
 	} {
 		va.Status.Conditions = tc.conditions

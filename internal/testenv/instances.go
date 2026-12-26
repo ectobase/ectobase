@@ -6,6 +6,7 @@ package testenv
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/onsi/gomega"
@@ -52,6 +53,36 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name string
 		gomega.Expect(c.Update(ctx, inst)).To(gomega.Succeed())
 	}
 	return inst.UID
+}
+
+// NewAssignment creates the assignment namespace/name (<machine>.e<epoch>, class "small")
+// on central, committed to cell unless that is nil, with subjects on its record, and
+// returns its UID. A base grant is created only for a subject on record (central's
+// GrantAssignment admission).
+func NewAssignment(ctx context.Context, c client.Client, namespace, name string, cell *runtimev1alpha1.CellObjectReference, subjects runtimev1alpha1.DelegatedSubjects) types.UID {
+	machine, number, _ := strings.Cut(name, ".e")
+	epoch, err := strconv.ParseInt(number, 10, 64)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "the name of assignment %s", name)
+	asg := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Finalizers: []string{runtimev1alpha1.FinalizerDelegation}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)},
+			Epoch:      epoch,
+			Role:       runtimev1alpha1.RoleAssignment,
+			CellRef:    cell,
+			Delegation: DelegatedRange(epoch),
+			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
+		},
+	}
+	gomega.Expect(c.Create(ctx, asg)).To(gomega.Succeed())
+	asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing, Subjects: &subjects}
+	gomega.Expect(c.Status().Update(ctx, asg)).To(gomega.Succeed())
+	return asg.UID
+}
+
+// DelegatedRange is the range of a base grant at epoch.
+func DelegatedRange(epoch int64) *runtimev1alpha1.EpochDelegation {
+	return &runtimev1alpha1.EpochDelegation{UpToEpoch: epoch + runtimev1alpha1.DelegatedEpochs}
 }
 
 // Bind binds the existing instance copy inst to the current incarnation of

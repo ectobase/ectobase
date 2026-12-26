@@ -54,10 +54,10 @@ func delegatedReady() metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady, Message: "the volume is delegated to the assignment's cell"}
 }
 
-// showRefusal shows on va, a delegated Machine's grant, why its Delegate, or
-// the release of either kind, was refused, and repeats the call after the
+// showRefusal shows on va why its Delegate, or the release of either kind, was refused, and repeats the call after the
 // resync interval (a final refusal of a Delegate holds the grant, see
-// HeldGrant). A call without an answer shows nothing.
+// HeldGrant). A call without an answer shows nothing. The volume that the backend does
+// not have shows as lost, as its Volume reads (see lostGrant).
 func (r *grantReconciler) showRefusal(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, err error) (ctrl.Result, error) {
 	result := ctrl.Result{RequeueAfter: r.resync}
 	refused, answered := cellconn.DelegateRefusal(err)
@@ -69,7 +69,11 @@ func (r *grantReconciler) showRefusal(ctx context.Context, va *runtimev1alpha1.V
 	if va.Spec.Delegation != nil {
 		facts.delegated = cellconn.Delegated(facts.delegated, va.Generation, metav1.ConditionFalse, refused.Reason, err.Error())
 	}
-	return result, r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, notReady(refused.Reason, err.Error()), facts)
+	reason := refused.Reason
+	if VolumeLost(err) {
+		reason = ReasonVolumeLost
+	}
+	return result, r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, notReady(reason, err.Error()), facts)
 }
 
 // refusedInCell reacts to a refusal of a call for va, an execution's grant

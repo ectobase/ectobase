@@ -117,8 +117,8 @@ func Delegated(prev *metav1.Condition, generation int64, status metav1.Condition
 
 // FenceRefusal is the message f's entry is Failed with after err, the refusal
 // of a call for a delegated subject, or "" if err is none (M5 contracts,
-// section 8). It may end: f is tried again after the resync interval. Of an
-// undelegated Machine's Fence only DELEGATED_RANGE_NOT_COVERED is one.
+// section 8). It may end: f is tried again after the resync interval. Of a
+// Fence that names no assignment only DELEGATED_RANGE_NOT_COVERED is one.
 func FenceRefusal(f *runtimev1alpha1.Fence, what string, err error) string {
 	if end, ok := eristatus.DelegatedUpToEpoch(err); ok && eristatus.Reason(err) == eristatus.ReasonDelegatedRangeNotCovered {
 		return fmt.Sprintf("%s: %s: the active delegation reaches epoch %d: %v", runtimev1alpha1.ReasonDelegatedRangeNotCovered, what, end, err)

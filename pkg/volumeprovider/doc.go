@@ -5,10 +5,9 @@
 // ERI VolumeRuntime. Against central:
 //   - it reports the pool's classes, capacity and reachability
 //   - it provisions, expands and deletes the Volumes placed on the pool
-//   - it constrains, publishes and unpublishes their VolumeAttachments
 //   - it enforces the Fences that name its pool, fencing their volumes at
 //     the backend (recovery spec §6)
-//   - it delegates the epochs of a base grant to the assignment's cell
+//   - it constrains the base grant of an assignment, delegates its epochs to the cell
 //     (Delegate), and ends the delegation with the grant's release or a Fence of
 //     the whole range. The backend has to declare eri.ectobase.dev/delegation, or it
 //     fails its check

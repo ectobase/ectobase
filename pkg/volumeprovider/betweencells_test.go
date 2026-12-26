@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -41,6 +42,7 @@ type betweenCells struct {
 	client.Client
 	t       *testing.T
 	backend *fake.VolumeRuntime
+	calls   *countingConn
 	central *grantReconciler
 	fences  *fenceReconciler
 	cells   map[string]*grantReconciler
@@ -69,11 +71,12 @@ func newBetweenCells(t *testing.T) *betweenCells {
 					return storeApply(ctx, c, obj)
 				},
 			}).Build()}
-	conn, eps := fake.Serve(t, b.backend.Register), &endpoints{}
+	b.calls = &countingConn{ClientConnInterface: fake.Serve(t, b.backend.Register)}
+	eps := &endpoints{}
 	eps.record(true, capabilities)
 	side := grantReconciler{
 		Client: b, reader: b, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout, handoverDeadline: DefaultHandoverDeadline,
-		eps: eps, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(conn),
+		eps: eps, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(b.calls),
 	}
 	b.central = &side
 	b.fences = &fenceReconciler{Client: b, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout, eps: eps, volumes: side.volumes}
@@ -81,7 +84,7 @@ func newBetweenCells(t *testing.T) *betweenCells {
 		cell := providercell.Cell{Name: name, UID: types.UID(name + "-uid"), HostRanges: []netip.Prefix{netip.MustParsePrefix(fmt.Sprintf("192.0.2.%d/28", 16*i))}}
 		b.cells[name] = &grantReconciler{
 			Client: b, reader: b, pool: testPool, resync: DefaultResyncInterval, callTimeout: DefaultCallTimeout, handoverDeadline: DefaultHandoverDeadline,
-			eps: eps, inCell: true, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cell, conn)),
+			eps: eps, inCell: true, volumes: volumeruntimev1alpha1.NewVolumeRuntimeClient(cellconn.Conn(cell, b.calls)),
 		}
 	}
 	if _, err := side.volumes.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
@@ -90,8 +93,9 @@ func newBetweenCells(t *testing.T) *betweenCells {
 	return b
 }
 
-// storeApply stores what the library applies: a finalizer, or the whole of its status. The
-// fake client knows no schema of these types, and would empty their other fields.
+// storeApply stores what the library applies: a finalizer, or the whole of its status, if
+// the object is still as the library read it. The fake client knows no schema of these
+// types, and would empty their other fields.
 func storeApply(ctx context.Context, c client.Client, obj runtime.ApplyConfiguration) error {
 	convert := func(from, to any) error {
 		raw, err := json.Marshal(from)
@@ -106,6 +110,10 @@ func storeApply(ctx context.Context, c client.Client, obj runtime.ApplyConfigura
 		if err := c.Get(ctx, client.ObjectKey{Namespace: *o.Namespace, Name: *o.Name}, va); err != nil {
 			return err
 		}
+		if o.ResourceVersion != nil && *o.ResourceVersion != va.ResourceVersion {
+			return errChanged
+		}
+		defer func() { o.ResourceVersion = &va.ResourceVersion }()
 		if o.Status == nil {
 			va.Finalizers = append(va.Finalizers, o.Finalizers...)
 			return c.Update(ctx, va)
@@ -179,21 +187,16 @@ func (b *betweenCells) run(base *runtimev1alpha1.VolumeAttachment, host, address
 	cell, ref := base.Spec.CellRef, runtimev1alpha1.HostReference{Name: host, UID: types.UID(host + "-uid"), Generation: "x-of-" + host}
 	va := placedGrant()
 	va.Namespace, va.Name, va.UID = cell.Name, base.Name+".1", types.UID("copy-of-"+base.Name)
-	va.Labels[runtimev1alpha1.LabelHost] = host
-	va.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: string(ref.UID)}
-	va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerComputelet}
-	va.Spec.CellRef, va.Spec.Epoch = cell, base.Spec.Epoch+1
+	va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+	va.Spec.CellRef, va.Spec.Epoch, va.Spec.Delegation = cell, base.Spec.Epoch+1, nil
 	va.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web", UID: base.Spec.InstanceUID, GrantUID: base.UID}
 	reason := runtimev1alpha1.ReasonReady
 	if from := base.Spec.Delegation.From; from != nil {
 		va.Spec.Mode, va.Spec.AssignmentRef.FromGrantUID, reason = runtimev1alpha1.GrantModeMigrationTarget, from.GrantUID, runtimev1alpha1.ReasonMigrationTarget
 	}
 	b.ok(b.Create(b.t.Context(), va))
-	va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: ref, InstanceUID: "i", MachineEpoch: va.Spec.Epoch}
-	b.ok(b.Status().Update(b.t.Context(), va))
-	b.ok(b.Create(b.t.Context(), &runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(cell.UID, ref.UID, runtimev1alpha1.ProviderVolumePool, "")},
-		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: ref, Addresses: []string{address}}}))
+	b.report(va, ref, address)
+	b.bind(va, 1, ref)
 	b.pass(b.cells[cell.Name], va)
 	b.expect(va, reason, "the cell published it")
 	if va.Status.Authorization == nil {
@@ -201,6 +204,27 @@ func (b *betweenCells) run(base *runtimev1alpha1.VolumeAttachment, host, address
 	}
 	b.ok(b.backend.Connect(va.BackendAttachmentID(), host, va.Status.Authorization.Credential))
 	return va
+}
+
+// report is what va's cell knows of host for the pool.
+func (b *betweenCells) report(va *runtimev1alpha1.VolumeAttachment, host runtimev1alpha1.HostReference, addresses ...string) *runtimev1alpha1.HostProviderStatus {
+	b.t.Helper()
+	r := &runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(va.Spec.CellRef.UID, host.UID, runtimev1alpha1.ProviderVolumePool, "")},
+		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: host, Addresses: addresses}}
+	b.ok(b.Create(b.t.Context(), r))
+	return r
+}
+
+// bind has va's cell bind it to host at revision, and that host hold it.
+func (b *betweenCells) bind(va *runtimev1alpha1.VolumeAttachment, revision int64, host runtimev1alpha1.HostReference) {
+	b.t.Helper()
+	va.Labels[runtimev1alpha1.LabelHost] = host.Name
+	va.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: string(host.UID)}
+	controllerutil.AddFinalizer(va, runtimev1alpha1.FinalizerComputelet)
+	b.ok(b.Update(b.t.Context(), va))
+	va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: host, InstanceUID: "i", MachineEpoch: 7}
+	b.ok(b.Status().Update(b.t.Context(), va))
 }
 
 // takeOver has the cell of va, a live migration's target, promote it.

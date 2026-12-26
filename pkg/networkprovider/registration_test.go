@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,7 +17,6 @@ import (
 
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,21 +28,11 @@ func machineUID(na *runtimev1alpha1.NetworkAttachment) types.UID {
 }
 
 var _ = Describe("a grant's registration", func() {
-	const active = runtimev1alpha1.GrantModeActive
-
 	// reregister deletes b's NetworkPlugin and registers it again.
 	reregister := func(b *backend) {
 		old := b.registration()
 		Expect(central.Delete(ctx, &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: b.plugin}})).To(Succeed())
 		Expect(b.registration()).NotTo(Equal(old))
-	}
-	// committed waits until na, bound, is committed.
-	committed := func(na *runtimev1alpha1.NetworkAttachment) {
-		GinkgoHelper()
-		Eventually(func(g Gomega) {
-			g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(na.Status.CommittedEpoch).To(Equal(na.Spec.Epoch))
-		}).Should(Succeed())
 	}
 	// refused waits until na shows that nobody serves it.
 	refused := func(na *runtimev1alpha1.NetworkAttachment, message ...any) {
@@ -81,24 +71,21 @@ var _ = Describe("a grant's registration", func() {
 		b := newBackend()
 		ns := newNamespace()
 		stop := b.run()
-		na := b.newGrant(ns, "web", 1, active, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
-		bind(na, "node-1")
-		committed(na)
+		na := b.newGrant(ns, "web", true)
+		delegated(na)
 		stop()
-		unplaced := b.newGrant(ns, "db", 1, active, false)
+		unplaced := b.newGrant(ns, "db", false)
 
 		By("another provider registered under the name, with a backend of its own")
 		reregister(b)
 		next := newBackend()
 		next.plugin = b.plugin
 		next.start()
-		ours := next.newGrant(ns, "new", 1, active, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, ours).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		delegated(next.newGrant(ns, "new", true))
 
 		refused(na, "remove the finalizer %s", runtimev1alpha1.FinalizerNetworkProvider)
 		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
-		Expect(na.Status.CommittedBinding).NotTo(BeNil(), "what the earlier provider committed stays on record")
+		Expect(meta.IsStatusConditionTrue(na.Status.Conditions, runtimev1alpha1.ConditionDelegated)).To(BeTrue(), "what the earlier provider delegated stays on record")
 		refused(unplaced, "belongs to the registration")
 		Expect(unplaced.Status.Phase).To(BeEmpty(), "a grant nobody constrained must not be placed")
 
@@ -117,7 +104,8 @@ var _ = Describe("a grant's registration", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 		Expect(next.hooks.preparedCount(na.UID)).To(BeZero())
 		Expect(next.hooks.releasedOnce(na.UID)).To(BeFalse())
-		for _, call := range []string{commitCall, networkruntimev1alpha1.NetworkRuntime_Promote_FullMethodName, withdrawCall, fenceCall} {
+		Expect(next.calls.count(delegateCall)).To(Equal(1), "of its own grant")
+		for _, call := range []string{withdrawCall, fenceCall} {
 			Expect(next.calls.count(call)).To(BeZero(), call)
 		}
 
@@ -130,40 +118,42 @@ var _ = Describe("a grant's registration", func() {
 		Eventually(enforcer(f, b.plugin)).Should(Equal(runtimev1alpha1.FenceEnforcerEnforced))
 	})
 
-	It("is read anew by a running provider: the commits of an earlier registration's grant stop", func() {
+	It("is read anew by a running provider: an earlier registration's grant is not withdrawn as it goes", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
-		na := b.newGrant(ns, "web", 1, active, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
-		bind(na, "node-1")
-		committed(na)
+		na := b.newGrant(ns, "web", true)
+		delegated(na)
 
 		reregister(b)
+		Expect(central.Delete(ctx, na)).To(Succeed())
 		refused(na, "remove the finalizer %s", runtimev1alpha1.FinalizerNetworkProvider)
-		commits := b.calls.count(commitCall)
-		Consistently(func() int { return b.calls.count(commitCall) }).WithTimeout(3 * time.Second).Should(Equal(commits))
+		Consistently(func(g Gomega) {
+			g.Expect(b.calls.count(withdrawCall)).To(BeZero())
+			g.Expect(b.network.Delegation(subject("web")).Ended).To(BeFalse())
+			g.Expect(b.hooks.releasedOnce(na.UID)).To(BeFalse())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
-	It("outlives a restart: the next process commits the grant again, and withdraws it as it goes", func() {
+	It("outlives a restart: the next process leaves the delegated grant as it is, and ends its delegation as it goes", func() {
 		b := newBackend()
 		ns := newNamespace()
 		stop := b.run()
-		na := b.newGrant(ns, "web", 1, active, true)
-		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
-		bind(na, "node-1")
-		committed(na)
+		na := b.newGrant(ns, "web", true)
+		delegated(na)
 		stop()
 
-		commits := b.calls.count(commitCall)
 		b.network.Restart()
 		b.start()
-		Eventually(func() int { return b.calls.count(commitCall) }).Should(BeNumerically(">", commits))
-		committed(na)
+		// A grant of its own shows that the next process works.
+		delegated(b.newGrant(ns, "db", true))
+		after := &runtimev1alpha1.NetworkAttachment{}
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), after)).To(Succeed())
+		Expect(after).To(Equal(na))
 		Expect(b.hooks.preparedCount(na.UID)).To(Equal(1))
 		Expect(central.Delete(ctx, na)).To(Succeed())
-		Eventually(func() error { return central.Get(ctx, client.ObjectKeyFromObject(na), na) }).ShouldNot(Succeed())
-		Expect(b.calls.count(withdrawCall)).To(BeNumerically(">", 0))
+		Eventually(func() error { return central.Get(ctx, client.ObjectKeyFromObject(na), na) }).Should(Satisfy(isNotFound))
+		Expect(b.network.Delegation(subject("web")).Ended).To(BeTrue())
 		Expect(b.hooks.releasedOnce(na.UID)).To(BeTrue())
 	})
 })

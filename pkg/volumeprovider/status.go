@@ -277,11 +277,10 @@ func ExpansionRefused(class string) string {
 
 // HeldGrant reports whether an earlier outcome stops the volumeprovider from
 // publishing or delegating va: its epoch is over (superseded, its delegation
-// ended, or above the delegation's range), or central found it invalid at its
-// current generation. A held grant is still unpublished on delete.
+// ended, or above the delegation's range). A held grant is still unpublished on delete.
 //
-// What a delegated Machine's grant got InvalidArgument for is asked again: its
-// spec never changes, and the cause may be the provider's configuration.
+// What it got InvalidArgument for is asked again: its spec never changes, and the cause
+// may be the provider's configuration.
 func HeldGrant(va *runtimev1alpha1.VolumeAttachment) bool {
 	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
 	if c == nil || c.Status != metav1.ConditionFalse {
@@ -290,8 +289,6 @@ func HeldGrant(va *runtimev1alpha1.VolumeAttachment) bool {
 	switch c.Reason {
 	case runtimev1alpha1.ReasonSuperseded, runtimev1alpha1.ReasonDelegationEnded, runtimev1alpha1.ReasonDelegatedRangeExceeded:
 		return true
-	case runtimev1alpha1.ReasonInvalid:
-		return c.ObservedGeneration == va.Generation && va.Spec.Delegation == nil && va.Spec.AssignmentRef == nil
 	default:
 		return false
 	}
