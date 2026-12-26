@@ -265,7 +265,6 @@ func TestPoolAndPlugin(t *testing.T) {
 		{"an operator registers another identity", admin, admission.Update, "", reregistered, pool, true},
 		{"the provider creates its pool", cephA, admission.Create, "", pool, nil, false},
 		{"an operator creates a pool", admin, admission.Create, "", pool, nil, true},
-		{"an operator creates a pool with a status", admin, admission.Create, "", withStatus, nil, false},
 		{"the provider deletes its pool", cephA, admission.Delete, "", nil, pool, false},
 		{"the plugin's provider reports Ready", evpn, admission.Update, "status", plugReady, plug, true},
 		{"another provider reports the plugin", cephA, admission.Update, "status", plugReady, plug, false},
@@ -452,7 +451,6 @@ func TestVolumeIntegrity(t *testing.T) {
 		{"an operator clears the restriction", admin, admission.Update, "status", vol, restricted, false},
 		{"the controller manager writes another condition", admin, admission.Update, "status", ready, vol, true},
 		{"another provider writes the volume's status", evpn, admission.Update, "status", ready, vol, false},
-		{"a Volume created restricted", admin, admission.Create, "", restricted, nil, false},
 	})
 }
 
@@ -465,9 +463,6 @@ func TestVolumeHolder(t *testing.T) {
 		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"},
 			Status: storage.VolumeStatus{VolumePoolRef: &storage.LocalObjectReference{Name: "ceph-a"}, AttachmentEpoch: epoch, Phase: phase}}
 	}
-	created := func(s storage.VolumeStatus) *storage.Volume {
-		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"}, Status: s}
-	}
 	was := with(3, storage.VolumePhasePending)
 	held := with(3, storage.VolumePhasePending)
 	held.Status.Holder = &storage.VolumeHolder{Name: "web", UID: "web-uid"}
@@ -478,15 +473,11 @@ func TestVolumeHolder(t *testing.T) {
 		{"the pool's provider sets a holder", cephA, admission.Update, "status", held, was, false},
 		{"the pool's provider clears the holder", cephA, admission.Update, "status", was, held, false},
 		{"the controller manager clears the holder", manager, admission.Update, "status", was, held, true},
-		{"a Volume created with a holder", admin, admission.Create, "", created(storage.VolumeStatus{Holder: held.Status.Holder}), nil, false},
 		{"the pool's provider writes its part", cephA, admission.Update, "status", with(3, storage.VolumePhaseAvailable), was, true},
 		{"the pool's provider raises the counter", cephA, admission.Update, "status", with(4, storage.VolumePhasePending), was, false},
 		{"the pool's provider drops the counter", cephA, admission.Update, "status", with(0, storage.VolumePhasePending), was, false},
 		{"the controller manager raises it", manager, admission.Update, "status", with(4, storage.VolumePhasePending), was, true},
-		{"a Volume created bare", manager, admission.Create, "", created(storage.VolumeStatus{}), nil, true},
-		{"a Volume created with a counter", admin, admission.Create, "", created(storage.VolumeStatus{AttachmentEpoch: 1}), nil, false},
-		{"a Volume created on a pool", admin, admission.Create, "", created(storage.VolumeStatus{VolumePoolRef: &storage.LocalObjectReference{Name: "ceph-a"}}), nil, false},
-		{"a Volume created with a handle", admin, admission.Create, "", created(storage.VolumeStatus{Handle: "h"}), nil, false},
+		{"a Volume created bare", manager, admission.Create, "", &storage.Volume{ObjectMeta: was.ObjectMeta}, nil, true},
 	})
 }
 

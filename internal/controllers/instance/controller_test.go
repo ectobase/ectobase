@@ -98,6 +98,25 @@ var _ = Describe("instance controller", func() {
 		Expect(owner).To(Equal(instance.EpochFieldManager), "the first epoch has a field manager of its own")
 	})
 
+	It("starts a Machine that is created with a forged status at its first epoch", func() {
+		m := f.started(func(m *computev1alpha1.Machine) {
+			m.Status = computev1alpha1.MachineStatus{Epoch: 7, DelegatedUpToEpoch: 1 << 40, ExecutionEpoch: 9, Host: "h", State: computev1alpha1.MachineStateRunning,
+				Migration: &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 8}}
+		})
+		Eventually(func(g Gomega) {
+			g.Expect(f.instanceAt(g, 1).Spec.Delegation).To(Equal(testenv.DelegatedRange(1)))
+			g.Expect(f.status(g, m).Epoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+		got := f.status(Default, m)
+		Expect(got.DelegatedUpToEpoch).To(Equal(testenv.DelegatedRange(1).UpToEpoch))
+		Expect(got.ExecutionEpoch).To(BeZero())
+		Expect(got.Host).To(BeEmpty())
+		Expect(got.Migration).To(BeNil())
+		l := &runtimev1alpha1.MachineInstanceList{}
+		Expect(k8sClient.List(ctx, l, client.InNamespace(f.ns.Name))).To(Succeed())
+		Expect(l.Items).To(HaveLen(1))
+	})
+
 	It("leaves fields owned by other managers untouched, and follows the Machine's power", func() {
 		m := f.started()
 		Expect(f.instanceAt(Default, 1).Spec.Power).To(Equal(runtimev1alpha1.PowerOn), "the default")

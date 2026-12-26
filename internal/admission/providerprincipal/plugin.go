@@ -32,8 +32,8 @@
 // It creates and deletes none and writes no spec. Beside the status it
 // changes of a grant and a Volume its own finalizer, and of its VolumePool the
 // labels, its topology. Of a Volume's status it leaves the holder and the epoch
-// counter alone, as they are central's. Nothing is created carrying a provider-owned fact, and a Volume
-// without any status. Who else writes a grant or a Volume (central's controllers, a
+// counter alone, as they are central's. Nothing is created carrying a provider-owned fact: the
+// apiserver drops the status of a create. Who else writes a grant or a Volume (central's controllers, a
 // cell's broker, an operator) is not decided here.
 //
 // Whose a grant is differs, as the libraries differ. A NetworkAttachment is the
@@ -495,17 +495,14 @@ func (w write) poolLabels(old, cur *storage.VolumePool) error {
 const beforeFirstApply = "before-first-apply"
 
 // createdBare: nothing is created carrying a provider-owned fact; the
-// provider writes it afterwards, as itself. A Volume has no status at all then,
-// so that no user sets where its epochs start, on which pool it is, or that it is ready.
+// provider writes it afterwards, as itself. The apiserver drops a status that is sent
+// with a create before this plugin sees it; so a Volume has none then, and no user sets
+// where its epochs start, on which pool it is, or that it is ready.
 func createdBare(cur runtime.Object) error {
 	switch c := cur.(type) {
 	case *runtimeapi.HostProviderStatus:
 		if !apiequality.Semantic.DeepEqual(c.Status, runtimeapi.HostProviderStatusStatus{}) {
 			return errors.New("a report is created without a status: its provider writes it")
-		}
-	case *storage.VolumePool:
-		if !apiequality.Semantic.DeepEqual(c.Status, storage.VolumePoolStatus{}) {
-			return errors.New("a VolumePool is created without a status: its provider writes it")
 		}
 	case *networking.NetworkPlugin:
 		if !apiequality.Semantic.DeepEqual(c.Status, networking.NetworkPluginStatus{}) {
@@ -517,10 +514,6 @@ func createdBare(cur runtime.Object) error {
 		}
 		if metav1.HasAnnotation(c.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed) {
 			return fmt.Errorf("a Fence is created without %s: an operator sets it, once the host is excluded", runtimev1alpha1.AnnotationHostExclusionConfirmed)
-		}
-	case *storage.Volume:
-		if !apiequality.Semantic.DeepEqual(c.Status, storage.VolumeStatus{}) {
-			return errors.New("a Volume is created without a status: central and its pool's provider write it")
 		}
 	}
 	return nil

@@ -91,7 +91,9 @@ func Main() int {
 
 	b := apiserver.NewBuilder(scheme).
 		WithComponentName(componentName).
-		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions)
+		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions).
+		// First, so that it holds for both servers whatever wraps the storage next.
+		WithStorageDecorator(dropCreateStatus(scheme))
 
 	switch m {
 	case modeCentral:
