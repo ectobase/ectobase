@@ -447,7 +447,7 @@ func TestExecutionsAreNoCopies(t *testing.T) {
 			AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "c-asg", GrantUID: "c-eth0"}}}
 	ref := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "u-cell"}
 	theirs := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e8", UID: "c-other", Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
-		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 8, Role: runtimev1alpha1.RoleActive, CellRef: ref}}
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 8, Role: runtimev1alpha1.RoleReservation, CellRef: ref}}
 	formerly := theirs.DeepCopy()
 	formerly.UID, formerly.Labels = "cell-other", map[string]string{runtimev1alpha1.LabelCentralUID: "c-other"}
 	for _, tt := range []struct {

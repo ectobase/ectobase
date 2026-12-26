@@ -265,7 +265,7 @@ func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host,
 // interface, unless it is one of the cell's own, being deleted, and either its provider
 // let go of it, or its delegation is Revoked (hostwatch.cutOff). Both are read here, not
 // taken from the hostwatch: old is the stored grant, and the assignment is read from etcd.
-// The broker releases a copy.
+// No host has a copy of the broker's, so none of these is held.
 //
 // The provider's finalizer is taken off by the provider alone (providerGrant), and off a
 // grant that a computelet holds only under a Complete Fence that covers it
@@ -296,7 +296,7 @@ func (p *Plugin) networkRelease(ctx context.Context, old *runtimeapi.NetworkAtta
 		}
 	}
 	return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("network grant %s stays held for its host, which never let go of the interface, until that is cut off: "+
-		"%s releases one of the cell's own once its provider let go of it, or its delegation is Revoked, and the broker a copy once central's grant is gone", old.Name, managerName))
+		"%s releases one of the cell's own once its provider let go of it, or its delegation is Revoked", old.Name, managerName))
 }
 
 // release admits the forced release (spec §5.4): the removal of the

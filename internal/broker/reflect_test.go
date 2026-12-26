@@ -46,8 +46,8 @@ func poolCopy(gen int64, conditions ...metav1.Condition) *runtimev1alpha1.Machin
 	}
 }
 
-func TestCentralStatusFirstDelivery(t *testing.T) {
-	assertJSON(t, CentralStatus(centralInstance(2), nil, later), `{
+func TestPlaceStatusFirstDelivery(t *testing.T) {
+	assertJSON(t, PlaceStatus(centralInstance(2), nil, nil, later), `{
 		"kind": "MachineInstance",
 		"apiVersion": "runtime.ectobase.dev/v1alpha1",
 		"metadata": {"name": "web.e1", "namespace": "tenant-a", "uid": "c-uid"},
@@ -59,21 +59,24 @@ func TestCentralStatusFirstDelivery(t *testing.T) {
 	}`)
 }
 
-func TestCentralStatusReflectsCurrentConditions(t *testing.T) {
+func TestPlaceStatusReflectsCurrentConditions(t *testing.T) {
 	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier))
 	copied := poolCopy(5,
 		cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 5, earlier),
-		cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 5, later))
+		cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionFalse, runtimev1alpha1.ReasonHostsLost, 5, later),
+		// Nothing runs at a place: these are not for central.
+		cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 5, later),
+		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later))
 
-	got := CentralStatus(central, copied, later)
+	got := PlaceStatus(central, copied, nil, later)
 	if got == nil {
-		t.Fatal("CentralStatus = nil, want a status")
+		t.Fatal("PlaceStatus = nil, want a status")
 	}
 	if *got.Status.Host != "host-1" || *got.Status.State != runtimev1alpha1.InstanceStateRunning {
 		t.Fatalf("host %q state %q, want host-1 Running", *got.Status.Host, *got.Status.State)
 	}
 	if len(got.Status.Conditions) != 3 {
-		t.Fatalf("got %d conditions, want Delivered, HostScheduled and Ready", len(got.Status.Conditions))
+		t.Fatalf("got %d conditions, want Delivered, HostScheduled and RecoveryRequested", len(got.Status.Conditions))
 	}
 	for _, c := range got.Status.Conditions {
 		if *c.ObservedGeneration != 2 {
@@ -85,60 +88,57 @@ func TestCentralStatusReflectsCurrentConditions(t *testing.T) {
 	}
 }
 
-func TestCentralStatusKeepsTheLastReflectionOfAStaleCondition(t *testing.T) {
-	shown := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 1, earlier)
+func TestPlaceStatusKeepsTheLastReflectionOfAStaleCondition(t *testing.T) {
+	shown := cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 1, earlier)
 	central := centralInstance(2,
 		cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier),
 		shown)
-	// The copy's Ready was computed for generation 4, before the spec change
+	// The copy's HostScheduled was computed for generation 4, before the spec change
 	// that took the copy to generation 5.
-	copied := poolCopy(5, cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 4, later))
+	copied := poolCopy(5, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, 4, later))
 
-	got := CentralStatus(central, copied, later)
+	got := PlaceStatus(central, copied, nil, later)
 	if got == nil {
-		t.Fatal("CentralStatus = nil, want a status (Delivered is stale)")
+		t.Fatal("PlaceStatus = nil, want a status (Delivered is stale)")
 	}
 	for _, c := range got.Status.Conditions {
-		if *c.Type == runtimev1alpha1.ConditionReady {
+		if *c.Type == runtimev1alpha1.ConditionHostScheduled {
 			if *c.Status != metav1.ConditionTrue || *c.ObservedGeneration != 1 {
-				t.Fatalf("Ready = %s at generation %d, want central's last reflection (True at 1)", *c.Status, *c.ObservedGeneration)
+				t.Fatalf("HostScheduled = %s at generation %d, want central's last reflection (True at 1)", *c.Status, *c.ObservedGeneration)
 			}
 			return
 		}
 	}
-	t.Fatal("Ready was dropped; the broker owns it and must keep applying it")
+	t.Fatal("HostScheduled was dropped; the broker owns it and must keep applying it")
 }
 
-func TestCentralStatusUnchanged(t *testing.T) {
-	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier)
+func TestPlaceStatusUnchanged(t *testing.T) {
+	ready := cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 3, earlier)
 	central := centralInstance(3,
 		metav1.Condition{Type: runtimev1alpha1.ConditionDelivered, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDelivered,
 			Message: "delivered to its pool cluster", ObservedGeneration: 3, LastTransitionTime: earlier},
 		ready)
 	central.Status.Host, central.Status.State = "host-1", runtimev1alpha1.InstanceStateRunning
-	copied := poolCopy(7, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 7, earlier))
+	copied := poolCopy(7, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 7, earlier))
 
-	if got := CentralStatus(central, copied, later); got != nil {
-		t.Fatalf("CentralStatus = %+v, want nil: central already shows it", got)
-	}
-	if meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionHostScheduled) != nil {
-		t.Fatal("test setup: central must not show HostScheduled")
+	if got := PlaceStatus(central, copied, nil, later); got != nil {
+		t.Fatalf("PlaceStatus = %+v, want nil: central already shows it", got)
 	}
 }
 
 // shownCentral returns a central instance that shows everything the broker
-// would reflect from copied, which reports Ready at its generation 7.
+// would reflect from copied, which reports HostScheduled at its generation 7.
 func shownCentral(host string, state runtimev1alpha1.InstanceState) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.MachineInstance) {
 	central := centralInstance(3,
 		metav1.Condition{Type: runtimev1alpha1.ConditionDelivered, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDelivered,
 			Message: "delivered to its pool cluster", ObservedGeneration: 3, LastTransitionTime: earlier},
-		cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier))
+		cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 3, earlier))
 	central.Status.Host, central.Status.State = host, state
-	copied := poolCopy(7, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 7, earlier))
+	copied := poolCopy(7, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 7, earlier))
 	return central, copied
 }
 
-func TestCentralStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
+func TestPlaceStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
 	running := runtimev1alpha1.InstanceStateRunning
 	tests := []struct {
 		name                    string
@@ -154,9 +154,9 @@ func TestCentralStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			central, copied := shownCentral(tc.centralHost, tc.centralState)
 			copied.Status.Host, copied.Status.State = tc.copyHost, tc.copyState
-			got := CentralStatus(central, copied, later)
+			got := PlaceStatus(central, copied, nil, later)
 			if got == nil {
-				t.Fatal("CentralStatus = nil, want the copy's host and state reflected")
+				t.Fatal("PlaceStatus = nil, want the copy's host and state reflected")
 			}
 			// Both are always written, empty ones included, so a cleared
 			// host or state is written as cleared.
@@ -170,7 +170,7 @@ func TestCentralStatusReflectsAChangeOfHostOrStateAlone(t *testing.T) {
 	}
 }
 
-func TestCentralStatusReflectsAChangedConditionMessageOrTransition(t *testing.T) {
+func TestPlaceStatusReflectsAChangedConditionMessageOrTransition(t *testing.T) {
 	tests := map[string]func(c *metav1.Condition){
 		"message":            func(c *metav1.Condition) { c.Message = "changed" },
 		"lastTransitionTime": func(c *metav1.Condition) { c.LastTransitionTime = later },
@@ -178,23 +178,23 @@ func TestCentralStatusReflectsAChangedConditionMessageOrTransition(t *testing.T)
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
-			if CentralStatus(central, copied, later) != nil {
+			if PlaceStatus(central, copied, nil, later) != nil {
 				t.Fatal("test setup: central must already show the copy")
 			}
 			mutate(&copied.Status.Conditions[0])
-			got := CentralStatus(central, copied, later)
+			got := PlaceStatus(central, copied, nil, later)
 			if got == nil {
-				t.Fatalf("CentralStatus = nil, want Ready reflected with its new %s", name)
+				t.Fatalf("PlaceStatus = nil, want HostScheduled reflected with its new %s", name)
 			}
 			for _, c := range got.Status.Conditions {
-				if *c.Type == runtimev1alpha1.ConditionReady {
+				if *c.Type == runtimev1alpha1.ConditionHostScheduled {
 					if *c.Message != copied.Status.Conditions[0].Message || !c.LastTransitionTime.Equal(&copied.Status.Conditions[0].LastTransitionTime) {
-						t.Fatalf("Ready = %+v, want the copy's", c)
+						t.Fatalf("HostScheduled = %+v, want the copy's", c)
 					}
 					return
 				}
 			}
-			t.Fatal("Ready not reflected")
+			t.Fatal("HostScheduled not reflected")
 		})
 	}
 }
@@ -205,7 +205,7 @@ func TestReflectedCopy(t *testing.T) {
 		a.UID, a.Generation = &uid, &gen
 		return a
 	}
-	copied := poolCopy(5, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 5, earlier))
+	copied := poolCopy(5, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 5, earlier))
 
 	t.Run("nothing on a first delivery", func(t *testing.T) {
 		if got := reflectedCopy(nil, applied("p-uid", 1)); got != nil {
@@ -221,12 +221,12 @@ func TestReflectedCopy(t *testing.T) {
 		if copied.Generation != 5 {
 			t.Fatalf("the copy as read was changed to generation %d", copied.Generation)
 		}
-		// So the copy's Ready, computed for generation 5, is stale and
+		// So the copy's HostScheduled, computed for generation 5, is stale and
 		// central keeps its last reflection.
-		central := centralInstance(2, cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 2, earlier))
-		for _, c := range CentralStatus(central, got, later).Status.Conditions {
-			if *c.Type == runtimev1alpha1.ConditionReady && *c.Status != metav1.ConditionFalse {
-				t.Fatalf("a stale Ready was reflected: %s", *c.Status)
+		central := centralInstance(2, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, 2, earlier))
+		for _, c := range PlaceStatus(central, got, nil, later).Status.Conditions {
+			if *c.Type == runtimev1alpha1.ConditionHostScheduled && *c.Status != metav1.ConditionFalse {
+				t.Fatalf("a stale HostScheduled was reflected: %s", *c.Status)
 			}
 		}
 	})
@@ -238,16 +238,16 @@ func TestReflectedCopy(t *testing.T) {
 	})
 }
 
-// TestCentralStatusReflectsRecoveryRequested pins that a recovery request
+// TestPlaceStatusReflectsRecoveryRequested pins that a recovery request
 // the hostwatch put on the copy reaches central, stamped with central's
-// generation, as HostScheduled and Ready do.
-func TestCentralStatusReflectsRecoveryRequested(t *testing.T) {
+// generation, as HostScheduled does.
+func TestPlaceStatusReflectsRecoveryRequested(t *testing.T) {
 	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 2, earlier))
 	copied := poolCopy(5, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, 5, later))
 
-	got := CentralStatus(central, copied, later)
+	got := PlaceStatus(central, copied, nil, later)
 	if got == nil {
-		t.Fatal("CentralStatus = nil, want the request reflected")
+		t.Fatal("PlaceStatus = nil, want the request reflected")
 	}
 	var reflected bool
 	for _, c := range got.Status.Conditions {
@@ -264,7 +264,7 @@ func TestCentralStatusReflectsRecoveryRequested(t *testing.T) {
 	}
 
 	stale := poolCopy(6, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, 5, later))
-	if got := CentralStatus(central, stale, later); got != nil {
+	if got := PlaceStatus(central, stale, nil, later); got != nil {
 		for _, c := range got.Status.Conditions {
 			if *c.Type == runtimev1alpha1.ConditionRecoveryRequested {
 				t.Fatal("a request not current for the copy was reflected")
@@ -273,21 +273,15 @@ func TestCentralStatusReflectsRecoveryRequested(t *testing.T) {
 	}
 }
 
-func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
+func TestPlaceStatusReflectsTheHostFacts(t *testing.T) {
 	central := centralInstance(2, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 1, earlier))
-	copied := poolCopy(5,
-		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later),
-		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
-	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationSucceeded, DurableWrites: true}
+	copied := poolCopy(5)
 	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"},
 		Ref: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}}
 
-	got := CentralStatusWith(central, copied, facts, later)
+	got := PlaceStatus(central, copied, facts, later)
 	if got == nil {
-		t.Fatal("CentralStatusWith = nil, want a status")
-	}
-	if *got.Status.Migration.TargetEndpoint != "fake://t" || *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationSucceeded || !*got.Status.Migration.DurableWrites {
-		t.Errorf("migration = %+v", got.Status.Migration)
+		t.Fatal("PlaceStatus = nil, want a status")
 	}
 	if !slices.Equal(got.Status.HostCapabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) ||
 		*got.Status.HostMigrationGroup != "g1" || !*got.Status.HostDraining {
@@ -299,37 +293,22 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 	if !slices.Equal(got.Status.HostAddresses, []string{"10.0.0.1", "fd00::1"}) {
 		t.Errorf("host addresses = %v, want the host's", got.Status.HostAddresses)
 	}
-	types := map[string]bool{}
-	for _, c := range got.Status.Conditions {
-		types[*c.Type] = true
-	}
-	if !types[runtimev1alpha1.ConditionMigrationRequested] || !types[runtimev1alpha1.ConditionPromoted] {
-		t.Errorf("conditions %v, want MigrationRequested and Promoted reflected", types)
-	}
 }
 
-func TestCentralStatusWithdrawsAMigrationRequestTheCopyNoLongerHas(t *testing.T) {
-	asked := cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 3, earlier)
-	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady, 3, earlier)
-	central := centralInstance(3, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 3, earlier), asked, ready)
-	central.Status.HostDraining = true
-	copied := poolCopy(7) // the drain ended: no MigrationRequested, and no Ready at all
+// What the copy says nothing of stays as central shows it, and what its host has no more goes.
+func TestPlaceStatusKeepsAConditionTheCopyDoesNotHave(t *testing.T) {
+	central := centralInstance(3, cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, runtimev1alpha1.ReasonDelivered, 3, earlier),
+		cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, 3, earlier))
+	central.Status.HostDraining, central.Status.HostAddresses = true, []string{"10.0.0.1"}
 
-	got := CentralStatusWith(central, copied, &HostFacts{}, later)
+	got := PlaceStatus(central, poolCopy(7), &HostFacts{}, later)
 	if got == nil {
-		t.Fatal("CentralStatusWith = nil, want the request withdrawn")
+		t.Fatal("PlaceStatus = nil, want the end of the drain written")
 	}
-	for _, c := range got.Status.Conditions {
-		if *c.Type == runtimev1alpha1.ConditionMigrationRequested {
-			t.Fatal("MigrationRequested is still reflected")
-		}
-	}
-	readyKept := false
-	for _, c := range got.Status.Conditions {
-		readyKept = readyKept || *c.Type == runtimev1alpha1.ConditionReady
-	}
-	if !readyKept {
-		t.Error("Ready keeps central's last reflection while the copy has none, as before")
+	if !slices.ContainsFunc(got.Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
+		return *c.Type == runtimev1alpha1.ConditionHostScheduled
+	}) {
+		t.Error("HostScheduled does not keep central's last reflection while the copy has none")
 	}
 	if got.Status.HostDraining != nil {
 		t.Error("an empty fact is left out, which removes it")
@@ -342,7 +321,7 @@ func TestCentralStatusWithdrawsAMigrationRequestTheCopyNoLongerHas(t *testing.T)
 // A lost host returned, and its cell took back what it had said of the recovery: a request,
 // or that it holds one back. Central is not to wait for that host, or take it for lost, any
 // longer. But it keeps what it knows while nobody took it back.
-func TestCentralStatusWithdrawsWhatWasSaidOfALostHost(t *testing.T) {
+func TestPlaceStatusWithdrawsWhatWasSaidOfALostHost(t *testing.T) {
 	bound, anew := poolCopy(7), poolCopy(7)
 	bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}
 	for _, tt := range []struct {
@@ -359,9 +338,9 @@ func TestCentralStatusWithdrawsWhatWasSaidOfALostHost(t *testing.T) {
 		{"the computelet's request, which nobody takes back", metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, bound, true},
 	} {
 		central := centralInstance(3, cond(runtimev1alpha1.ConditionRecoveryRequested, tt.status, tt.reason, 3, earlier))
-		got := CentralStatusWith(central, tt.copied, nil, later)
+		got := PlaceStatus(central, tt.copied, nil, later)
 		if got == nil {
-			t.Fatalf("%s: CentralStatusWith = nil", tt.name)
+			t.Fatalf("%s: PlaceStatus = nil", tt.name)
 		}
 		if kept := slices.ContainsFunc(got.Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
 			return *c.Type == runtimev1alpha1.ConditionRecoveryRequested && *c.Reason == tt.reason
@@ -371,12 +350,12 @@ func TestCentralStatusWithdrawsWhatWasSaidOfALostHost(t *testing.T) {
 	}
 }
 
-func TestCentralStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
+func TestPlaceStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostCapabilities, central.Status.HostMigrationGroup = []string{runtimev1alpha1.HostCapabilityLiveMigration}, "g1"
 	central.Status.HostAddresses = []string{"10.0.0.1"}
 	central.Status.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}
-	if got := CentralStatusWith(central, copied, nil, later); got != nil {
+	if got := PlaceStatus(central, copied, nil, later); got != nil {
 		t.Fatalf("unknown facts keep central's reflection: %+v", got)
 	}
 }
@@ -391,18 +370,6 @@ func TestFactsOf(t *testing.T) {
 	}
 	if got := FactsOf(&runtimev1alpha1.Host{}); len(got.Capabilities) != 0 || got.MigrationGroup != "" || got.Draining || got.Addresses != nil {
 		t.Fatalf("a plain host: %+v", got)
-	}
-}
-
-func TestCentralStatusClearsAMigrationReportTheCopyCleared(t *testing.T) {
-	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
-	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
-	got := CentralStatusWith(central, copied, nil, later)
-	if got == nil {
-		t.Fatal("CentralStatusWith = nil, want the report cleared")
-	}
-	if got.Status.Migration != nil {
-		t.Fatalf("migration = %+v, want it left out, which removes it", got.Status.Migration)
 	}
 }
 
@@ -425,17 +392,15 @@ func TestReportsCutLongMessages(t *testing.T) {
 
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	copied.Status.Conditions[0].Message = long
-	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Phase: runtimev1alpha1.InstanceMigrationFailed, Message: long}
-	got := CentralStatusWith(central, copied, nil, later)
-	if got == nil || *got.Status.Migration.Message != cutMessage(long) || *got.Status.Conditions[1].Message != cutMessage(long) {
-		t.Fatalf("CentralStatusWith = %+v, want both messages cut", got)
+	got := PlaceStatus(central, copied, nil, later)
+	if got == nil || *got.Status.Conditions[1].Message != cutMessage(long) {
+		t.Fatalf("PlaceStatus = %+v, want the message cut", got)
 	}
-	if copied.Status.Migration.Message != long || copied.Status.Conditions[0].Message != long {
+	if copied.Status.Conditions[0].Message != long {
 		t.Error("the copy itself was cut")
 	}
-	meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionReady).Message = cutMessage(long)
-	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Phase: runtimev1alpha1.InstanceMigrationFailed, Message: cutMessage(long)}
-	if got := CentralStatusWith(central, copied, nil, later); got != nil {
+	meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionHostScheduled).Message = cutMessage(long)
+	if got := PlaceStatus(central, copied, nil, later); got != nil {
 		t.Fatalf("the same report was written again: %+v", got.Status)
 	}
 
@@ -451,33 +416,16 @@ func TestReportsCutLongMessages(t *testing.T) {
 	}
 }
 
-func TestCentralStatusReflectsAChangeOfTheMigrationReportAlone(t *testing.T) {
-	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
-	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
-	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationSucceeded}
-	got := CentralStatusWith(central, copied, nil, later)
-	if got == nil {
-		t.Fatal("CentralStatusWith = nil, want the new phase written")
-	}
-	if *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationSucceeded {
-		t.Fatalf("migration = %+v, want the copy's", got.Status.Migration)
-	}
-	copied.Status.Migration.Phase = runtimev1alpha1.InstanceMigrationRunning
-	if got := CentralStatusWith(central, copied, nil, later); got != nil {
-		t.Fatalf("an unchanged report was written again: %+v", got.Status)
-	}
-}
-
-// TestCentralStatusReflectsAChangeOfHostAddresses: a change of the host's
+// TestPlaceStatusReflectsAChangeOfHostAddresses: a change of the host's
 // addresses alone is reflected.
-func TestCentralStatusReflectsAChangeOfHostAddresses(t *testing.T) {
+func TestPlaceStatusReflectsAChangeOfHostAddresses(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostAddresses = []string{"10.0.0.1"}
-	if got := CentralStatusWith(central, copied, &HostFacts{Addresses: []string{"10.0.0.1"}}, later); got != nil {
+	if got := PlaceStatus(central, copied, &HostFacts{Addresses: []string{"10.0.0.1"}}, later); got != nil {
 		t.Fatalf("unchanged addresses: %+v, want nothing to write", got)
 	}
-	got := CentralStatusWith(central, copied, &HostFacts{Addresses: []string{"10.0.0.2"}}, later)
+	got := PlaceStatus(central, copied, &HostFacts{Addresses: []string{"10.0.0.2"}}, later)
 	if got == nil || !slices.Equal(got.Status.HostAddresses, []string{"10.0.0.2"}) {
-		t.Fatalf("CentralStatusWith = %+v, want the new addresses", got)
+		t.Fatalf("PlaceStatus = %+v, want the new addresses", got)
 	}
 }

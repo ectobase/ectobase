@@ -95,9 +95,9 @@ func (t *terminations) forget(uid types.UID) {
 }
 
 // RecoveryRequest returns the apply, under RecoveryFieldManager, that asks
-// central to recover inst, whose machine on host stayed terminated longer
+// the cell to recover inst, whose machine on host stayed terminated longer
 // than grace: RecoveryRequested=True/Terminated, stamped with inst's
-// generation so the broker reflects it, and guarded by inst's UID. It
+// generation, and guarded by inst's UID. It
 // returns nil when inst shows RecoveryRequested=True for another reason, at
 // whatever generation (a lost host's request stands: that host is cut
 // off, while the epoch of a terminated machine is released), or with reason

@@ -21,10 +21,9 @@
 // re-delivered instance can be stuck at Conflict.
 //
 // Besides its instances, grant copies and Host, it patches (server-side
-// apply) the status of the pool's NetworkAttachment copies: their binding,
+// apply) the status of the cell's NetworkAttachments: their binding,
 // where the host plumbed each interface (see BindingStatus), which the
-// broker reflects and the network provider commits. Grant that verb to the
-// pool's computelets and broker only.
+// network provider commits.
 package computelet
 
 import (
@@ -162,8 +161,7 @@ func CheckBinding(iface string, attached *networkpluginv1alpha1.AttachResponse) 
 // BindingStatus returns the apply of the network grant copy na's
 // status.binding, guarded by its UID: the binding Attach answered for it, at
 // epoch (network-provider spec §3), empty when the provider needs none. The
-// broker reflects it onto the central grant, whose network provider commits
-// the grant with it. It is nil when na shows exactly that binding. A binding
+// network provider commits the grant with it. It is nil when na shows exactly that binding. A binding
 // at epoch that differs is never overwritten: see Rebound.
 func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
 	want := runtimev1alpha1.NetworkBinding{Data: attached.GetBinding(), Epoch: epoch}

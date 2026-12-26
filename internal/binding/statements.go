@@ -16,7 +16,7 @@ import (
 
 // Statements are the release statements (runtimev1alpha1.AnnotationReleaseStatement)
 // that differ between a volume grant and its next version, by annotation key,
-// with the rules that hold for whoever writes them, in the cell and in central:
+// with the rules that hold for whoever writes them:
 // one is written once and never changed, about a binding that the grant had, and
 // one goes only when its provider has authorized a later binding. None is judged.
 func Statements(old, cur *runtimeapi.VolumeAttachment) (added, removed []string, err error) {

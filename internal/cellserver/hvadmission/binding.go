@@ -109,8 +109,7 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 // cannot detach the interface (a plugin that is gone). Of a host that is gone or Lost
 // the hold is the only sign that it never let go of the interface. Without it, central
 // or the cell would give the interface to the next epoch with no Fence. Who releases
-// it then is cellcontrollers' (broker.releaseLostCopies, hostwatch.releaseCopies). The
-// Host is read from etcd, and compared by its UID: another one may have its name.
+// it then is cellcontrollers' (hostwatch.releaseCopies). The Host is read from etcd, and compared by its UID: another one may have its name.
 func (p *Plugin) adminRelease(ctx context.Context, u user.Info, old, cur *runtimeapi.NetworkAttachment) error {
 	if !binding.Holds(old) || binding.Holds(cur) || !slices.Contains(u.GetGroups(), policy.GroupCellAdmins) {
 		return nil

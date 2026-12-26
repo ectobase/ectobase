@@ -348,7 +348,7 @@ func TestReleasePerIncarnation(t *testing.T) {
 		{"release a grant of the live incarnation", update(controllerManager, "", with(withdrawn("live"), released), with(withdrawn("live"), holding)), false},
 		{"release a grant that records no incarnation", update(controllerManager, "",
 			with(withdrawn("again"), noUID, released), with(withdrawn("again"), noUID, holding)), false},
-		{"release a copy, as the broker", update(broker, "", with(netGrant("again"), leaving, released), with(netGrant("again"), leaving, holding)), true},
+		{"release a copy, as the broker", update(broker, "", with(netGrant("again"), leaving, released), with(netGrant("again"), leaving, holding)), false},
 		{"release a copy of the live incarnation, as the broker", update(broker, "", with(netGrant("live"), leaving, released), with(netGrant("live"), leaving, holding)), false},
 		{"request the recovery of a recreated Host's old incarnation", update(controllerManager, "status", with(bound("again"), hostLost), bound("again")), true},
 		{"request the recovery of the live incarnation", update(controllerManager, "status", with(bound("live"), hostLost), bound("live")), false},

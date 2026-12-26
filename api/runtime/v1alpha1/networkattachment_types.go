@@ -102,9 +102,8 @@ func (s *NetworkAttachmentSpec) PluginName() string {
 const MaxNetworkBindingSize = runtimeapi.MaxNetworkBindingSize
 
 // NetworkBinding is where a host plumbed a network grant: the computelet writes
-// it on the cell copy once its machine is created, and the broker reflects
-// it onto the central grant. The network provider commits the grant with it
-// (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two
+// it on the execution's grant once its machine is created. The network provider
+// commits the grant with it (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two
 // bindings are the same when their bytes and epochs are.
 type NetworkBinding struct {
 	// Data is NetworkPlugin.Attach's binding, opaque to core and compared

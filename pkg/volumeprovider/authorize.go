@@ -124,7 +124,7 @@ func refusedForGood(va *runtimev1alpha1.VolumeAttachment) bool {
 // shows for that binding, and the error is retried.
 //
 // In a cell the host has to hold the grant first, as only then it says that it
-// let go. In central the binding is recorded no earlier (the broker's volumeBinding).
+// let go.
 func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (authorization, error) {
 	kept := keptAuthorization(va)
 	if va.Status.HostBinding == nil || refusedForGood(va) {

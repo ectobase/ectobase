@@ -1042,7 +1042,7 @@ func (r *Reconciler) letGoPlace(ctx context.Context, inst *runtimev1alpha1.Machi
 // This says nothing to the backend: if a host was authorized for the copy, the
 // backend goes on waiting for that host's statement. None was: the binding, which
 // goes before the authorization, is recorded only while the instance of a held copy
-// is bound (the broker's volumeBinding, celllifecycle's bindable for an execution).
+// is bound (celllifecycle, bindable).
 func (r *Reconciler) letGoOrphans(ctx context.Context, name types.NamespacedName, current types.UID) error {
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, vols, client.InNamespace(name.Namespace)); err != nil {

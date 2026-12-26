@@ -21,7 +21,7 @@ import (
 )
 
 // reflection is the broker's whole reflection onto a central instance: every
-// field it owns, as CentralStatusWith writes them.
+// field it owns, as broker.AssignmentStatus writes them.
 type reflection struct {
 	host       string
 	state      runtimev1alpha1.InstanceState

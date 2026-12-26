@@ -21,7 +21,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -78,9 +77,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 	It("delivers an instance placed on its cell", func(ctx SpecContext) {
 		By("creating the cell in central")
 		testenv.CreatePlaceableCell(ctx, central, attachedCell, map[string]string{"broker-test": attachedCell})
-		status := computeac.ComputeCell(attachedCell).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
-		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-capacity"), client.ForceOwnership)).To(Succeed())
+		reportRoom(ctx, attachedCell)
 
 		By("starting the cell and the broker's manager on it, without central")
 		attachedCellClient, cell := testenv.StartCellClient(scheme)
@@ -116,14 +113,7 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "broker-attach-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(central.Delete, context.Background(), ns)
-		m := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"},
-			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
-				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": attachedCell}},
-			},
-		}
-		Expect(central.Create(ctx, m)).To(Succeed())
+		createMachine(ctx, ns.Name, "late", attachedCell)
 
 		replica := &runtimev1alpha1.MachineInstance{}
 		Eventually(attachedCellClient.Get).WithArguments(ctx, client.ObjectKey{Namespace: ns.Name, Name: "late.e1"}, replica).Should(Succeed())

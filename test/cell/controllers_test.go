@@ -5,7 +5,6 @@ package cell_test
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -245,23 +244,54 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(release(ctx, inst.DeepCopy())).To(Succeed())
 		Expect(finalizersOf(ctx, inst)).To(BeEmpty())
 
-		By("the broker alone releasing the copy of a network grant, once that is deleted: the host never let go of the interface")
-		Expect(refusedByAdmission(release(ctx, na.DeepCopy()))).To(BeTrue(), "by the controller manager")
-		brokerReleases := func() error {
-			return applyutil.DropFinalizer(ctx, broker, broker, na.DeepCopy(), runtimev1alpha1.FinalizerComputelet)
+		By("nobody releasing a network grant that names no assignment: the host never let go of the interface")
+		releases := func(c client.Client) error {
+			return applyutil.DropFinalizer(ctx, c, admin, na.DeepCopy(), runtimev1alpha1.FinalizerComputelet)
 		}
-		Expect(refusedByAdmission(brokerReleases())).To(BeTrue(), "while it is not being deleted")
-		const kept = "test.ectobase.dev/hold"
-		Expect(admin.Patch(ctx, na.DeepCopy(), client.RawPatch(types.JSONPatchType, fmt.Appendf(nil, `[{"op":"add","path":"/metadata/finalizers/-","value":%q}]`, kept)))).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) error {
-			return client.IgnoreNotFound(applyutil.DropFinalizer(ctx, admin, admin, na.DeepCopy(), kept))
-		})
+		for who, c := range map[string]client.Client{"the controller manager": manager, "the broker": broker} {
+			Expect(refusedByAdmission(releases(c))).To(BeTrue(), "%s, while it is not being deleted", who)
+		}
 		Expect(broker.Delete(ctx, na.DeepCopy())).To(Succeed())
-		Expect(brokerReleases()).To(Succeed())
-		gotNA := &runtimev1alpha1.NetworkAttachment{}
-		Expect(admin.Get(ctx, client.ObjectKeyFromObject(na), gotNA)).To(Succeed())
-		Expect(gotNA.Finalizers).To(ConsistOf(kept))
-		Expect(gotNA.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h), "the release changes nothing else")
+		for who, c := range map[string]client.Client{"the controller manager": manager, "the broker": broker} {
+			Expect(refusedByAdmission(releases(c))).To(BeTrue(), "%s, while it is", who)
+		}
+	})
+
+	It("admits the release of an execution's network grant for a deleted Host once its provider let go of it", func(ctx SpecContext) {
+		h := "h-" + uuidShort()
+		registerHost(ctx, h)
+		d := deliverDelegated(ctx, cell)
+		d.accepted(ctx)
+		x, _, n := d.run(ctx, 1)
+		Expect(testenv.Reserve(ctx, admin, x, h)).To(Succeed())
+		Expect(d.bind(ctx, x, h)).To(Succeed())
+		host, err := testenv.HostRef(ctx, admin, h)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(d.scheduler.Apply(ctx, runtimeac.NetworkAttachment(n.Name, d.ns).WithUID(n.UID).
+			WithLabels(map[string]string{runtimev1alpha1.LabelHost: h}).
+			WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(host.UID)}),
+			client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
+		_, err = hostClient(h).RuntimeV1alpha1().NetworkAttachments(d.ns).Apply(ctx, runtimeac.NetworkAttachment(n.Name, d.ns).WithUID(n.UID).
+			WithFinalizers(runtimev1alpha1.FinalizerComputelet), computeletApply)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(n), n)).To(Succeed())
+		releases := func() error {
+			return applyutil.DropFinalizer(ctx, d.manager, admin, n.DeepCopy(), runtimev1alpha1.FinalizerComputelet)
+		}
+
+		By("the grant deleted, while its host is there and once it is not")
+		Expect(d.manager.Delete(ctx, n.DeepCopy())).To(Succeed())
+		Expect(refusedByAdmission(releases())).To(BeTrue(), "the Host is there")
+		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Expect(refusedByAdmission(releases())).To(BeTrue(), "the backend may still carry the interface")
+
+		By("the provider letting go of it, as it does under a Complete Fence")
+		Expect(applyutil.DropFinalizer(ctx, admin, admin, n.DeepCopy(), runtimev1alpha1.FinalizerNetworkProvider)).To(Succeed())
+		Expect(releases()).To(Succeed())
+		got := &runtimev1alpha1.NetworkAttachment{}
+		Expect(admin.Get(ctx, client.ObjectKeyFromObject(n), got)).To(Succeed())
+		Expect(got.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerDelegation))
+		Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h), "the release changes nothing else")
 	})
 })
 

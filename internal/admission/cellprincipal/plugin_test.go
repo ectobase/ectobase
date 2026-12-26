@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -25,7 +24,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
 	"github.com/ectobase/ectobase/internal/centralcell"
 )
@@ -45,7 +43,7 @@ func plugin(classify func(context.Context, string, string) (centralcell.Scope, e
 }
 
 func valid(context.Context, string, string) (centralcell.Scope, error) {
-	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true, Hosts: []computev1alpha1.CellHost{{Name: "h1", UID: "u1"}, {Name: "h2", UID: "u2"}}}, nil
+	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true}, nil
 }
 
 func attrs(u user.Info, sub string, cur, old runtime.Object) admission.Attributes {
@@ -216,10 +214,11 @@ func TestComputeCellCapacity(t *testing.T) {
 	}
 }
 
+// instance is one that holds a place for a move.
 func instance() *runtimeapi.MachineInstance {
 	return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "i1",
 		Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}, Finalizers: []string{"runtime.ectobase.dev/networkprovider"}},
-		Spec: runtimeapi.MachineInstanceSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}},
+		Spec: runtimeapi.MachineInstanceSpec{Role: runtimeapi.RoleReservation, CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}},
 		Status: runtimeapi.MachineInstanceStatus{Conditions: []metav1.Condition{
 			{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue},
 			{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse}}}}
@@ -240,17 +239,17 @@ func TestMachineInstance(t *testing.T) {
 	}{
 		{"host", "status", func(i *runtimeapi.MachineInstance) { i.Status.Host = "h1" }, true},
 		{"state", "status", func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }, true},
-		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, true},
+		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, false},
 		{"host facts", "status", func(i *runtimeapi.MachineInstance) {
 			i.Status.HostCapabilities, i.Status.HostMigrationGroup, i.Status.HostDraining, i.Status.HostAddresses = []string{"x"}, "g", true, []string{"10.0.0.1"}
 			i.Status.HostRef = &runtimeapi.HostReference{Name: "h", UID: "h-uid", Generation: "x"}
 		}, true},
-		{"Ready", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
+		{"Ready", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, false},
 		{"Delivered", "status", cond(runtimev1alpha1.ConditionDelivered), true},
 		{"HostScheduled", "status", cond(runtimev1alpha1.ConditionHostScheduled), true},
 		{"RecoveryRequested", "status", cond(runtimev1alpha1.ConditionRecoveryRequested), true},
-		{"MigrationRequested", "status", cond(runtimev1alpha1.ConditionMigrationRequested), true},
-		{"Promoted", "status", cond(runtimev1alpha1.ConditionPromoted), true},
+		{"MigrationRequested", "status", cond(runtimev1alpha1.ConditionMigrationRequested), false},
+		{"Promoted", "status", cond(runtimev1alpha1.ConditionPromoted), false},
 		{"Scheduled", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
 		{"Lost", "status", cond(runtimev1alpha1.ConditionLost), false},
 		{"a spec change through status", "status", func(i *runtimeapi.MachineInstance) { i.Spec.Epoch = 3 }, false},
@@ -354,12 +353,12 @@ func TestAssignment(t *testing.T) {
 		}, func(i *runtimeapi.MachineInstance) {
 			meta.RemoveStatusCondition(&i.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
 		}, true},
-		{"the same of an undelegated instance", instance, cond(runtimev1alpha1.ConditionMigrationRequested), true},
+		{"the same of a place", instance, cond(runtimev1alpha1.ConditionMigrationRequested), false},
 		{"the phase", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }, false},
-		{"an execution of an undelegated instance", instance, func(i *runtimeapi.MachineInstance) {
+		{"an execution of a place", instance, func(i *runtimeapi.MachineInstance) {
 			i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 6}
 		}, false},
-		{"LocalEpochsAvailable of an undelegated instance", instance, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), false},
+		{"LocalEpochsAvailable of a place", instance, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := tc.old()
@@ -372,6 +371,8 @@ func TestAssignment(t *testing.T) {
 	}
 }
 
+// Of a grant the cell writes that its broker holds it, and nothing else: which
+// host has it, and what that host said when it let go, stay in the cell.
 func TestGrants(t *testing.T) {
 	p := plugin(valid)
 	na := func() *runtimeapi.NetworkAttachment {
@@ -382,33 +383,9 @@ func TestGrants(t *testing.T) {
 		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va", Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
 			Spec: runtimeapi.VolumeAttachmentSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}, InstanceName: "web", InstanceUID: "i1"}}
 	}
-	deletingHeld := func() *runtimeapi.VolumeAttachment {
-		g := va()
-		g.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
-		g.Finalizers = []string{runtimev1alpha1.FinalizerBroker, "other"}
-		return g
-	}
-	// heldAt is deletingHeld, bound at a revision, of which one is authorized.
-	heldAt := func(bound, authorized int64) *runtimeapi.VolumeAttachment {
-		g := deletingHeld()
-		g.Status.HostBinding = &runtimeapi.HostBinding{Revision: bound}
-		g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: authorized}
-		return g
-	}
-	with := func(g *runtimeapi.VolumeAttachment, f func(*runtimeapi.VolumeAttachment)) *runtimeapi.VolumeAttachment {
-		f(g)
-		return g
-	}
-	alive := func(g *runtimeapi.VolumeAttachment) { g.DeletionTimestamp = nil }
-	unheld := func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{"other"} }
-	// said is g with a statement, and with the finalizers given, if any.
-	said := func(g *runtimeapi.VolumeAttachment, revision, text string, finalizers ...string) *runtimeapi.VolumeAttachment {
-		g.Annotations = map[string]string{runtimev1alpha1.AnnotationReleaseStatement + revision: text}
-		if finalizers != nil {
-			g.Finalizers = finalizers
-		}
-		return g
-	}
+	held := va()
+	held.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+	bound := &runtimeapi.HostBinding{Revision: 1, HostRef: runtimeapi.HostReference{Name: "h1", UID: "u1", Generation: "x"}, InstanceUID: "i1", MachineEpoch: 1}
 	for _, tc := range []struct {
 		name     string
 		sub      string
@@ -419,7 +396,12 @@ func TestGrants(t *testing.T) {
 			g := na()
 			g.Status.Binding = &runtimeapi.NetworkBinding{}
 			return g
-		}(), true},
+		}(), false},
+		{"network host binding", "status", na(), func() runtime.Object {
+			g := na()
+			g.Status.HostBinding = bound
+			return g
+		}(), false},
 		{"network phase", "status", na(), func() runtime.Object { g := na(); g.Status.Phase = "Ready"; return g }(), false},
 		{"network context", "status", na(), func() runtime.Object { g := na(); g.Status.Context = []byte("x"); return g }(), false},
 		{"network finalizer", "", na(), func() runtime.Object {
@@ -435,75 +417,23 @@ func TestGrants(t *testing.T) {
 		}(), true},
 		{"volume spec", "", va(), func() runtime.Object { g := va(); g.Spec.InstanceName = "x"; return g }(), false},
 		{"volume status", "status", va(), func() runtime.Object { g := va(); g.Status.Phase = "Ready"; return g }(), false},
-		{"volume status unchanged", "status", va(), va(), true},
-		// The release statements of a volume grant's hosts, while the broker
-		// holds the grant: each about a binding it had, written once.
-		{"volume statement, as the hold goes", "", heldAt(3, 2), said(heldAt(3, 2), "3", "x", "other"), true},
-		{"volume statement, the hold kept", "", heldAt(3, 2), said(heldAt(3, 2), "3", "x"), true},
-		{"volume statement, not being deleted", "", with(heldAt(3, 2), alive), said(with(heldAt(3, 2), alive), "3", "x"), true},
-		{"volume statement, empty", "", heldAt(3, 2), said(heldAt(3, 2), "3", ""), false},
-		{"volume statement, too long", "", heldAt(3, 2), said(heldAt(3, 2), "3", strings.Repeat("x", statement.MaxEncoded+1)), false},
-		{"volume statement, of a binding it never had", "", heldAt(3, 2), said(heldAt(3, 2), "4", "x"), false},
-		{"volume statement, of no binding", "", heldAt(3, 2), said(heldAt(3, 2), "x", "x"), false},
-		{"volume statement, after the hold went", "", with(heldAt(3, 2), unheld), said(with(heldAt(3, 2), unheld), "3", "x"), false},
-		{"volume statement, with another change", "", heldAt(3, 2), with(said(heldAt(3, 2), "3", "x"), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations["x"] = "y"
-		}), false},
-		{"volume statement changed", "", said(heldAt(3, 2), "3", "x"), said(heldAt(3, 2), "3", "y"), false},
-		{"volume statement removed, of the authorized binding", "", said(heldAt(3, 2), "2", "x"), heldAt(3, 2), false},
-		{"volume statement removed, of a binding before it", "", said(heldAt(3, 2), "1", "x"), heldAt(3, 2), true},
+		{"volume host binding", "status", va(), func() runtime.Object { g := va(); g.Status.HostBinding = bound; return g }(), false},
+		{"volume authorization", "status", va(), func() runtime.Object {
+			g := va()
+			g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 1}
+			return g
+		}(), false},
+		{"volume statement", "", held, func() runtime.Object {
+			g := held.DeepCopy()
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationReleaseStatement + "1": "x"}
+			return g
+		}(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := validate(p, attrs(cellA, tc.sub, tc.cur, tc.old)); (err == nil) != tc.admit {
 				t.Fatalf("err %v", err)
 			}
 		})
-	}
-}
-
-// TestHostBinding: a cell records, on its volume and network grants alike,
-// the next binding to a host incarnation it lists, and nothing else.
-func TestHostBinding(t *testing.T) {
-	p := plugin(valid)
-	at := func(revision int64, host, uid string) *runtimeapi.HostBinding {
-		return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(uid), Generation: "x"}, InstanceUID: "i1", MachineEpoch: 1}
-	}
-	for _, tc := range []struct {
-		name     string
-		old, cur *runtimeapi.HostBinding
-		admit    bool
-	}{
-		{"the first", nil, at(1, "h1", "u1"), true},
-		{"the first, not at 1", nil, at(2, "h1", "u1"), false},
-		{"the next", at(1, "h1", "u1"), at(2, "h2", "u2"), true},
-		{"a revision skipped", at(1, "h1", "u1"), at(3, "h2", "u2"), false},
-		{"another host at the revision", at(1, "h1", "u1"), at(1, "h2", "u2"), false},
-		{"an earlier one", at(2, "h2", "u2"), at(1, "h1", "u1"), false},
-		{"a host the cell does not list", nil, at(1, "h3", "u3"), false},
-		{"an earlier incarnation of a listed host", nil, at(1, "h1", "u0"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			volume := func(b *runtimeapi.HostBinding) *runtimeapi.VolumeAttachment {
-				return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va"}, Status: runtimeapi.VolumeAttachmentStatus{HostBinding: b}}
-			}
-			if err := validate(p, attrs(cellA, "status", volume(tc.cur), volume(tc.old))); (err == nil) != tc.admit {
-				t.Errorf("volume grant: err %v", err)
-			}
-			network := func(b *runtimeapi.HostBinding) *runtimeapi.NetworkAttachment {
-				return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na"}, Status: runtimeapi.NetworkAttachmentStatus{HostBinding: b}}
-			}
-			if err := validate(p, attrs(cellA, "status", network(tc.cur), network(tc.old))); (err == nil) != tc.admit {
-				t.Errorf("network grant: err %v", err)
-			}
-		})
-	}
-	authorized := func(credential string) *runtimeapi.VolumeAttachment {
-		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va"}, Status: runtimeapi.VolumeAttachmentStatus{
-			HostBinding:   at(1, "h1", "u1"),
-			Authorization: &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: runtimeapi.HostReference{Name: "h1", UID: "u1", Generation: "x"}, Credential: []byte(credential)}}}
-	}
-	if err := validate(p, attrs(cellA, "status", authorized("mine"), authorized("theirs"))); err == nil {
-		t.Error("a cell writes an authorization")
 	}
 }
 
@@ -522,7 +452,7 @@ func TestManagedFields(t *testing.T) {
 	}
 	reflect := old.DeepCopy()
 	reflect.Status.Host = "h1"
-	reflect.ManagedFields = append(reflect.ManagedFields, entry("ectobase-broker", "status", `{"f:status":{"f:host":{},"f:conditions":{"k:{\"type\":\"Ready\"}":{".":{},"f:status":{}}}}}`))
+	reflect.ManagedFields = append(reflect.ManagedFields, entry("ectobase-broker", "status", `{"f:status":{"f:host":{},"f:conditions":{"k:{\"type\":\"HostScheduled\"}":{".":{},"f:status":{}}}}}`))
 	if err := validate(p, attrs(cellA, "status", reflect, old)); err != nil {
 		t.Fatalf("owning what it reflects: %v", err)
 	}
@@ -621,15 +551,6 @@ func TestReportedText(t *testing.T) {
 		"the message of one": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) {
 			s.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving, Message: v}
 		}},
-		"a target's endpoint": {512, func(s *runtimeapi.MachineInstanceStatus, v string) {
-			s.Migration = &runtimeapi.InstanceMigrationStatus{Endpoint: v}
-		}},
-		"the endpoint a source names": {512, func(s *runtimeapi.MachineInstanceStatus, v string) {
-			s.Migration = &runtimeapi.InstanceMigrationStatus{TargetEndpoint: v}
-		}},
-		"the message of a migration": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) {
-			s.Migration = &runtimeapi.InstanceMigrationStatus{Message: v}
-		}},
 		"a condition's message": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) { s.Conditions[1].Message = v }},
 		"a condition's reason":  {128, func(s *runtimeapi.MachineInstanceStatus, v string) { s.Conditions[1].Reason = v }},
 	} {
@@ -677,7 +598,6 @@ func TestObjectSize(t *testing.T) {
 	managed := func(n int) []metav1.ManagedFieldsEntry {
 		return []metav1.ManagedFieldsEntry{{Manager: long(n), Operation: metav1.ManagedFieldsOperationUpdate}}
 	}
-	na := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "g", UID: "n1"}}
 	va := &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "g", UID: "v1"}}
 	for _, tc := range []struct {
 		name, sub string
@@ -692,9 +612,6 @@ func TestObjectSize(t *testing.T) {
 		}},
 		{"the host's capabilities on an instance", "status", instance(), func(o runtime.Object, n int) {
 			o.(*runtimeapi.MachineInstance).Status.HostCapabilities = []string{long(n)}
-		}},
-		{"the binding of an interface", "status", na, func(o runtime.Object, n int) {
-			o.(*runtimeapi.NetworkAttachment).Status.Binding = &runtimeapi.NetworkBinding{Data: []byte(long(n))}
 		}},
 		{"the managed fields of a volume grant", "", va, func(o runtime.Object, n int) { o.(*runtimeapi.VolumeAttachment).ManagedFields = managed(n) }},
 	} {

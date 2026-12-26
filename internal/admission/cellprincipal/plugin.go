@@ -18,16 +18,12 @@
 //     (status.classes, status.networkProfiles). The registration never
 //     changes; status.providers and the central conditions (Lost among
 //     them) are central's.
-//   - MachineInstance status: the reflected fields and conditions;
-//     NetworkAttachment status: status.binding and status.hostBinding;
-//     VolumeAttachment status: status.hostBinding. A hostBinding names a
-//     host incarnation the cell lists (its ComputeCell's status.hosts), and
-//     each other one is the next revision (see hostBinding).
+//   - MachineInstance status: the reflected fields and conditions, by whether
+//     it is an assignment or holds a place (see instanceStatus). Its main
+//     resource is read only.
 //   - Grants: the broker's finalizer, added or removed (it holds a grant
-//     while the cell has its copy). On a volume grant that the broker holds,
-//     the release statements of its hosts, each written once. An
-//     instance's main resource is read only: the cell reflects its
-//     execution status, nothing else.
+//     while the cell has its copy), and nothing of their status. Which host has
+//     what stays in the cell.
 //   - Nothing else: no create, no delete, no spec, label or annotation but
 //     those.
 //
@@ -41,7 +37,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -55,7 +50,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
@@ -164,32 +158,16 @@ func (p *Plugin) update(scope centralcell.Scope, sub string, cur, old runtime.Ob
 		if !ok {
 			return errors.New("the stored object is no NetworkAttachment")
 		}
-		switch sub {
-		case "":
+		if sub == "" {
 			return brokerFinalizer(o, c)
-		case "status":
-			if err := hostBinding(scope, o.Status.HostBinding, c.Status.HostBinding); err != nil {
-				return err
-			}
-			want := o.DeepCopy()
-			want.Status.Binding, want.Status.HostBinding = c.Status.Binding, c.Status.HostBinding
-			return same(want, c, o, fieldallow.Path("status", "binding"), fieldallow.Path("status", "hostBinding"))
 		}
 	case *runtimeapi.VolumeAttachment:
 		o, ok := old.(*runtimeapi.VolumeAttachment)
 		if !ok {
 			return errors.New("the stored object is no VolumeAttachment")
 		}
-		switch sub {
-		case "":
-			return brokerVolumeGrant(o, c)
-		case "status":
-			if err := hostBinding(scope, o.Status.HostBinding, c.Status.HostBinding); err != nil {
-				return err
-			}
-			want := o.DeepCopy()
-			want.Status.HostBinding = c.Status.HostBinding
-			return same(want, c, o, fieldallow.Path("status", "hostBinding"))
+		if sub == "" {
+			return brokerFinalizer(o, c)
 		}
 	}
 	return fmt.Errorf("may not write this %T", cur)
@@ -235,30 +213,6 @@ func storedBytes(obj runtime.Object) (int, error) {
 	return len(raw), err
 }
 
-// hostBinding admits a cell's write of a grant's status.hostBinding, cur in
-// place of old: it stays, or it is the next revision, on a host incarnation
-// the cell lists. The storage boundary decided that the grant is the
-// cell's (spec.cellRef); that a binding is never removed, and is its
-// grant's instance's, is the API's validation.
-func hostBinding(scope centralcell.Scope, old, cur *runtimeapi.HostBinding) error {
-	if cur == nil || old != nil && *cur == *old {
-		return nil
-	}
-	next := int64(1)
-	if old != nil {
-		next = old.Revision + 1
-	}
-	if cur.Revision != next {
-		return fmt.Errorf("host binding revision %d: the next is %d", cur.Revision, next)
-	}
-	if !slices.ContainsFunc(scope.Hosts, func(h computev1alpha1.CellHost) bool {
-		return h.Name == cur.HostRef.Name && h.UID == cur.HostRef.UID
-	}) {
-		return fmt.Errorf("binds a grant to host %s (%s), which its ComputeCell does not list", cur.HostRef.Name, cur.HostRef.UID)
-	}
-	return nil
-}
-
 // object is what the rules compare: a runtime object with metadata.
 type object interface {
 	runtime.Object
@@ -289,43 +243,7 @@ func brokerFinalizer[T object](old, cur T) error {
 	return same(want, cur, old, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
 }
 
-// brokerVolumeGrant admits brokerFinalizer's writes on a central volume
-// grant, and the one other the cell makes on it, while its broker holds it: it
-// adds what the grant's hosts said when they let go of it, and removes what
-// nobody asks for any more (binding.Statements). The provider judges it: a
-// statement is signed, and the cell can only withhold it.
-func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
-	added, removed, err := binding.Statements(old, cur)
-	if err != nil {
-		return err
-	}
-	keys := append(added, removed...)
-	if len(keys) == 0 {
-		return brokerFinalizer(old, cur)
-	}
-	if !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerBroker) {
-		return errors.New("release statements are carried only to a grant that the broker still holds")
-	}
-	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
-		return fmt.Errorf("finalizer %s given twice", f)
-	}
-	if _, ok := fieldallow.OnlyFinalizer(old.Finalizers, cur.Finalizers, runtimev1alpha1.FinalizerBroker); !ok {
-		return fmt.Errorf("changes a finalizer other than %s", runtimev1alpha1.FinalizerBroker)
-	}
-	want := old.DeepCopy()
-	want.Finalizers = cur.Finalizers
-	allowed := []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker)}
-	for _, key := range keys {
-		delete(want.Annotations, key)
-		if text, ok := cur.Annotations[key]; ok {
-			metav1.SetMetaDataAnnotation(&want.ObjectMeta, key, text)
-		}
-		allowed = append(allowed, fieldallow.Path("metadata", "annotations", key))
-	}
-	return same(want, cur, old, allowed...)
-}
-
-// instanceConditions are the instance conditions a cell reflects.
+// instanceConditions are those a cell reflects of an instance that holds a place.
 var instanceConditions = append([]string{runtimev1alpha1.ConditionDelivered}, runtimev1alpha1.BrokerReflectedConditions...)
 
 // assignmentConditions are those of an assignment: of its execution the
@@ -354,7 +272,7 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	}
 	want := old.DeepCopy()
 	s := cur.Status.DeepCopy() // field by field: a status field added later is protected
-	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
+	want.Status.Host, want.Status.State = s.Host, s.State
 	want.Status.HostCapabilities, want.Status.HostMigrationGroup = s.HostCapabilities, s.HostMigrationGroup
 	want.Status.HostDraining, want.Status.HostRef, want.Status.HostAddresses = s.HostDraining, s.HostRef, s.HostAddresses
 	conditions := instanceConditions
@@ -378,7 +296,7 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	}
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, conditions...)
 	return same(want, cur, old, append(append(fieldallow.ConditionPaths(conditions...), paths...),
-		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration"),
+		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"),
 		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
 		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"))...)
 }
@@ -389,9 +307,6 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 // endpoint, and its broker cuts the messages (cutMessage).
 func reportedText(old, cur *runtimeapi.MachineInstance) error {
 	var endpoints, messages []string
-	if m := cur.Status.Migration; m != nil {
-		endpoints, messages = append(endpoints, m.Endpoint, m.TargetEndpoint), append(messages, m.Message)
-	}
 	if e := cur.Status.Execution; e != nil && e.Handover != nil {
 		endpoints, messages = append(endpoints, e.Handover.Endpoint), append(messages, e.Handover.Message)
 	}

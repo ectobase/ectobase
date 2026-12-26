@@ -118,3 +118,21 @@ func HeldFor(obj metav1.Object, host runtimev1alpha1.HostReference) bool {
 	return Holds(obj) && obj.GetLabels()[runtimev1alpha1.LabelHost] == host.Name &&
 		obj.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID)
 }
+
+// NextHostBinding is the binding that a grant of inst, which shows shown, has to record
+// now that inst is bound to host: the next revision, or nil when shown is that binding
+// already, or inst is unbound (the last binding stands until there is another).
+func NextHostBinding(shown *runtimev1alpha1.HostBinding, inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
+	if host == nil {
+		return nil
+	}
+	next := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: *host, InstanceUID: inst.UID, MachineEpoch: inst.Spec.Epoch}
+	if shown != nil {
+		next.Revision = shown.Revision
+		if *next == *shown {
+			return nil
+		}
+		next.Revision++
+	}
+	return next
+}

@@ -185,7 +185,7 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 }
 
 // bind applies na's binding at its epoch, and host-1 as the host the cell
-// committed it to, as the broker reflects them.
+// committed it to, as the cell shows them.
 func bind(na *runtimev1alpha1.NetworkAttachment, binding string) {
 	obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
 		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().

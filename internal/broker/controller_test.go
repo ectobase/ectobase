@@ -14,19 +14,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"google.golang.org/protobuf/proto"
-
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -41,62 +37,27 @@ var _ = Describe("broker", func() {
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-	// newMachine creates a Machine of class "small" with interface eth0 (carrying
-	// a backendRef and parameters, which must stay in central) and a root volume,
-	// restricted to the given pool.
-	newMachine := func(name, onPool string) *computev1alpha1.Machine {
-		m := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
-				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": onPool}},
-				Interfaces: []computev1alpha1.MachineInterface{{
-					Name: "eth0",
-					Attachment: computev1alpha1.NetworkAttachmentSource{
-						ClassName:  "evpn",
-						Ref:        &computev1alpha1.TypedObjectReference{Kind: "FabricNIC", Name: name + "-nic"},
-						Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
-					},
-				}},
-				Volumes: []computev1alpha1.MachineVolume{
-					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name + "-root"}},
-				},
-			},
-		}
-		Expect(central.Create(ctx, &storagev1alpha1.Volume{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name + "-root"},
-			Spec: storagev1alpha1.VolumeSpec{
-				VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
-				Size:           resource.MustParse("1Gi"),
-			},
-		})).To(Succeed())
-		Expect(central.Create(ctx, m)).To(Succeed())
-		return m
+	newMachine := func(name, onCell string) *computev1alpha1.Machine {
+		GinkgoHelper()
+		return createMachine(ctx, ns.Name, name, onCell)
 	}
 
 	replicaExists := func(name string) bool {
 		return pool.Get(ctx, key(name), &runtimev1alpha1.MachineInstance{}) == nil
 	}
 
-	// bindCopy binds the instance copy name to host, as the host scheduler
-	// does: the cell labels a grant copy for a host only while its owner is
-	// bound there. Each spec binds to a host of its own: a deleted
-	// Host's record is retired by the cell scheduler, which this suite does
-	// not run.
-	bindCopy := func(name, host string) types.UID {
+	// bindCopy binds the instance copy name to a new Host of that name, as the host
+	// scheduler does. Each spec binds to a host of its own: a deleted Host's record is
+	// retired by the cell scheduler, which this suite does not run.
+	bindCopy := func(name, host string) {
 		GinkgoHelper()
 		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
-		if err := pool.Create(ctx, h); err == nil {
-			DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) })
-		} else {
-			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
-		}
+		Expect(pool.Create(ctx, h)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) })
 		replica := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(name), replica)).To(Succeed())
 		Expect(testenv.Bind(ctx, pool, replica, host)).To(Succeed())
-		listHost(ctx, *replica.Spec.HostRef)
-		return replica.Spec.HostRef.UID
 	}
 
 	// replicaUID returns the UID of the instance's copy, or "" if there is none.
@@ -106,6 +67,20 @@ var _ = Describe("broker", func() {
 			return ""
 		}
 		return replica.UID
+	}
+
+	// active waits until the cell was told that the assignment's copy name is Active: it
+	// has the copy of every grant then.
+	active := func(name string) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		copied := &runtimev1alpha1.MachineInstance{}
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+			g.Expect(copied.DeletionTimestamp).To(BeNil())
+			g.Expect(copied.Status.Delegation).NotTo(BeNil())
+			g.Expect(copied.Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+		}).Should(Succeed())
+		return copied
 	}
 
 	BeforeEach(func() {
@@ -147,15 +122,15 @@ var _ = Describe("broker", func() {
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue(), "delivered once Established")
 	})
 
-	It("delivers a placed instance whose grants are Ready", func() {
+	It("delivers a placed assignment whose grants are Ready, and says Active once the cell has them", func() {
 		newMachine("web", servedCell)
-
-		replica := &runtimev1alpha1.MachineInstance{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+		replica := active("web.e1")
 		centralInst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
 		Expect(replica.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, string(centralInst.UID)))
 		Expect(replica.Spec.CellRef.Name).To(Equal(servedCell))
+		Expect(replica.Spec.Delegation).To(Equal(centralInst.Spec.Delegation))
+		Expect(replica.Status.Delegation.Subjects).To(BeNil(), "central's record stays in central")
 		Expect(replica.OwnerReferences).To(BeEmpty())
 
 		na := &runtimev1alpha1.NetworkAttachment{}
@@ -181,12 +156,8 @@ var _ = Describe("broker", func() {
 		Expect(central.Get(ctx, key("web-root"), vol)).To(Succeed())
 		Expect(centralVA.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, centralVA.Labels[storagev1alpha1.LabelVolumeUID]))
-		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-broker"))
+		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, volumePool))
 		Expect(va.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker), "the volumeprovider's finalizer stays in central; the broker holds the copy")
-		conn := &corev1alpha1.VolumeConnection{}
-		Expect(proto.Unmarshal(va.Status.Context, conn)).To(Succeed(), "a volume context is an encoded ERI VolumeConnection")
-		Expect(conn.GetDriver()).To(Equal("fake"))
-		Expect(conn.GetHandle()).To(Equal(centralVA.Labels[storagev1alpha1.LabelVolumeUID]), "the published handle is the Volume's UID")
 
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
@@ -198,21 +169,12 @@ var _ = Describe("broker", func() {
 	})
 
 	// B-frozen (cell allocation and fencing design §4.16, N5): central
-	// changing a bound copy's class is a delivery the cell refuses. The
+	// changing the class of a place that is bound is a delivery the cell refuses. The
 	// broker reports it (DeliveryHealthy on the CellIdentity), counts it,
 	// backs the copy off, and goes on reflecting its status; the copy's
 	// deletion is never held back.
 	It("reports, counts and backs off a delivery the cell refuses for a bound copy's frozen fields, and still reflects and deletes it", func() {
-		// A central instance of no Machine: no instance controller re-applies
-		// its spec, so central's change below stands until the spec takes it
-		// back.
-		Expect(central.Create(ctx, &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelCell: servedCell}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-frozen"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				CellRef: cellRef(ctx, servedCell)},
-		})).To(Succeed())
+		createPlace(ctx, ns.Name)
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
 		bindCopy("web.e1", "h-frozen")
 		delivery := func(g Gomega) *metav1.Condition {
@@ -272,42 +234,6 @@ var _ = Describe("broker", func() {
 		Eventually(func(g Gomega) { g.Expect(delivery(g).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 	})
 
-	It("keeps the cell's host label on a grant copy across a re-sync, whatever central labels (§4.4)", func() {
-		newMachine("web", servedCell)
-		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-
-		By("the host scheduler binding the instance copy, and the binding controller labelling the grant copy with its host")
-		h1 := bindCopy("web.e1", "h-keep")
-		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h-keep"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
-		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
-
-		By("central changing an unrelated label, and setting a host label of its own")
-		centralNA := &runtimev1alpha1.NetworkAttachment{}
-		Expect(central.Get(ctx, key("web.e1.eth0"), centralNA)).To(Succeed())
-		patched := centralNA.DeepCopy()
-		if patched.Labels == nil {
-			patched.Labels = map[string]string{}
-		}
-		patched.Labels["broker-test/resync"] = "1"
-		patched.Labels[runtimev1alpha1.LabelHost] = "mallory"
-		Expect(central.Patch(ctx, patched, client.MergeFrom(centralNA))).To(Succeed())
-
-		hostLabel := func(g Gomega) string {
-			got := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(pool.Get(ctx, key("web.e1.eth0"), got)).To(Succeed())
-			return got.Labels[runtimev1alpha1.LabelHost]
-		}
-		Eventually(func(g Gomega) {
-			got := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(pool.Get(ctx, key("web.e1.eth0"), got)).To(Succeed())
-			g.Expect(got.Labels).To(HaveKeyWithValue("broker-test/resync", "1"))
-		}).Should(Succeed(), "the broker re-applied the copy")
-		Consistently(hostLabel).WithTimeout(2*time.Second).Should(Equal("h-keep"), "the broker never replaces or removes the host label")
-	})
-
 	It("does not deliver while a grant is not Ready", func() {
 		provider.HoldReady(key("web.e1.eth0"))
 		newMachine("web", servedCell)
@@ -342,59 +268,57 @@ var _ = Describe("broker", func() {
 		Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
 	})
 
-	It("deletes the copy once the central instance is gone", func() {
+	It("deletes the copies once central is through with an assignment", func() {
 		m := newMachine("web", servedCell)
-		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
-
-		By("deleting the Machine and, since envtest has no garbage collector, its instance")
+		active("web.e1")
 		Expect(central.Delete(ctx, m)).To(Succeed())
-		Expect(central.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
-
+		endAssignment(ctx, key("web.e1"))
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		for name, obj := range map[string]client.Object{"web.e1.eth0": &runtimev1alpha1.NetworkAttachment{}, "web.e1.root": &runtimev1alpha1.VolumeAttachment{}} {
+			Eventually(pool.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound))
+			Eventually(central.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound), "the broker still holds central's grant")
+		}
 	})
 
 	// Central is authoritative: a copy without its original is retired, also
 	// when central was restored from an older backup, which the broker cannot
 	// tell and does not try to (docs/operations.md, "Restoring central's
-	// database"). This shows that the copy goes, not that the host stopped the
-	// VM or that the network was torn down.
-	It("retires a running copy that central does not know, as after a restore from an older backup", func() {
+	// database"). This shows that the copy goes, and that it stays until the cell let go
+	// of it, not that the cell stopped the VM.
+	It("retires the copy of an assignment that central does not know, as after a restore from an older backup", func() {
 		m := newMachine("web", servedCell)
-		replica := &runtimev1alpha1.MachineInstance{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
-		running := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(replica.UID).
-			WithStatus(runtimeac.MachineInstanceStatus().WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning))
-		Expect(pool.Status().Apply(ctx, running, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		copied := active("web.e1")
+		By("the cell holding it, and recording that it runs its first execution")
 		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(central.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+			copied.Finalizers = append(copied.Finalizers, runtimev1alpha1.FinalizerDelegation)
+			g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			copied.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2}
+			g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
 		}).Should(Succeed())
 
 		Expect(central.Delete(ctx, m)).To(Succeed())
-		Expect(central.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		endAssignment(ctx, key("web.e1"))
+		Eventually(central.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+			g.Expect(copied.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+		Expect(copied.Status.Execution).NotTo(BeNil(), "the cell's record is not central's")
+
+		By("the cell letting go")
+		copied.Finalizers = nil
+		Expect(pool.Update(ctx, copied)).To(Succeed())
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
 	})
 
 	It("replaces the copy of an earlier incarnation", func() {
-		newMachine("web", servedCell)
+		old := createPlace(ctx, ns.Name)
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
-		old := &runtimev1alpha1.MachineInstance{}
-		Expect(central.Get(ctx, key("web.e1"), old)).To(Succeed())
-
-		By("deleting the central instance and its grants, as garbage collection would")
 		Expect(central.Delete(ctx, old)).To(Succeed())
-		Expect(central.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0"}})).To(Succeed())
-		Expect(central.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"}})).To(Succeed())
-
-		By("the instance controller re-expanding the Machine into a new incarnation")
+		Eventually(central.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		fresh := createPlace(ctx, ns.Name)
 		Eventually(func(g Gomega) {
-			fresh := &runtimev1alpha1.MachineInstance{}
-			g.Expect(central.Get(ctx, key("web.e1"), fresh)).To(Succeed())
-			g.Expect(fresh.UID).NotTo(Equal(old.UID))
 			replica := &runtimev1alpha1.MachineInstance{}
 			g.Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
 			g.Expect(replica.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, string(fresh.UID)))
@@ -404,8 +328,9 @@ var _ = Describe("broker", func() {
 	DescribeTable("never adopts the held copy of a grant's earlier incarnation, and delivers the new one once it is gone",
 		func(name string, newObj func() client.Object) {
 			newMachine("web", servedCell)
+			active("web.e1")
 			copied := newObj()
-			Eventually(pool.Get).WithArguments(ctx, key(name), copied).Should(Succeed())
+			Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
 			oldUID := copied.GetLabels()[runtimev1alpha1.LabelCentralUID]
 			Expect(oldUID).NotTo(BeEmpty())
 
@@ -417,21 +342,12 @@ var _ = Describe("broker", func() {
 				g.Expect(pool.Update(ctx, copied)).To(Succeed())
 			}).Should(Succeed())
 
-			By("deleting the central grant, which the instance controller re-creates under the same name")
+			By("central ending the assignment, and dropping the broker's hold in the cell's place, as after a Fence of a lost cell")
 			original := newObj()
 			Expect(central.Get(ctx, key(name), original)).To(Succeed())
-			Expect(central.Delete(ctx, original)).To(Succeed())
-			By("dropping the broker's finalizer from it, as a grant delivered before the broker held its grants has none")
-			Eventually(func(g Gomega) {
-				held := newObj()
-				err := central.Get(ctx, key(name), held)
-				if apierrors.IsNotFound(err) || (err == nil && held.GetUID() != original.GetUID()) {
-					return
-				}
-				g.Expect(err).NotTo(HaveOccurred())
-				held.SetFinalizers(slices.DeleteFunc(held.GetFinalizers(), func(f string) bool { return f == runtimev1alpha1.FinalizerBroker }))
-				g.Expect(central.Update(ctx, held)).To(Succeed())
-			}).Should(Succeed())
+			endAssignment(ctx, key("web.e1"))
+			letGo(ctx, original, runtimev1alpha1.FinalizerDelegation, runtimev1alpha1.FinalizerBroker)
+			By("the Machine getting an assignment and grants of the same names")
 			Eventually(func(g Gomega) {
 				fresh := newObj()
 				g.Expect(central.Get(ctx, key(name), fresh)).To(Succeed())
@@ -448,6 +364,10 @@ var _ = Describe("broker", func() {
 				g.Expect(pool.Get(ctx, key(name), got)).To(Succeed())
 				g.Expect(got.GetUID()).To(Equal(copied.GetUID()))
 				g.Expect(got.GetLabels()).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, oldUID))
+				asg := &runtimev1alpha1.MachineInstance{}
+				if err := pool.Get(ctx, key("web.e1"), asg); err == nil && asg.DeletionTimestamp.IsZero() {
+					g.Expect(asg.Status.Delegation).To(BeNil(), "the cell may start without the copy of every grant")
+				}
 			}).WithTimeout(3 * time.Second).Should(Succeed())
 
 			By("releasing the old copy, after which the new incarnation is delivered")
@@ -464,72 +384,75 @@ var _ = Describe("broker", func() {
 				g.Expect(got.GetDeletionTimestamp()).To(BeNil())
 				g.Expect(got.GetLabels()).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, string(fresh.GetUID())))
 			}).Should(Succeed())
+			active("web.e1")
 		},
 		Entry("NetworkAttachment", "web.e1.eth0", func() client.Object { return &runtimev1alpha1.NetworkAttachment{} }),
 		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
 	)
 
-	// A central instance stays until its grants are gone (FinalizerGrants), and
-	// they wait for the host, which lets go once the copy is being deleted.
-	It("deletes the copy of an instance that central deletes, and reports it until it is gone", func() {
-		newMachine("web", servedCell)
-		const hold = "broker-test/hold"
-		held := func(c client.Client, finalizer string) {
-			GinkgoHelper()
+	// A copy goes as soon as central deletes its original, which is held until the copy is
+	// gone: an assignment by its record, a place by the grants of its epoch.
+	DescribeTable("deletes the copy of an instance that central deletes, and reports it until it is gone",
+		func(create func(), say func(copied *runtimev1alpha1.MachineInstance), said OmegaMatcher) {
+			create()
+			const hold = "broker-test/hold"
+			held := func(c client.Client) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					inst := &runtimev1alpha1.MachineInstance{}
+					g.Expect(c.Get(ctx, key("web.e1"), inst)).To(Succeed())
+					inst.Finalizers = append(inst.Finalizers, hold)
+					g.Expect(c.Update(ctx, inst)).To(Succeed())
+				}).Should(Succeed())
+			}
+			held(pool)
+			held(central)
+			original, copied := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
+			Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
+			Expect(central.Delete(ctx, original)).To(Succeed())
 			Eventually(func(g Gomega) {
-				inst := &runtimev1alpha1.MachineInstance{}
-				g.Expect(c.Get(ctx, key("web.e1"), inst)).To(Succeed())
-				inst.Finalizers = append(inst.Finalizers, finalizer)
-				g.Expect(c.Update(ctx, inst)).To(Succeed())
+				g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+				g.Expect(copied.DeletionTimestamp).NotTo(BeNil())
 			}).Should(Succeed())
-		}
-		held(pool, hold)
-		held(central, hold) // beyond its grants, which nobody keeps here
-		original, copied := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
-		Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
-		Expect(central.Delete(ctx, original)).To(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
-			g.Expect(copied.DeletionTimestamp).NotTo(BeNil())
-		}).Should(Succeed())
 
-		By("reporting what its host says of it meanwhile")
-		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
-			copied.Status.State = runtimev1alpha1.InstanceStateStopped
-			g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
-		}).Should(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
-			g.Expect(original.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
-		}).Should(Succeed())
+			By("reporting what the cell says of it meanwhile")
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+				say(copied)
+				g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
+				g.Expect(original).To(said)
+			}).Should(Succeed())
 
-		By("delivering no other copy once this one is gone")
-		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
-			copied.Finalizers = nil
-			g.Expect(pool.Update(ctx, copied)).To(Succeed())
-		}).Should(Succeed())
-		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
-		Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
-			original.Finalizers = nil
-			g.Expect(central.Update(ctx, original)).To(Succeed())
-		}).Should(Succeed())
-	})
+			By("delivering no other copy once this one is gone")
+			Eventually(func(g Gomega) {
+				g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+				copied.Finalizers = nil
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
+			Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
+			letGo(ctx, original, hold)
+		},
+		Entry("an assignment", func() { newMachine("web", servedCell); active("web.e1") },
+			func(copied *runtimev1alpha1.MachineInstance) {
+				copied.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2}
+			}, HaveField("Status.Execution", HaveField("Epoch", int64(2)))),
+		Entry("a place", func() { createPlace(ctx, ns.Name); Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue()) },
+			func(copied *runtimev1alpha1.MachineInstance) { copied.Status.Host = "host-1" }, HaveField("Status.Host", "host-1")),
+	)
 
 	DescribeTable("holds a central grant it delivered until its copy is gone from the pool cluster",
 		func(name string, newObj func() client.Object) {
 			newMachine("web", servedCell)
+			active("web.e1")
 			original := newObj()
-			Eventually(func(g Gomega) {
-				g.Expect(pool.Get(ctx, key(name), newObj())).To(Succeed())
-				g.Expect(central.Get(ctx, key(name), original)).To(Succeed())
-				g.Expect(original.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
-			}).Should(Succeed())
+			Expect(central.Get(ctx, key(name), original)).To(Succeed())
+			Expect(original.GetFinalizers()).To(ContainElement(runtimev1alpha1.FinalizerBroker))
 
-			By("holding the copy with a finalizer, as the computelet does while its machine uses it")
+			By("holding the copy with a finalizer")
 			const hold = "broker-test/hold"
 			copied := newObj()
 			Eventually(func(g Gomega) {
@@ -538,8 +461,8 @@ var _ = Describe("broker", func() {
 				g.Expect(pool.Update(ctx, copied)).To(Succeed())
 			}).Should(Succeed())
 
-			By("deleting the central grant, whose copy is deleted and its central original kept")
-			Expect(central.Delete(ctx, original)).To(Succeed())
+			By("central ending the assignment: the copy is deleted, and its central original kept")
+			endAssignment(ctx, key("web.e1"))
 			Eventually(func(g Gomega) {
 				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
 				g.Expect(copied.GetDeletionTimestamp()).NotTo(BeNil())
@@ -587,12 +510,12 @@ var _ = Describe("broker", func() {
 
 	It("releases a central grant deleted with propagationPolicy=Orphan, and keeps its orphan finalizer", func() {
 		newMachine("web", servedCell)
+		active("web.e1")
 		original := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
-			g.Expect(central.Get(ctx, key("web.e1.eth0"), original)).To(Succeed())
-			g.Expect(original.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker))
-		}).Should(Succeed())
+		Expect(central.Get(ctx, key("web.e1.eth0"), original)).To(Succeed())
+		others := slices.DeleteFunc(slices.Clone(original.Finalizers), func(f string) bool { return f == runtimev1alpha1.FinalizerBroker })
+		Expect(others).NotTo(HaveLen(len(original.Finalizers)))
+		endDelegation(ctx, key("web.e1"))
 
 		Expect(central.Delete(ctx, original, client.PropagationPolicy(metav1.DeletePropagationOrphan))).To(Succeed())
 		DeferCleanup(func() {
@@ -608,7 +531,7 @@ var _ = Describe("broker", func() {
 			got := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(central.Get(ctx, key("web.e1.eth0"), got)).To(Succeed(), "the orphaning deletion ended before its dependents were orphaned")
 			g.Expect(got.UID).To(Equal(original.UID))
-			g.Expect(got.Finalizers).To(ConsistOf(metav1.FinalizerOrphanDependents), "the broker's hold is released, and only it")
+			g.Expect(got.Finalizers).To(ConsistOf(append(others, metav1.FinalizerOrphanDependents)), "the broker's hold is released, and only it")
 		}).Should(Succeed())
 	})
 
@@ -624,62 +547,40 @@ var _ = Describe("broker", func() {
 			g.Expect(na.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerBroker))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
-		Expect(central.Delete(ctx, na)).To(Succeed())
+		uid := na.UID
+		letGo(ctx, na, runtimev1alpha1.FinalizerDelegation)
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.NetworkAttachment{}
 			err := central.Get(ctx, key("db.e1.eth0"), got)
 			if err == nil {
-				g.Expect(got.UID).NotTo(Equal(na.UID))
+				g.Expect(got.UID).NotTo(Equal(uid))
 				return
 			}
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		}).Should(Succeed())
 	})
 
-	It("replaces, never re-owns, a labelled grant copy when its instance copy is re-created (the binding invariant)", func() {
+	It("delivers a copy again that was deleted in the cell alone, and replaces, never re-owns, the copies of its grants", func() {
 		newMachine("web", servedCell)
-		replica := &runtimev1alpha1.MachineInstance{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
-		h1 := bindCopy("web.e1", "h-reown")
-		Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
-		label := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).
-			WithLabels(map[string]string{runtimev1alpha1.LabelHost: "h-reown"}).WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(h1)})
-		Expect(pool.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership)).To(Succeed())
-
-		By("the instance copy going, and the broker re-creating it under a new UID")
+		replica := active("web.e1")
+		was := map[string]client.Object{"web.e1.eth0": &runtimev1alpha1.NetworkAttachment{}, "web.e1.root": &runtimev1alpha1.VolumeAttachment{}}
+		for name, obj := range was {
+			Expect(pool.Get(ctx, key(name), obj)).To(Succeed())
+		}
 		Expect(pool.Delete(ctx, replica)).To(Succeed())
-		fresh := &runtimev1alpha1.MachineInstance{}
-		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web.e1"), fresh)).To(Succeed())
-			g.Expect(fresh.UID).NotTo(Equal(replica.UID))
-		}).Should(Succeed())
-		Eventually(func(g Gomega) {
-			copied := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(pool.Get(ctx, key("web.e1.eth0"), copied)).To(Succeed())
-			g.Expect(copied.UID).NotTo(Equal(na.UID), "the labelled copy was re-owned, not replaced")
-			g.Expect(metav1.GetControllerOf(copied).UID).To(Equal(fresh.UID))
-			g.Expect(copied.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
-		}).Should(Succeed())
-	})
-
-	It("re-creates a copy deleted in the pool cluster", func() {
-		newMachine("web", servedCell)
-		replica := &runtimev1alpha1.MachineInstance{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
-
-		Expect(pool.Delete(ctx, replica)).To(Succeed())
-		Eventually(func(g Gomega) {
-			fresh := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web.e1"), fresh)).To(Succeed())
-			g.Expect(fresh.UID).NotTo(Equal(replica.UID))
-		}).Should(Succeed())
+		Eventually(replicaUID).WithArguments("web.e1").ShouldNot(BeElementOf(types.UID(""), replica.UID))
+		fresh := active("web.e1")
+		for name, old := range was {
+			copied := old.DeepCopyObject().(client.Object)
+			Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
+			Expect(copied.GetUID()).NotTo(Equal(old.GetUID()), "the copy was re-owned, not replaced")
+			Expect(metav1.GetControllerOf(copied).UID).To(Equal(fresh.UID))
+		}
 	})
 
 	It("keeps copies while central cannot be read", func() {
 		newMachine("web", servedCell)
-		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
+		active("web.e1")
 
 		unreachable := &broker.Reconciler{
 			Central:       failingClient{Client: central},
@@ -726,9 +627,9 @@ var _ = Describe("broker", func() {
 
 		It("keeps the copy of a grant whose pool label was removed", func() {
 			newMachine("web", servedCell)
-			Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
+			active("web.e1")
 			copied := &runtimev1alpha1.NetworkAttachment{}
-			Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), copied).Should(Succeed())
+			Expect(pool.Get(ctx, key("web.e1.eth0"), copied)).To(Succeed())
 
 			na := &runtimev1alpha1.NetworkAttachment{}
 			Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
@@ -747,9 +648,7 @@ var _ = Describe("broker", func() {
 
 		It("keeps every copy when the broker is started with a cell it does not serve", func() {
 			newMachine("web", servedCell)
-			replica := &runtimev1alpha1.MachineInstance{}
-			Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
-			Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+			replica := active("web.e1")
 
 			By("attaching central filtered to a cell nothing is placed on")
 			wrong, err := broker.NewCentralCluster(centralCfg, scheme, "cell-z")
@@ -774,8 +673,9 @@ var _ = Describe("broker", func() {
 		})
 	})
 
-	It("reflects the pool copy's host, state and conditions onto the central instance", func() {
-		m := newMachine("web", servedCell)
+	// Of an assignment the broker reports its execution's: test/cell and test/envtest.
+	It("reflects the host, state and conditions of a place's copy onto the central instance", func() {
+		m := createPlace(ctx, ns.Name)
 		replica := &runtimev1alpha1.MachineInstance{}
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
 
@@ -790,8 +690,7 @@ var _ = Describe("broker", func() {
 				WithHost("host-1").
 				WithState(runtimev1alpha1.InstanceStateRunning).
 				WithConditions(
-					condition(runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonHostScheduled),
-					condition(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)))
+					condition(runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonHostScheduled)))
 		Expect(pool.Status().Apply(ctx, report, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 
 		centralInst := &runtimev1alpha1.MachineInstance{}
@@ -799,7 +698,7 @@ var _ = Describe("broker", func() {
 			g.Expect(central.Get(ctx, key("web.e1"), centralInst)).To(Succeed())
 			g.Expect(centralInst.Status.Host).To(Equal("host-1"))
 			g.Expect(centralInst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
-			for _, t := range []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady} {
+			for _, t := range []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled} {
 				c := meta.FindStatusCondition(centralInst.Status.Conditions, t)
 				g.Expect(c).NotTo(BeNil(), t)
 				g.Expect(c.Status).To(Equal(metav1.ConditionTrue), t)
@@ -816,11 +715,11 @@ var _ = Describe("broker", func() {
 			return got.ResourceVersion
 		}).WithTimeout(2 * time.Second).Should(Equal(centralInst.ResourceVersion))
 
-		By("changing the spec: the copy's Ready is now stale, and central keeps its last reflection")
+		By("changing the spec: the copy's HostScheduled is now stale, and central keeps its last reflection")
 		reflectedAt := centralInst.Generation
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Power = computev1alpha1.PowerOff
+			m.Spec.Power = runtimev1alpha1.PowerOff
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {
@@ -828,39 +727,10 @@ var _ = Describe("broker", func() {
 			g.Expect(centralInst.Generation).To(BeNumerically(">", reflectedAt))
 			delivered := meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionDelivered)
 			g.Expect(delivered.ObservedGeneration).To(Equal(centralInst.Generation))
-			ready := meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionReady)
-			g.Expect(ready).NotTo(BeNil())
-			g.Expect(ready.ObservedGeneration).To(Equal(reflectedAt), "a stale copy condition is not reported as observed")
+			scheduled := meta.FindStatusCondition(centralInst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(scheduled).NotTo(BeNil())
+			g.Expect(scheduled.ObservedGeneration).To(Equal(reflectedAt), "a stale copy condition is not reported as observed")
 		}).Should(Succeed())
-	})
-	It("reflects a network grant copy's binding onto the central grant", func() {
-		newMachine("web", servedCell)
-		copied := &runtimev1alpha1.NetworkAttachment{}
-		Eventually(pool.Get).WithArguments(ctx, key("web.e1.eth0"), copied).Should(Succeed())
-
-		bind := func(node string) {
-			obj := runtimeac.NetworkAttachment(copied.Name, copied.Namespace).WithUID(copied.UID).
-				WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-					WithData([]byte(node)...).WithEpoch(1)))
-			Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("ectobase-computelet"), client.ForceOwnership)).To(Succeed())
-		}
-		reflected := func(node string) {
-			Eventually(func(g Gomega) {
-				na := &runtimev1alpha1.NetworkAttachment{}
-				g.Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-				g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Data: []byte(node), Epoch: 1}))
-				g.Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
-					HaveField("Manager", broker.FieldManager),
-					HaveField("Subresource", "status"),
-				)))
-				g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the provider's status stays")
-			}).Should(Succeed())
-		}
-		bind("vtep-1")
-		reflected("vtep-1")
-		By("a binding that changes is reflected too: the provider decides what it means")
-		bind("vtep-2")
-		reflected("vtep-2")
 	})
 })
 

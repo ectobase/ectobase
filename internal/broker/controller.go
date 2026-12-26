@@ -5,7 +5,6 @@ package broker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -30,20 +29,16 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 )
 
-// Reconciler delivers instances placed on CellName from central into this
-// cell and keeps the copies in sync. It also reflects what each pool copy
-// reports (its host, state, migration report and conditions, and the facts of
-// its host) back onto the central instance's status, next to Delivered (see
-// CentralStatusWith), each network grant copy's binding onto its central
-// grant, and the host the cell committed the instance to onto every grant
-// (status.hostBinding, see NextHostBinding). It runs in the pool cluster.
+// Reconciler delivers central's instances on CellName into this cell and keeps the
+// copies in sync: the assignments with their grants, and the places that a move holds
+// (RoleReservation), which have no grants. What the cell runs under an assignment is
+// its own, and no copy of anything. It reflects onto central's instance what the cell
+// says of it (see AssignmentStatus and PlaceStatus). It runs in the pool cluster.
 //
-// In central it patches the status of its grants, besides its instances'
-// status and its grants' finalizer: the bindings it reflects.
+// In central it writes its instances' status and its grants' finalizer.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
@@ -95,24 +90,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	wait, err := r.deliver(ctx, req)
-	refused := &reflectionError{}
-	if err != nil && !errors.As(err, &refused) {
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// A binding central does not take yet holds no release back.
-	if err := errors.Join(err, r.releaseCentralGrants(ctx, req.Namespace, req.Name)); err != nil {
+	if err := r.releaseCentralGrants(ctx, req.Namespace, req.Name); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.Refusals.Reconciled(req.NamespacedName)
 	return ctrl.Result{RequeueAfter: wait}, nil
 }
-
-// reflectionError are the bindings a pass could not write to central, e.g.
-// of a host its ComputeCell does not list yet. Everything else of the pass
-// went on; it is retried with backoff.
-type reflectionError struct{ errs []error }
-
-func (e *reflectionError) Error() string { return errors.Join(e.errs...).Error() }
 
 // deliver delivers the central instance named by req, keeps its copy in
 // sync, or deletes the copy (see Decide). It returns how long a copy whose
@@ -145,16 +131,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		return r.deliverAssignment(ctx, req.NamespacedName, central, replica)
 	}
 
-	var grants Grants
-	deliverable := false
-	if central != nil {
-		if grants, err = r.centralGrants(ctx, central); err != nil {
-			return 0, err
-		}
-		deliverable = Deliverable(central, grants, r.CellName)
-	}
-
-	switch Decide(central, replica, deliverable) {
+	switch Decide(central, replica, central != nil && placedOn(central, r.CellName)) {
 	case Delete:
 		// The cache only suggests the original is gone, or going; a live read
 		// decides.
@@ -174,7 +151,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		// delivered on the next reconcile. A refused delivery of the copy
 		// never holds its deletion back.
 		r.Refusals.Delivered(req.NamespacedName)
-		if err := r.deleteReplica(ctx, replica); err != nil {
+		if err := deleteExact(ctx, r.Pool, replica); err != nil {
 			return 0, err
 		}
 		if central != nil && string(central.UID) == replica.Labels[runtimev1alpha1.LabelCentralUID] {
@@ -184,15 +161,15 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		}
 		return 0, nil
 	case Sync:
-		return r.sync(ctx, central, replica, grants)
+		return r.syncPlace(ctx, central, replica)
 	default:
 		return 0, nil
 	}
 }
 
-// centralGrants reads the grants inst names. A grant missing from central is
-// left out; Deliverable then refuses a first delivery, and sync prunes its copy
-// once a live read of central confirms the grant is gone.
+// centralGrants reads the grants that the assignment inst names. A grant missing from
+// central is left out; Deliverable then refuses a first delivery, and deliverGrants
+// prunes its copy once a live read of central confirms the grant is gone.
 func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (Grants, error) {
 	grants := Grants{
 		Network: map[string]*runtimev1alpha1.NetworkAttachment{},
@@ -222,62 +199,45 @@ func (r *Reconciler) centralGrants(ctx context.Context, inst *runtimev1alpha1.Ma
 	return grants, nil
 }
 
-// sync delivers inst and its grants into the pool cluster, or brings their
-// copies up to date, then writes the broker's status on central: Delivered,
-// plus what the pool copy reports. copied is the copy as read before this
-// sync, or nil on a first delivery. A delivery of the instance that the
-// cell refuses for changing a bound copy's frozen fields (B-frozen, cell
-// allocation and fencing design §4.16) is recorded in Refusals and backed
-// off: the copy stays as it is, and its grant copies and its status
-// reflection go on. It returns how long the copy is backed off.
-func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants) (time.Duration, error) {
+// syncPlace delivers inst, which holds a place in the cell, or brings its copy up to
+// date, then writes on central what the cell says of it. copied is the copy as read
+// before, or nil on a first delivery. A delivery that the cell refuses for changing a
+// bound copy's frozen fields (B-frozen, cell allocation and fencing design §4.16) is
+// recorded in Refusals and backed off: the copy stays as it is, and is still
+// reflected. It returns how long the copy is backed off.
+func (r *Reconciler) syncPlace(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) (time.Duration, error) {
+	key := client.ObjectKeyFromObject(inst)
+	wait, backingOff := r.Refusals.BackingOff(key, inst.Generation)
+	if backingOff && copied != nil {
+		return wait, r.setStatus(ctx, inst, copied)
+	}
 	replica, err := InstanceReplica(inst)
 	if err != nil {
 		return 0, err
 	}
-	key := client.ObjectKeyFromObject(inst)
-	wait, backingOff := r.Refusals.BackingOff(key, inst.Generation)
-	var replicaUID types.UID
-	switch {
-	case backingOff && copied != nil:
-		replicaUID = copied.UID
-	default:
-		err := r.Pool.Apply(ctx, replica, client.FieldOwner(FieldManager), client.ForceOwnership)
-		if fields, frozen := FrozenFields(err); frozen && copied != nil {
-			wait = r.Refusals.Refused(key, inst.Generation, fields)
-			log.FromContext(ctx).Error(err, "the cell refuses the delivery: it changes a bound copy's frozen fields; backing off", "fields", fields, "retryIn", wait)
-			replicaUID = copied.UID
-			break
-		}
-		if err != nil {
-			return 0, fmt.Errorf("delivering instance: %w", err)
-		}
-		r.Refusals.Delivered(key)
-		wait = 0
-		// Apply decodes the response, so the copy's pool-cluster UID is known.
-		replicaUID = *replica.UID
-		copied = reflectedCopy(copied, replica)
+	err = r.Pool.Apply(ctx, replica, client.FieldOwner(FieldManager), client.ForceOwnership)
+	if fields, frozen := FrozenFields(err); frozen && copied != nil {
+		wait = r.Refusals.Refused(key, inst.Generation, fields)
+		log.FromContext(ctx).Error(err, "the cell refuses the delivery: it changes a bound copy's frozen fields; backing off", "fields", fields, "retryIn", wait)
+		return wait, r.setStatus(ctx, inst, copied)
 	}
-	return wait, r.deliverGrants(ctx, inst, copied, grants, replicaUID)
+	if err != nil {
+		return 0, fmt.Errorf("delivering instance: %w", err)
+	}
+	r.Refusals.Delivered(key)
+	return 0, r.setStatus(ctx, inst, reflectedCopy(copied, replica))
 }
 
-// deliverGrants delivers inst's grants for its copy replicaUID, prunes the
-// copies of grants it no longer names, and writes the broker's status on
-// central (copied is the copy as read, or as just delivered).
+// deliverGrants delivers the grants of the assignment inst for its copy replicaUID,
+// prunes the copies of grants it no longer names, and writes the broker's status on
+// central (copied is the copy as just delivered, see reflectedCopy).
 func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants, replicaUID types.UID) error {
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
-	var host *runtimev1alpha1.HostReference
-	if copied != nil {
-		host = copied.Spec.HostRef
-	}
-	var unreflected []error
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)
-		copiedNA := &runtimev1alpha1.NetworkAttachment{}
-		if deliver, err := r.deliverable(ctx, na, copiedNA, replicaUID); err != nil || !deliver {
-			if err != nil {
-				return err
-			}
+		if deliver, err := r.deliverable(ctx, na, &runtimev1alpha1.NetworkAttachment{}, replicaUID); err != nil {
+			return err
+		} else if !deliver {
 			continue
 		}
 		obj, status, err := NetworkAttachmentReplica(na, replicaUID)
@@ -287,123 +247,26 @@ func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1a
 		if err := r.applyNetworkGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering network attachment %s: %w", na.Name, err)
 		}
-		// The copy as read before this delivery: its binding is the
-		// computelet's, which a delivery never changes.
-		bound, err := r.committedBinding(ctx, na.Status.HostBinding, inst, host)
-		if err != nil {
-			return err
-		}
-		if obj := NetworkBindingStatus(na, copiedNA, bound); obj != nil {
-			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
-				unreflected = append(unreflected, fmt.Errorf("reflecting the binding of network attachment %s: %w", na.Name, err))
-			}
-		}
 	}
 	for _, va := range grants.Volume {
 		keepVols.Insert(va.Name)
-		copiedVA := &runtimev1alpha1.VolumeAttachment{}
-		if deliver, err := r.deliverable(ctx, va, copiedVA, replicaUID); err != nil || !deliver {
-			if err != nil {
-				return err
-			}
+		if deliver, err := r.deliverable(ctx, va, &runtimev1alpha1.VolumeAttachment{}, replicaUID); err != nil {
+			return err
+		} else if !deliver {
 			continue
 		}
-		obj, status, err := VolumeAttachmentReplica(va, replicaUID, host)
+		obj, status, err := VolumeAttachmentReplica(va, replicaUID)
 		if err != nil {
 			return err
 		}
 		if err := r.applyVolumeGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering volume attachment %s: %w", va.Name, err)
 		}
-		// What an earlier host said goes before the next binding, whose
-		// authorization needs it. A grant that changed enqueues the instance.
-		if err := r.carryStatements(ctx, va, copiedVA); ignoreGone(err) != nil {
-			unreflected = append(unreflected, err)
-			continue
-		} else if err != nil {
-			continue
-		}
-		bound, err := r.volumeBinding(ctx, va, inst, host)
-		if err != nil {
-			return err
-		}
-		if obj := VolumeBindingStatus(va, bound); obj != nil {
-			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
-				unreflected = append(unreflected, fmt.Errorf("reflecting the host binding of volume attachment %s: %w", va.Name, err))
-			}
-		}
 	}
 	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols, r.pruneUnwanted); err != nil {
 		return err
 	}
-
-	if err := r.setStatus(ctx, inst, copied); err != nil {
-		return err
-	}
-	if len(unreflected) > 0 {
-		return &reflectionError{errs: unreflected}
-	}
-	return nil
-}
-
-// committedBinding is the binding central has to record for a grant of inst
-// that shows shown (see NextHostBinding), or nil. cached is the host the
-// cache shows inst's copy bound to; when it calls for another binding, a
-// read of the copy past the cache decides. The caller read the grant before,
-// and writes on condition that it did not change since: a broker that holds
-// an old binding, from a cache behind the cell or after it lost the lease,
-// never records it over a newer one.
-func (r *Reconciler) committedBinding(ctx context.Context, shown *runtimev1alpha1.HostBinding, inst *runtimev1alpha1.MachineInstance, cached *runtimev1alpha1.HostReference) (*runtimev1alpha1.HostBinding, error) {
-	if NextHostBinding(shown, inst, cached) == nil {
-		return nil, nil
-	}
-	live := &runtimev1alpha1.MachineInstance{}
-	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(inst), live); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil // its deletion re-enqueues the instance
-		}
-		return nil, fmt.Errorf("reading the copy of %s live: %w", inst.Name, err)
-	}
-	if live.Labels[runtimev1alpha1.LabelCentralUID] != string(inst.UID) {
-		return nil, nil
-	}
-	return NextHostBinding(shown, inst, live.Spec.HostRef), nil
-}
-
-// volumeBinding is committedBinding for the volume grant va, but nil until host,
-// the one the cache shows, holds va's copy: it is labelled for it, with the
-// computelet's finalizer, and its instance is still bound there, held and not
-// leaving, both read past the cache and in this order. Then the host sees the
-// copy when it releases the instance, and lets go of it.
-//
-// Only a recorded binding is authorized: from there on, the backend may wait for
-// the host's word that it let go, and a host that holds nothing would never say
-// it (M5 contracts, 13.13.4). The host scheduler's label enqueues the instance.
-func (r *Reconciler) volumeBinding(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.HostReference) (*runtimev1alpha1.HostBinding, error) {
-	if NextHostBinding(va.Status.HostBinding, inst, host) == nil {
-		return nil, nil
-	}
-	copied, bound := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.MachineInstance{}
-	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(va), copied); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading the copy of %s live: %w", va.Name, err)
-	}
-	if copied.Labels[runtimev1alpha1.LabelCentralUID] != string(va.UID) || !binding.HeldFor(copied, *host) {
-		return nil, nil
-	}
-	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(inst), bound); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil // its deletion re-enqueues the instance
-		}
-		return nil, fmt.Errorf("reading the copy of %s live: %w", inst.Name, err)
-	}
-	if c := metav1.GetControllerOfNoCopy(copied); bound.Labels[runtimev1alpha1.LabelCentralUID] != string(inst.UID) || c == nil || c.UID != bound.UID ||
-		!binding.Holds(bound) || binding.Of(bound, true).State() != binding.Bound || *bound.Spec.HostRef != *host {
-		return nil, nil
-	}
-	return NextHostBinding(va.Status.HostBinding, inst, host), nil
+	return r.setStatus(ctx, inst, copied)
 }
 
 // deliverable reports whether the copy of the central grant original may be
@@ -483,15 +346,11 @@ func centralGrantHold(grant client.Object) (runtime.ApplyConfiguration, error) {
 // instance that are being deleted: each one's copy is deleted, and once the
 // pool cluster no longer has it, the broker's finalizer is dropped from the
 // grant (see releaseCentralGrant). A volume grant's copy is held by the
-// broker's own finalizer: once its host let it go, settleVolumeCopies lets
-// the grant go first, with what the host said, then the copy. It runs
+// broker's own finalizer until the cell let go of it (settleVolumeCopies). It runs
 // on every reconcile, whatever became of the instance: its grants may
 // outlive it.
 func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instance string) error {
 	if err := r.settleVolumeCopies(ctx, namespace, instance); err != nil {
-		return err
-	}
-	if err := r.releaseLostCopies(ctx, namespace, instance); err != nil {
 		return err
 	}
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
@@ -525,12 +384,11 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 //
 // Its copy, as an uncached read of the pool cluster shows it, is deleted
 // (UID precondition) once a live read of central confirms the grant is
-// being deleted, gone or replaced (see originalReleased). The copy may be held
-// by the computelet's finalizer until the host no longer uses it; its deletion
-// re-enqueues the instance. Only once the uncached read shows no copy of
-// this grant (NotFound, or a copy of another incarnation, which is never
-// adopted) is the broker's finalizer dropped, which lets central release
-// the grant: only that entry goes (see applyutil.DropFinalizer), so the
+// being deleted, gone or replaced (see originalReleased), and the cell let go
+// of it (deleteGrantCopy). Its deletion re-enqueues the instance. Only once
+// the uncached read shows no copy of this grant (NotFound, or a copy of
+// another incarnation, which is never adopted) is the broker's finalizer
+// dropped, which lets central release the grant: only that entry goes (see applyutil.DropFinalizer), so the
 // foregroundDeletion or orphan finalizer of the grant's deletion stays. A
 // grant this broker never delivered carries no finalizer, and nothing waits
 // for it.
@@ -565,65 +423,11 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 	return nil
 }
 
-// releaseLostCopies drops the computelet's hold on the network grant copies of the
-// instance named instance that are being deleted, whose Host incarnation is gone and
-// whose central original is gone too. Until then that hold keeps the copy, and the
-// copy central's grant: nobody but the host can say that it let go of the interface,
-// so central has to have it cut off (M5 contracts, 13.17). That the original is gone
-// is no proof that it was cut off: central may have been restored from before the
-// grant. It need not be one. Central never reads a copy to decide, so dropping it
-// gives the interface to nobody, and what bars another holder is its provider's own
-// record. Only an answer of central counts, never a failed read or the cache. The
-// cache suggests that the Host is gone; the cell admits the release by a read of its
-// own.
-func (r *Reconciler) releaseLostCopies(ctx context.Context, namespace, instance string) error {
-	copies := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.Pool.List(ctx, copies, client.InNamespace(namespace)); err != nil {
-		return fmt.Errorf("listing network attachment copies: %w", err)
-	}
-	for i := range copies.Items {
-		na := &copies.Items[i]
-		host, uid := na.Labels[runtimev1alpha1.LabelHost], na.Annotations[runtimev1alpha1.AnnotationHostUID]
-		if na.Spec.InstanceName != instance || na.DeletionTimestamp.IsZero() || assignmentOf(na) != nil || host == "" ||
-			!controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
-			continue
-		}
-		h, err := getOrNil(ctx, r.Pool, client.ObjectKey{Name: host}, &runtimev1alpha1.Host{})
-		if err != nil {
-			return fmt.Errorf("reading host %s: %w", host, err)
-		}
-		if h != nil && string(h.UID) == uid {
-			continue // it lets go itself
-		}
-		if gone, err := r.originalGone(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil {
-			return err
-		} else if !gone {
-			continue
-		}
-		if err := applyutil.DropFinalizer(ctx, r.Pool, r.PoolReader, na, runtimev1alpha1.FinalizerComputelet); err != nil {
-			return fmt.Errorf("releasing the copy %s, held for the gone host %s: %w", na.Name, host, err)
-		}
-		log.FromContext(ctx).Info("released a network grant copy of a gone host: central's grant is gone", "grant", na.Name, "host", host)
-	}
-	return nil
-}
-
-// settleVolumeCopies ends the broker's hold on the volume grant copies of
-// the instance named instance that are being deleted and that nothing else
-// holds any more (the computelet's finalizer is gone: its host released
-// the copy, or hostwatch's forced release did, for a lost host). What its hosts
-// said is first written on the copy's central original (carryStatements), if the
-// copy's central UID names it and the broker holds it: only a host's own release
-// puts that there (computelet.releaseVolume), so a forced release never does.
-// The original may be live: its next copy is for another host, whose
-// authorization needs the statement. One being deleted is then let go. Then the
-// copy's own finalizer goes. A crash in between repeats the step that did not
-// happen: the first are skipped once the original no longer carries the
-// finalizer, and nothing is carried to it afterwards.
+// settleVolumeCopies ends the broker's hold on the volume grant copies of the
+// assignment named instance that are being deleted and that nothing else holds. Whoever
+// deleted one: the cell may still hold something of it, and then it stays (cellLetGo).
 //
-// The cache suffices: a copy being deleted gains no finalizer, so one the
-// cache shows held by the broker alone is released for good, and its
-// annotation, written in the same write as that release, is final.
+// The cache suffices: a copy being deleted gains no finalizer.
 func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance string) error {
 	copies := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.Pool.List(ctx, copies, client.InNamespace(namespace)); err != nil {
@@ -631,20 +435,14 @@ func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance
 	}
 	for i := range copies.Items {
 		va := &copies.Items[i]
-		if va.Spec.InstanceName != instance || va.DeletionTimestamp.IsZero() ||
+		if va.Spec.InstanceName != instance || va.DeletionTimestamp.IsZero() || assignmentOf(va) != nil ||
 			!controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerBroker) || heldBeyondBroker(va) {
 			continue
 		}
-		if isBaseGrant(va) {
-			// Whoever deleted it: the cell may still hold something of it.
-			if free, err := r.cellLetGo(ctx, va); err != nil {
-				return err
-			} else if !free {
-				continue
-			}
-		}
-		if err := r.releaseOriginalOf(ctx, va); err != nil {
+		if free, err := r.cellLetGo(ctx, va); err != nil {
 			return err
+		} else if !free {
+			continue
 		}
 		if err := applyutil.DropFinalizer(ctx, r.Pool, r.PoolReader, va, runtimev1alpha1.FinalizerBroker); err != nil {
 			return fmt.Errorf("releasing the copy %s: %w", va.Name, err)
@@ -653,85 +451,14 @@ func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance
 	return nil
 }
 
-// releaseOriginalOf writes the statements of copied, a released volume grant
-// copy, on its central original, if a live read shows it the copy's original (its
-// central UID) and held by the broker, and then drops the broker's finalizer from
-// it if it is being deleted (see settleVolumeCopies).
-func (r *Reconciler) releaseOriginalOf(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
-	original := &runtimev1alpha1.VolumeAttachment{}
-	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("reading the central original of %s: %w", copied.Name, err)
-	}
-	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] ||
-		!controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
-		return nil
-	}
-	if err := r.carryStatements(ctx, original, copied); err != nil {
-		return err
-	}
-	if original.DeletionTimestamp.IsZero() {
-		return nil
-	}
-	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker); err != nil {
-		return fmt.Errorf("releasing central grant %s: %w", original.Name, err)
-	}
-	log.FromContext(ctx).Info("released a central volume grant", "grant", original.Name, "statements", runtimev1alpha1.ReleaseStatements(original.Annotations))
-	return nil
-}
-
-// carryStatements puts what the hosts of copied said when they let go of it
-// (AnnotationReleaseStatement) on original, its central original, unread, and
-// removes from there what is about a binding before the one its provider
-// authorized. original must be as it was read: a change since is a conflict. It
-// is as it is stored afterwards.
-func (r *Reconciler) carryStatements(ctx context.Context, original, copied *runtimev1alpha1.VolumeAttachment) error {
-	var authorized int64
-	if a := original.Status.Authorization; a != nil {
-		authorized = a.BindingRevision
-	}
-	change := map[string]any{}
-	for _, rev := range runtimev1alpha1.ReleaseStatements(copied.Annotations) {
-		if key := runtimev1alpha1.ReleaseStatementKey(rev); rev >= authorized && original.Annotations[key] == "" {
-			change[key] = copied.Annotations[key]
-		}
-	}
-	for _, rev := range runtimev1alpha1.ReleaseStatements(original.Annotations) {
-		if rev < authorized {
-			change[runtimev1alpha1.ReleaseStatementKey(rev)] = nil
-		}
-	}
-	if len(change) == 0 {
-		return nil
-	}
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
-		"uid": original.UID, "resourceVersion": original.ResourceVersion, "annotations": change}})
-	if err != nil {
-		return err
-	}
-	if err := r.Central.Patch(ctx, original, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); err != nil {
-		return fmt.Errorf("carrying the release statements of %s to central: %w", copied.Name, err)
-	}
-	return nil
-}
-
 // replaceStaleGrant reads the pool copy of the central grant original into
-// copied, and reports whether it is the copy of an earlier incarnation: its
-// central-uid label is not the original's UID, or it is controlled by
-// another instance copy than owner (an earlier incarnation of the instance
-// copy). Such a copy is never adopted, nor re-owned: a copy keeps its
-// controller while it may carry a host label, which the binding controller
-// set for that controller's binding (the binding invariant, plan B,
-// Deviations, Phase 4); applying onto it would also relabel a copy the
-// computelet may still hold by its finalizer, attached under the old id. It is
-// deleted instead (guarded by its UID), and nothing is applied while it
-// exists. Its deletion, once its finalizers are gone, re-enqueues the
-// instance, and the next sync delivers the new incarnation. The current
-// incarnation's copy being deleted is not applied onto either, and reports
-// true as well. So does the grant of an execution that has the name: it is the
-// cell's own, and left alone.
+// copied, and reports whether nothing may be applied onto it: it is being deleted, or it
+// is the copy of an earlier incarnation. That is one whose central-uid label is not the
+// original's UID, or that is controlled by another copy of the assignment than owner. It
+// is never adopted, nor re-owned, but deleted (guarded by its UID) once the cell let go
+// of it. Its deletion re-enqueues the assignment, and the next sync delivers the new
+// incarnation. The grant of an execution that has the name is the cell's own, and left
+// alone.
 func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object, owner types.UID) (bool, error) {
 	if err := r.Pool.Get(ctx, client.ObjectKeyFromObject(original), copied); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -861,29 +588,8 @@ func (r *Reconciler) originalGone(ctx context.Context, copied, original client.O
 	return Superseded(copied, live), nil
 }
 
-// deleteReplica removes an instance's copy, whose central original a live
-// read has shown gone, replaced or being deleted, and its grants' copies. The grant copies
-// are owned by the instance's copy, so they go with it whatever their central
-// originals look like. A cell runs no garbage collector: the owner
-// references remove nothing, and these deletions are the only ones. (A cell
-// adds no foregroundDeletion or orphan finalizer either, so no deletion
-// waits for a collector; see cellserver.noGarbageCollector.) A grant copy
-// whose instance copy is gone, or was re-created under another UID, is no
-// longer visible to the host that holds it. If that host still holds it and is
-// gone, a volume's is released by the hostwatch and a network's by the broker
-// (releaseLostCopies).
-func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
-	deleteCopy := func(ctx context.Context, copied, _ client.Object) error {
-		return r.deleteGrantCopy(ctx, copied)
-	}
-	if err := r.pruneGrants(ctx, replica.Namespace, replica.Name, sets.New[string](), sets.New[string](), deleteCopy); err != nil {
-		return err
-	}
-	return deleteExact(ctx, r.Pool, replica)
-}
-
 // setStatus applies the status the broker owns on the central instance (see
-// CentralStatus), guarded by the instance's UID and resourceVersion. It
+// AssignmentStatus and PlaceStatus), guarded by the instance's UID and resourceVersion. It
 // writes nothing when central already shows it.
 //
 // inst comes from the central cache, which can lag behind the broker's own
@@ -925,7 +631,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alp
 	if isAssignment(inst) {
 		obj = AssignmentStatus(inst, copied, runs, facts, metav1.Now())
 	} else {
-		obj = CentralStatusWith(inst, copied, facts, metav1.Now())
+		obj = PlaceStatus(inst, copied, facts, metav1.Now())
 	}
 	if obj == nil {
 		return nil

@@ -560,8 +560,8 @@ touched by any of this.
 A storage backend that cannot end a client by itself (Ceph) moves a volume to
 another host only once the host before let go of it: its volume plugin says so
 in a statement, signed with [its certificate](#a-cell). Mount that certificate and
-its key into the plugin alone, never into the computelet or the broker, which
-only carry the statement. Whoever has the key can say of any volume on that
+its key into the plugin alone, never into the computelet, which only
+carries the statement. Whoever has the key can say of any volume on that
 host that it is flushed and gone.
 
 The backend takes a statement only from the cell that its own record binds the
@@ -1534,12 +1534,12 @@ runtime cannot migrate live needs none of this.
 A target reports `MigrationTargetReady` on its instance: `True` once it is
 prepared for its attempt, with the reason `GuestReceived` once it has the whole guest, `False` when its host turned ineligible before
 it was prepared, or when its runtime lost the received guest (its VMM
-ended). Before central commits, `False` rolls the attempt back on the
+ended). Before the move is committed, `False` rolls the attempt back on the
 source's answer; a source that already reported success rolls it forward.
 After the commit, a target whose received guest is lost is never
-promoted: it asks central for recovery (`RecoveryRequested=True`, reason
-`Terminated`, message `ExecutionStateLost`), and central recovers the
-Machine once the host let go of its epoch. Live migration
+promoted: it asks for recovery (`RecoveryRequested=True`, reason
+`Terminated`, message `ExecutionStateLost`), and the Machine starts anew
+once the host let go of its epoch. Live migration
 keeps a guest's memory only through a successful transfer; a target
 whose VMM dies afterwards restarts cold.
 
@@ -1732,13 +1732,13 @@ a cell's broker reads them there and reads no provider object.
 ### Host authorization
 
 A Ready volume grant carries no credential. Once the
-cell bound the instance to a host, its broker records that host on the
-central grant (`status.hostBinding`), and the volume provider authorizes
+cell bound an execution to a host, it records that host on the execution's
+grant (`status.hostBinding`), and the volume provider authorizes
 exactly that host (`AuthorizeHost`) and writes the credential to
-`status.authorization`. The computelet stages the volume only with an
-authorization for its own Host incarnation. Core refuses a provider that
-returns a credential from `Publish`, so upgrade core and the volume
-provider together.
+`status.authorization` there. Nothing of it reaches central. The computelet
+stages the volume only with an authorization for its own Host incarnation.
+Core refuses a provider that returns a credential from `Publish`, so upgrade
+core and the volume provider together.
 
 ### Host fencing at the network
 
@@ -2109,7 +2109,7 @@ ComputeCell, has no verb of its own: whoever may edit ComputeCells may give it, 
 
 A tenant's role must list its verbs: `verbs: ["*"]` contains `recover` too. A
 tenant may leave the annotations as they are, or remove them. Give a tenant nothing in
-`runtime.ectobase.dev`: a VolumeAttachment shows the credential of its volume.
+`runtime.ectobase.dev`: it is the platform's own record of where a Machine runs.
 
 In a cell the chart grants two things, both to the broker: it reads and updates the
 Secret `ectobase-cell-central` and the ConfigMap `ectobase-central-trust`. The

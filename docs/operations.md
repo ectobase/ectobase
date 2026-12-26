@@ -642,7 +642,7 @@ else can continue it. The Warning event
 A storage backend that needs its hosts' word (see "Release statements" in
 [deployment.md](deployment.md)) connects a volume to the next host, and lets a
 grant go, only once the last host said that it let go. Until then a condition of
-the central grant is False and names the host: `Authorized` on the grant that
+the execution's grant in the cell is False and names the host: `Authorized` on the grant that
 waits for the volume, `Ready` on the grant that is being released. Its reason is
 one of:
 
@@ -672,16 +672,13 @@ There is no smaller order: to cut off a volume that was detached from a running
 Machine and that the host does not let go of, the running Machine is recovered
 too, so its guest restarts.
 
-Three cases never end by themselves, and need the order although the host is
+Two cases never end by themselves, and need the order although the host is
 healthy:
 
-- The grant names a host that never held its copy (`status.hostBinding`, with no
-  such copy in the cell). A broker that had lost its election can record a binding
-  after the copy it was for was replaced. No host had the volume by it.
 - The backend refuses the statement because the plugin's certificate expired
   before the backend read it. A host writes its statement once and cannot repeat
   it. Keep the certificates of volume plugins valid for longer than the longest
-  outage of central or of a backend.
+  outage of a backend or of its provider.
 - The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)). A
   restart of the host does as well.
 

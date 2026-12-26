@@ -6213,7 +6213,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 					},
 					"hostDraining": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostDraining is informational: it shows central that the host drains. No controller acts on it; a drain reaches the lifecycle controller as the MigrationRequested condition the hostwatch sets on the copy.",
+							Description: "HostDraining is informational: it shows central that the host drains. No controller acts on it: the cell moves what runs there, and asks central only if it has no place for it (MigrationRequested, NoPlaceInCell).",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -6231,7 +6231,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into the Fence of the instance's epoch when that host is lost (spec.hostAddresses).",
+							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into its Fence of the assignment's range (spec.hostAddresses).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -6669,7 +6669,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the cell copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two bindings are the same when their bytes and epochs are.",
+				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the execution's grant once its machine is created. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two bindings are the same when their bytes and epochs are.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"data": {

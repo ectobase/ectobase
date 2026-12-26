@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -58,17 +57,6 @@ func assignmentOf(obj client.Object) *runtimev1alpha1.AssignmentReference {
 		}
 	}
 	return nil
-}
-
-// isBaseGrant reports whether grant is an assignment's.
-func isBaseGrant(grant client.Object) bool {
-	switch g := grant.(type) {
-	case *runtimev1alpha1.NetworkAttachment:
-		return g.Spec.Delegation != nil
-	case *runtimev1alpha1.VolumeAttachment:
-		return g.Spec.Delegation != nil
-	}
-	return false
 }
 
 // delegationPhases in the order a delegation goes through them.
@@ -259,9 +247,6 @@ func (r *Reconciler) retireAssignment(ctx context.Context, key client.ObjectKey,
 func (r *Reconciler) pruneBaseGrants(ctx context.Context, key client.ObjectKey) error {
 	none := sets.New[string]()
 	return r.pruneGrants(ctx, key.Namespace, key.Name, none, none, func(ctx context.Context, copied, original client.Object) error {
-		if !isBaseGrant(copied) {
-			return nil
-		}
 		released, err := r.originalReleased(ctx, copied, original)
 		if err != nil || !released {
 			return err
@@ -271,57 +256,12 @@ func (r *Reconciler) pruneBaseGrants(ctx context.Context, key client.ObjectKey) 
 }
 
 // deleteGrantCopy deletes the copy of a grant whose original central
-// released; that of a base grant only once the cell let go of it.
+// released, once the cell let go of it.
 func (r *Reconciler) deleteGrantCopy(ctx context.Context, copied client.Object) error {
-	if isBaseGrant(copied) {
-		if free, err := r.cellLetGo(ctx, copied); err != nil || !free {
-			return err // the cell's own writes bring the next pass
-		}
-	}
-	if va, ok := copied.(*runtimev1alpha1.VolumeAttachment); ok && va.DeletionTimestamp.IsZero() {
-		if err := r.deliverLastBinding(ctx, va); err != nil {
-			return err
-		}
+	if free, err := r.cellLetGo(ctx, copied); err != nil || !free {
+		return err // the cell's own writes bring the next pass
 	}
 	return deleteExact(ctx, r.Pool, copied)
-}
-
-// deliverLastBinding brings copied, a volume grant copy about to be deleted, to
-// what central shows of its original: its host may have been authorized since the
-// last delivery, and lets go of the binding that the copy shows. A host that
-// finds none on a copy being deleted takes it that there was none (computelet.letGo).
-//
-// So none may be recorded later. An original being deleted takes none: the
-// binding is written on condition that the grant did not change. Another, whose
-// instance was replaced, could take one from a broker that lost its lead after it
-// read the copy held (volumeBinding), and writes only now. No host ever has the
-// volume by that binding, but its grant waits for a host's word that never comes,
-// until an operator fences it (docs/operations.md, "A volume that its last host
-// did not let go of"). It never lets two hosts write.
-func (r *Reconciler) deliverLastBinding(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
-	if isBaseGrant(copied) {
-		return nil // no host ever has it
-	}
-	original := &runtimev1alpha1.VolumeAttachment{}
-	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("reading the central original of %s: %w", copied.Name, err)
-	}
-	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] ||
-		apiequality.Semantic.DeepEqual(original.Status.HostBinding, copied.Status.HostBinding) {
-		return nil
-	}
-	host := &runtimev1alpha1.HostReference{Name: copied.Labels[runtimev1alpha1.LabelHost], UID: types.UID(copied.Annotations[runtimev1alpha1.AnnotationHostUID])}
-	_, status, err := VolumeAttachmentReplica(original, "", host)
-	if err != nil {
-		return err
-	}
-	if err := r.applyCopyStatus(ctx, status.WithUID(copied.UID)); ignoreGone(err) != nil {
-		return fmt.Errorf("delivering the last binding of %s: %w", copied.Name, err)
-	}
-	return nil
 }
 
 // cellLetGo reports whether the cell holds nothing any more of the base

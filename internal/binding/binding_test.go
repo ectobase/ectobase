@@ -4,12 +4,15 @@
 package binding
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 )
 
 func bound(host string) *runtimev1alpha1.MachineInstance {
@@ -67,5 +70,75 @@ func TestHolds(t *testing.T) {
 	m := &metav1.ObjectMeta{Finalizers: []string{"other", runtimev1alpha1.FinalizerComputelet}}
 	if !Holds(m) || Holds(&metav1.ObjectMeta{Finalizers: []string{"other"}}) {
 		t.Error("Holds")
+	}
+}
+
+// TestNextHostBinding: the host an instance is bound to is the next revision of its
+// grant's binding, unless the grant shows it.
+func TestNextHostBinding(t *testing.T) {
+	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{UID: "inst-uid"}, Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 5}}
+	h1, h1Again, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h1", UID: "u1b", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2", Generation: "x"}
+	at := func(revision int64, h *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
+		return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: *h, InstanceUID: "inst-uid", MachineEpoch: 5}
+	}
+	for _, tt := range []struct {
+		name  string
+		shown *runtimev1alpha1.HostBinding
+		host  *runtimev1alpha1.HostReference
+		want  *runtimev1alpha1.HostBinding
+	}{
+		{"never bound", nil, nil, nil},
+		{"the first", nil, h1, at(1, h1)},
+		{"shown", at(1, h1), h1, nil},
+		{"unbound", at(1, h1), nil, nil},
+		{"another host", at(1, h1), h2, at(2, h2)},
+		{"the host recreated", at(2, h1), h1Again, at(3, h1Again)},
+	} {
+		if got := NextHostBinding(tt.shown, inst, tt.host); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The rules for the release statements of a grant bound at revision 3, of which
+// revision 2 is authorized.
+func TestStatements(t *testing.T) {
+	grant := func(statements map[string]string) *runtimeapi.VolumeAttachment {
+		g := &runtimeapi.VolumeAttachment{}
+		g.Annotations = map[string]string{"another": "x"}
+		for revision, text := range statements {
+			g.Annotations[runtimev1alpha1.AnnotationReleaseStatement+revision] = text
+		}
+		g.Status.HostBinding = &runtimeapi.HostBinding{Revision: 3}
+		g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 2}
+		return g
+	}
+	type said = map[string]string
+	for _, tt := range []struct {
+		name           string
+		old, cur       said
+		added, removed int
+		refused        bool
+	}{
+		{"added", nil, said{"3": "x"}, 1, 0, false},
+		{"unchanged", said{"3": "x"}, said{"3": "x"}, 0, 0, false},
+		{"as long as one may be", nil, said{"3": strings.Repeat("x", statement.MaxEncoded)}, 1, 0, false},
+		{"too long", nil, said{"3": strings.Repeat("x", statement.MaxEncoded+1)}, 0, 0, true},
+		{"empty", nil, said{"3": ""}, 0, 0, true},
+		{"of a binding it never had", nil, said{"4": "x"}, 0, 0, true},
+		{"of no binding", nil, said{"x": "x"}, 0, 0, true},
+		{"changed", said{"3": "x"}, said{"3": "y"}, 0, 0, true},
+		{"removed, of the authorized binding", said{"2": "x"}, nil, 0, 0, true},
+		{"removed, of a binding before it", said{"1": "x"}, nil, 0, 1, false},
+	} {
+		added, removed, err := Statements(grant(tt.old), grant(tt.cur))
+		if (err != nil) != tt.refused || len(added) != tt.added || len(removed) != tt.removed {
+			t.Errorf("%s: added %v, removed %v, err %v", tt.name, added, removed, err)
+		}
+	}
+	unauthorized := grant(said{"1": "x"})
+	unauthorized.Status.Authorization = nil
+	if _, _, err := Statements(unauthorized, grant(nil)); err == nil {
+		t.Error("a statement goes before any binding is authorized")
 	}
 }

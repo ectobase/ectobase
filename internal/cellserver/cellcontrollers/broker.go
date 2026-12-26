@@ -19,7 +19,6 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
-	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -33,11 +32,11 @@ var (
 		"migration", "migrationGroup", "targetHostRef", "reservation", "interfaces", "volumes", "delegation"} // not hostRef: the cell scheduler's; not assignmentRef: central has none
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
 		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration", "hostFencing", "delegation"} // not assignmentRef: an execution's
-	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef", "delegation"}
-	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
-		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
-	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",
-		"handover", "authorization", "hostBinding", "conditions"}
+	volumeSpecFields = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef", "delegation"}
+	// No host has a copy: what a provider or a computelet says of one that has a grant
+	// (binding, authorization, promotion) is on the grants of the executions alone.
+	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "conditions"}
+	volumeStatusFields  = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "conditions"}
 )
 
 // copyResources are the copies the broker delivers and deletes.
@@ -50,8 +49,8 @@ var copyResources = []string{"machineinstances", "networkattachments", "volumeat
 // status, and renews its election Lease. The binding (spec.hostRef, the
 // host label, the rejected-hosts annotation), a volume grant copy's
 // release statements, the finalizers but its own on a volume grant
-// copy, an instance copy's status and a network grant's status.binding are
-// others', but it releases a network grant copy whose host is gone. Of an
+// copy, an instance copy's status and what a grant's status says of a host are
+// others'. Of an
 // assignment's copy it writes status.delegation.phase, never the cell's record
 // beside it (status.execution); and of the cell's own executions, their grants
 // and Fences nothing.
@@ -75,7 +74,7 @@ func (p *Plugin) broker(ctx context.Context, a admission.Attributes) error {
 	case *runtimeapi.MachineInstance:
 		return brokerInstance(a, cur)
 	case *runtimeapi.NetworkAttachment:
-		return p.brokerNetworkGrant(ctx, a, cur)
+		return brokerNetworkGrant(a, cur)
 	case *runtimeapi.VolumeAttachment:
 		return brokerVolumeGrant(a, cur)
 	case *runtimeapi.CellIdentity:
@@ -146,7 +145,7 @@ func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) err
 		[]string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationRejectedHosts}))
 }
 
-func (p *Plugin) brokerNetworkGrant(ctx context.Context, a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
+func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
 	old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
 	created := old == nil
 	if created {
@@ -154,13 +153,6 @@ func (p *Plugin) brokerNetworkGrant(ctx context.Context, a admission.Attributes,
 			return errNoHostLabel
 		}
 		old = &runtimeapi.NetworkAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
-	} else if a.GetSubresource() == "" && releases(old, cur) {
-		if old.DeletionTimestamp == nil {
-			return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("network grant copy %s is not being deleted: it stays held", old.Name))
-		}
-		// Its host is gone and never let go of the interface. That central's grant is
-		// gone, which it waits for, the cell cannot see (broker.releaseLostCopies).
-		return p.release(ctx, "the broker", old, cur, grantHost(old), func() runtime.Object { return withFinalizers(old.DeepCopy(), cur) })
 	}
 	want := old.DeepCopy()
 	var paths []fieldpath.Path
@@ -172,12 +164,13 @@ func (p *Plugin) brokerNetworkGrant(ctx context.Context, a admission.Attributes,
 		paths = mainPaths(networkSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationHostUID})
 	}
 	if a.GetSubresource() == "status" || created {
-		want.Status = *cur.Status.DeepCopy()
-		want.Status.Binding = old.Status.Binding
+		s := cur.Status.DeepCopy() // field by field: a status field added later is protected
+		want.Status.Phase, want.Status.AllowedTopology, want.Status.Context = s.Phase, s.AllowedTopology, s.Context
+		want.Status.LiveMigration, want.Status.Conditions = s.LiveMigration, s.Conditions
 		paths = append(paths, fieldPaths("status", networkStatusFields)...)
 	}
 	if err := same(want, cur, "the broker changes a network grant copy's spec, labels but the host label, annotations but host-uid, "+
-		"owner references and its status but status.binding, and of its finalizers only a gone host's"); err != nil {
+		"owner references and what its status says of no host"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)
@@ -196,8 +189,8 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 	var paths []fieldpath.Path
 	if a.GetSubresource() == "" {
 		// The broker's own finalizer (runtimev1alpha1.FinalizerBroker)
-		// keeps a copy being deleted until the broker carried its holder's
-		// last word to central; every other finalizer is another's.
+		// keeps a copy being deleted until the cell let go of the grant;
+		// every other finalizer is another's.
 		if f, ok := fieldallow.Twice(cur.Finalizers); ok {
 			return fmt.Errorf("finalizer %s given twice", f)
 		}
@@ -221,11 +214,13 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 			fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
 	}
 	if a.GetSubresource() == "status" || created {
-		want.Status = *cur.Status.DeepCopy()
+		s := cur.Status.DeepCopy()
+		want.Status.Phase, want.Status.AllowedTopology, want.Status.Context = s.Phase, s.AllowedTopology, s.Context
+		want.Status.LiveMigration, want.Status.LiveMigrationRefusal, want.Status.Conditions = s.LiveMigration, s.LiveMigrationRefusal, s.Conditions
 		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
 	}
 	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid and "+
-		"the release statements, owner references, its own finalizer and its status"); err != nil {
+		"the release statements, owner references, its own finalizer and what its status says of no host"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)

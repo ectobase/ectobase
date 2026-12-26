@@ -5,11 +5,13 @@ package broker_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,14 +25,15 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -41,18 +44,14 @@ import (
 const (
 	servedCell = "cell-a"
 	otherCell  = "cell-b"
+	// volumePool is the pool of every Volume here.
+	volumePool = "vpool-broker"
 )
 
 var (
 	central  client.Client
 	pool     client.Client
 	provider *fakes.Provider
-	// storage is central's storage: its fake VolumeRuntime records what the
-	// volumeprovider unpublished.
-	storage *teststorage.Storage
-	// cellEnv is the served cell: specs act as its hosts and its controller
-	// manager through it.
-	cellEnv *testenv.Cell
 	// refusals are the suite broker's refused deliveries (B-frozen).
 	refusals = &broker.DeliveryRefusals{}
 
@@ -88,9 +87,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(central.Create(ctx, class)).To(Succeed())
 	for _, name := range []string{servedCell, otherCell} {
 		testenv.CreatePlaceableCell(ctx, central, name, map[string]string{"broker-test": name})
-		status := computeac.ComputeCell(name).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
-		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-capacity"), client.ForceOwnership)).To(Succeed())
+		reportRoom(ctx, name)
 	}
 
 	By("starting the served cell and the broker on it")
@@ -123,7 +120,6 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	central = c
 	testenv.CellClusterRole(context.Background(), c)
 	testenv.CreateCellNamespaces(context.Background(), c, testenv.CellClusterRoleName)
-	testenv.CreateNetworkClass(context.Background(), c, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
@@ -131,8 +127,130 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	provider = &fakes.Provider{Client: mgr.GetClient()}
 	Expect(provider.SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
-	storage = teststorage.Start(context.Background(), c, cfg, scheme, "vpool-broker")
+	ctx := context.Background()
+	identity := testenv.ProviderClient(testenv.RegisterNetworkPlugin(ctx, c, cfg, "evpn", "evpn"), scheme)
+	testenv.CreateNetworkClass(ctx, c, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
+	Expect(provider.Serve(ctx, c, identity, "evpn")).To(Succeed())
+	testenv.StartDelegates(ctx, c, cfg, "delegates").Pool(ctx, volumePool)
 	return cfg
+}
+
+// reportRoom has cell report room for 1000 instances of class "small", and that the
+// providers here serve it, as its broker would.
+func reportRoom(ctx context.Context, cell string) {
+	GinkgoHelper()
+	status := computeac.ComputeCell(cell).WithStatus(computeac.ComputeCellStatus().WithClasses(
+		computeac.CellClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()).
+		WithServingProviders(
+			computeac.CellServingProvider().WithKind(string(runtimev1alpha1.ProviderNetworkPlugin)).WithName("evpn"),
+			computeac.CellServingProvider().WithKind(string(runtimev1alpha1.ProviderVolumePool)).WithName(volumePool)))
+	Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-capacity"), client.ForceOwnership)).To(Succeed())
+}
+
+// createMachine creates the Machine name of class "small" on cell, with a root volume and
+// the interface eth0, whose backendRef and parameters have to stay in central. Central makes
+// the assignment <name>.e1 of it.
+func createMachine(ctx context.Context, namespace, name, cell string) *computev1alpha1.Machine {
+	GinkgoHelper()
+	root := name + "-root"
+	Expect(central.Create(ctx, &storagev1alpha1.Volume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: root},
+		Spec: storagev1alpha1.VolumeSpec{
+			VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"},
+			Size:           resource.MustParse("1Gi"),
+		},
+	})).To(Succeed())
+	Expect(central.Status().Apply(ctx, storageac.Volume(root, namespace).WithStatus(storageac.VolumeStatus().
+		WithVolumePoolRef(storageac.LocalObjectReference().WithName(volumePool))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
+	m := &computev1alpha1.Machine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": cell}},
+			Interfaces: []computev1alpha1.MachineInterface{{
+				Name: "eth0",
+				Attachment: computev1alpha1.NetworkAttachmentSource{
+					ClassName:  "evpn",
+					Ref:        &computev1alpha1.TypedObjectReference{Kind: "FabricNIC", Name: name + "-nic"},
+					Parameters: &runtime.RawExtension{Raw: []byte(`{"vni":42}`)},
+				},
+			}},
+			Volumes: []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: root}}},
+		},
+	}
+	Expect(central.Create(ctx, m)).To(Succeed())
+	return m
+}
+
+// createPlace creates the instance web.e1 in central, which holds a place in the served
+// cell for a move. It is of no Machine: no controller of central writes to it.
+func createPlace(ctx context.Context, namespace string) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	place := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelCell: servedCell}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-place"}, Epoch: 1,
+			Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{},
+			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+			CellRef: cellRef(ctx, servedCell)},
+	}
+	Expect(central.Create(ctx, place)).To(Succeed())
+	return place
+}
+
+// endDelegation ends the delegation of the assignment key, as central's lifecycle
+// controller, which does not run here, does with a Fence of its range.
+func endDelegation(ctx context.Context, key client.ObjectKey) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	a := &runtimev1alpha1.MachineInstance{}
+	for _, phase := range []runtimev1alpha1.DelegationPhase{runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.DelegationPhaseRevoked} {
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key, a)).To(Succeed())
+			g.Expect(a.Status.Delegation).NotTo(BeNil())
+			a.Status.Delegation.Phase, a.Status.Delegation.RevokeReason = phase, runtimev1alpha1.FenceReasonManual
+			g.Expect(central.Status().Update(ctx, a)).To(Succeed())
+		}).Should(Succeed())
+	}
+	return a
+}
+
+// letGo deletes obj in central, and takes the finalizers given off it, for those that do
+// not run here.
+func letGo(ctx context.Context, obj client.Object, finalizers ...string) {
+	GinkgoHelper()
+	uid := obj.GetUID()
+	Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
+	Eventually(func(g Gomega) {
+		err := central.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		if apierrors.IsNotFound(err) || err == nil && obj.GetUID() != uid {
+			return
+		}
+		g.Expect(err).NotTo(HaveOccurred())
+		obj.SetFinalizers(slices.DeleteFunc(obj.GetFinalizers(), func(f string) bool { return slices.Contains(finalizers, f) }))
+		g.Expect(client.IgnoreNotFound(central.Update(ctx, obj))).To(Succeed())
+	}).Should(Succeed())
+}
+
+// endAssignment ends the delegation of the assignment key, and lets go of it and its
+// grants. A grant stays until its provider and the broker let go of it too. A Machine that
+// is not being deleted then has a new assignment made, of the same name.
+func endAssignment(ctx context.Context, key client.ObjectKey) {
+	GinkgoHelper()
+	a := endDelegation(ctx, key)
+	nets, vols := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}
+	Expect(central.List(ctx, nets, client.InNamespace(key.Namespace))).To(Succeed())
+	Expect(central.List(ctx, vols, client.InNamespace(key.Namespace))).To(Succeed())
+	letGo(ctx, a, runtimev1alpha1.FinalizerDelegation)
+	for i := range nets.Items {
+		if g := &nets.Items[i]; g.Spec.InstanceUID == a.UID {
+			letGo(ctx, g, runtimev1alpha1.FinalizerDelegation)
+		}
+	}
+	for i := range vols.Items {
+		if g := &vols.Items[i]; g.Spec.InstanceUID == a.UID {
+			letGo(ctx, g, runtimev1alpha1.FinalizerDelegation)
+		}
+	}
 }
 
 // startPool starts the served cell and returns the broker's
@@ -140,7 +258,6 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 func startPool(scheme *runtime.Scheme) *rest.Config {
 	c, cell := testenv.StartCellClient(scheme)
 	pool = c
-	cellEnv = cell
 	return cell.BrokerConfig()
 }
 

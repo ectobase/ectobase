@@ -23,8 +23,7 @@ import (
 // How this host lets go of a volume (M5 contracts, section 13). Every Unstage
 // is final: the host never stages the grant again. A backend that needs the
 // host's word gets it as the statement the VolumePlugin signs, which the
-// computelet puts on the grant copy, unread, and the broker carries on. The
-// statement names a binding, so the host has to know its revision, and it says
+// computelet puts on the grant, unread. The statement names a binding, so the host has to know its revision, and it says
 // so also of a volume it never staged: only then does the backend know that a
 // credential it gave out is used by nobody.
 

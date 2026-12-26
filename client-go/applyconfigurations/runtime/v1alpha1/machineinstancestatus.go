@@ -30,8 +30,8 @@ type MachineInstanceStatusApplyConfiguration struct {
 	HostCapabilities   []string `json:"hostCapabilities,omitempty"`
 	HostMigrationGroup *string  `json:"hostMigrationGroup,omitempty"`
 	// HostDraining is informational: it shows central that the host drains.
-	// No controller acts on it; a drain reaches the lifecycle controller as
-	// the MigrationRequested condition the hostwatch sets on the copy.
+	// No controller acts on it: the cell moves what runs there, and asks central
+	// only if it has no place for it (MigrationRequested, NoPlaceInCell).
 	HostDraining *bool `json:"hostDraining,omitempty"`
 	// HostRef is, on a central instance, the broker's reflection of the host
 	// the cell's copy is bound to (its spec.hostRef): the host the reflected
@@ -41,9 +41,8 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses).
 	// A Host that is gone keeps its last reflection, as a lost host must
-	// stay fenceable. The lifecycle controller copies it into the
-	// Fence of the instance's epoch when that host is lost
-	// (spec.hostAddresses).
+	// stay fenceable. The lifecycle controller copies it into its Fence of the
+	// assignment's range (spec.hostAddresses).
 	HostAddresses []string `json:"hostAddresses,omitempty"`
 	// Delegation is, on an assignment, the state of its delegation; absent
 	// means Preparing. Central writes it: the instance controller the record of its

@@ -44,6 +44,9 @@ func TestBroker(t *testing.T) {
 		})), false},
 		{"create a grant copy", create(broker, netGrant("")), true},
 		{"create a volume grant copy", create(broker, volGrant("")), true},
+		{"create a volume grant copy with an authorization", create(broker, with(volGrant(""), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 1}
+		})), false},
 		{"create a grant copy with the host label", create(broker, netGrant("a")), false},
 		{"create a volume grant copy with the host label", create(broker, volGrant("a")), false},
 		{"create a grant copy with a network binding", create(broker, with(netGrant(""), func(g *runtimeapi.NetworkAttachment) {
@@ -111,16 +114,28 @@ func TestBroker(t *testing.T) {
 		{"a VolumeAttachment's status.context", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Status.Context = []byte("rotated")
 		}), volGrant("a")), true},
-		{"a VolumeAttachment's status.hostBinding, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+		{"a VolumeAttachment's status.hostBinding", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}, Revision: 1}
-		}), volGrant("a")), true},
-		{"a VolumeAttachment's status.handover and promotedEpoch, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Status.Handover, g.Status.PromotedEpoch = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}, 1
-		}), volGrant("a")), true},
+		}), volGrant("a")), false},
+		{"a VolumeAttachment's status.handover", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Handover = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}
+		}), volGrant("a")), false},
+		{"a VolumeAttachment's status.promotedEpoch", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.PromotedEpoch = 1
+		}), volGrant("a")), false},
+		{"a VolumeAttachment's status.authorization", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 1}
+		}), volGrant("a")), false},
+		{"a NetworkAttachment's status.hostBinding", update(broker, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}, Revision: 1}
+		}), netGrant("a")), false},
+		{"a NetworkAttachment's status.promotedEpoch and committedEpoch", update(broker, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			g.Status.PromotedEpoch, g.Status.CommittedEpoch = 1, 1
+		}), netGrant("a")), false},
 		{"add the computelet's finalizer to a grant copy", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		}), netGrant("a")), false},
-		{"release a network grant copy of a gone Host", update(broker, "", with(netGrant("gone"), leaving, released), with(netGrant("gone"), leaving, holding)), true},
+		{"release a network grant copy of a gone Host", update(broker, "", with(netGrant("gone"), leaving, released), with(netGrant("gone"), leaving, holding)), false},
 		{"release one that is not being deleted", update(broker, "", with(netGrant("gone"), released), with(netGrant("gone"), holding)), false},
 		{"release a network grant copy of a Lost Host", update(broker, "", with(netGrant("lost"), leaving, released), with(netGrant("lost"), leaving, holding)), false},
 		{"release a network grant copy of a gone Host, and unlabel it", update(broker, "", with(netGrant(""), leaving, released), with(netGrant("gone"), leaving, holding)), false},
@@ -210,7 +225,7 @@ func jsonFields(t reflect.Type) []string {
 }
 
 // TestBrokerPathsCoverTheTypes fails when a field is added to a type whose
-// fields the broker's ownership lists name one by one: the new field must be
+// fields the ownership lists of the broker and the providers name one by one: the new field must be
 // placed in its list, or among the excluded fields, deliberately.
 func TestBrokerPathsCoverTheTypes(t *testing.T) {
 	for _, tt := range []struct {
@@ -221,13 +236,16 @@ func TestBrokerPathsCoverTheTypes(t *testing.T) {
 		{runtimev1alpha1.MachineInstanceSpec{}, instanceSpecFields, []string{"hostRef", "assignmentRef"}},
 		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, []string{"assignmentRef"}},
-		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding", "hostBinding"}},
-		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, nil},
+		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields,
+			[]string{"binding", "hostBinding", "promotedEpoch", "committedEpoch", "committedBinding"}},
+		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"promotedEpoch", "handover", "authorization", "hostBinding"}},
+		{runtimev1alpha1.NetworkAttachmentStatus{}, networkAnswerFields, []string{"binding", "hostBinding"}},
+		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeAnswerFields, []string{"hostBinding"}},
 	} {
 		typ := reflect.TypeOf(tt.typ)
 		got := slices.Sorted(slices.Values(slices.Concat(tt.listed, tt.excluded)))
 		if want := jsonFields(typ); !slices.Equal(got, want) {
-			t.Errorf("%s: the broker's lists name %v, the type has %v", typ.Name(), got, want)
+			t.Errorf("%s: the lists name %v, the type has %v", typ.Name(), got, want)
 		}
 	}
 }

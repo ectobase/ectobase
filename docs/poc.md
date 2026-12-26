@@ -16,7 +16,7 @@ is the PoC's acceptance test (milestones M1 to M4). Its scenarios run in order o
 |---|---|
 | Environment | Every host is Ready through its cell. Each cell reaches only its own cell-apiserver and central's external endpoint: not the Kubernetes that hosts it, not central's in-cluster Services, not the other cell. |
 | GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. The volume grant is authorized for the Machine's host, and no other host reads its credential. |
-| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell, with the certificate its broker uses, reads and writes only the objects assigned to its own cell: not another cell's grants or the volume credentials in them, and no cell changes a committed assignment. |
+| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell, with the certificate its broker uses, reads and writes only the objects assigned to its own cell: not another cell's grants, and no cell changes a committed assignment. |
 | DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
 | OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after a power cycle or an offline move, and is then hot-unplugged. |
 | SameHostRecovery | The VMM of a Machine is killed, and the only host that fits is the one it ran on: its epoch is fenced and it recovers there with its data, never with two writers on the volume. |
@@ -160,9 +160,10 @@ down for 4.1 s.
   it: only the storage backend's exclusion does that. What Ceph does is in
   the Ceph provider's operations guide.
 - **Providers of one kind are not separated from each other.** They share
-  one ClusterRole, so a volume provider can read another pool's grants,
-  credentials included, and write their status; the same holds for network
-  providers' grants. A volume provider does not check that a grant is of
+  one ClusterRole in central, so a volume provider can read another pool's grants
+  there and write their status; the same holds for network providers' grants. The
+  volumes' credentials are in the cells, where a provider reads only its own
+  grants. A volume provider does not check that a grant is of
   its pool's present registration either: do not recreate a VolumePool that
   has volumes.
 - **A Machine is not always cut off from the network on its lost host.** With

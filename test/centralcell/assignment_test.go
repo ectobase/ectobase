@@ -14,9 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/internal/broker"
 
@@ -178,61 +176,53 @@ var _ = Describe("the cell assignment", func() {
 		Expect(got.Finalizers).To(BeEmpty())
 	})
 
-	It("records a host binding on its own grants only, of a host its ComputeCell lists, one revision at a time", func(ctx SpecContext) {
-		a, b := newCell(ctx, "a"), newCell(ctx, "b")
-		for _, c := range []*cellFixture{a, b} {
-			updateCell(ctx, c.Name, func(cc *computev1alpha1.ComputeCell) {
-				cc.Status.Hosts = []computev1alpha1.CellHost{{Name: "h1", UID: types.UID("h1-of-" + c.Name)}, {Name: "h2", UID: types.UID("h2-of-" + c.Name)}}
-			}, true, nil)
-		}
+	It("writes nothing of a grant's status: which host has what stays in the cell", func(ctx SpecContext) {
+		a := newCell(ctx, "a")
 		inst := placed(ctx, a, uniq("web"))
-		g := volumeGrant(ctx, inst, uniq("va"))
-		record := func(c *cellFixture, revision int64, host string, uid types.UID) error {
-			return c.C.Status().Apply(ctx, runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithStatus(
-				runtimeac.VolumeAttachmentStatus().WithHostBinding(runtimeac.HostBinding().WithRevision(revision).
-					WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid).WithGeneration("x")).WithInstanceUID(inst.UID).WithMachineEpoch(1))),
-				client.FieldOwner(broker.FieldManager), client.ForceOwnership)
+		v := volumeGrant(ctx, inst, uniq("va"))
+		n := &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("na"), Labels: map[string]string{runtimev1alpha1.LabelCell: a.Name}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID,
+				Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: a.Ref()},
 		}
-		own := func(c *cellFixture, host string) types.UID { return types.UID(host + "-of-" + c.Name) }
-		shows := func(revision int64, host string) {
-			GinkgoHelper()
-			got := &runtimev1alpha1.VolumeAttachment{}
-			Expect(central.Get(ctx, client.ObjectKeyFromObject(g), got)).To(Succeed())
-			if revision == 0 {
-				Expect(got.Status.HostBinding).To(BeNil())
-				return
-			}
-			Expect(got.Status.HostBinding.Revision).To(Equal(revision))
-			Expect(got.Status.HostBinding.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host, UID: own(a, host), Generation: "x"}))
+		Expect(central.Create(ctx, n)).To(Succeed())
+		host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}
+		bound := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: host, InstanceUID: inst.UID, MachineEpoch: 1}
+
+		for what, change := range map[string]func(*runtimev1alpha1.VolumeAttachment){
+			"a host binding": func(g *runtimev1alpha1.VolumeAttachment) { g.Status.HostBinding = bound },
+			"an authorization": func(g *runtimev1alpha1.VolumeAttachment) {
+				g.Status.HostBinding = bound
+				g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: host, Credential: []byte("forged")}
+			},
+			"a phase": func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Phase = runtimev1alpha1.GrantPhaseReady },
+		} {
+			g := &runtimev1alpha1.VolumeAttachment{}
+			Expect(a.C.Get(ctx, client.ObjectKeyFromObject(v), g)).To(Succeed())
+			read := g.DeepCopy()
+			change(g)
+			Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, g.DeepCopy()))).To(BeTrue(), "%s of its own volume grant", what)
+			Expect(apierrors.IsForbidden(a.C.Status().Patch(ctx, g, client.MergeFrom(read)))).To(BeTrue(), "%s of its own volume grant, by patch", what)
+		}
+		for what, change := range map[string]func(*runtimev1alpha1.NetworkAttachment){
+			"a host binding": func(g *runtimev1alpha1.NetworkAttachment) { g.Status.HostBinding = bound },
+			"a binding": func(g *runtimev1alpha1.NetworkAttachment) {
+				g.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("spoof"), Epoch: 1}
+			},
+			"a phase": func(g *runtimev1alpha1.NetworkAttachment) { g.Status.Phase = runtimev1alpha1.GrantPhaseReady },
+		} {
+			g := &runtimev1alpha1.NetworkAttachment{}
+			Expect(a.C.Get(ctx, client.ObjectKeyFromObject(n), g)).To(Succeed())
+			read := g.DeepCopy()
+			change(g)
+			Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, g.DeepCopy()))).To(BeTrue(), "%s of its own network grant", what)
+			Expect(apierrors.IsForbidden(a.C.Status().Patch(ctx, g, client.MergeFrom(read)))).To(BeTrue(), "%s of its own network grant, by patch", what)
 		}
 
-		By("another cell's principal, and a host the cell does not list")
-		Expect(deniedOrGone(record(b, 1, "h1", own(b, "h1")))).To(BeTrue(), "another cell's binding, of its own host")
-		Expect(deniedOrGone(record(b, 1, "h1", own(a, "h1")))).To(BeTrue(), "another cell's binding, of this cell's host")
-		Expect(apierrors.IsForbidden(record(a, 1, "h1", own(b, "h1")))).To(BeTrue(), "another cell's host of the same name")
-		Expect(apierrors.IsForbidden(record(a, 1, "h9", "h9-uid"))).To(BeTrue(), "an unlisted host")
-		shows(0, "")
-
-		By("its own: one revision after the other, never back, never changed, never removed")
-		// The boundary learns the cell's hosts from its own watch.
-		Eventually(func() error { return record(a, 1, "h1", own(a, "h1")) }).Should(Succeed())
-		Expect(record(a, 1, "h1", own(a, "h1"))).To(Succeed(), "a repeat")
-		Expect(refused(record(a, 1, "h2", own(a, "h2")))).To(BeTrue(), "the same revision with other content")
-		Expect(refused(record(a, 3, "h2", own(a, "h2")))).To(BeTrue(), "a skipped revision")
-		Expect(record(a, 2, "h2", own(a, "h2"))).To(Succeed())
-		Expect(refused(record(a, 1, "h1", own(a, "h1")))).To(BeTrue(), "a replayed revision")
-		none := runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithStatus(runtimeac.VolumeAttachmentStatus())
-		Expect(refused(a.C.Status().Apply(ctx, none, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(BeTrue(), "its removal")
-		shows(2, "h2")
-
-		By("the authorization is the provider's alone")
-		err := a.C.Status().Apply(ctx, runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithStatus(runtimeac.VolumeAttachmentStatus().
-			WithHostBinding(runtimeac.HostBinding().WithRevision(2).WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2")).WithGeneration("x")).
-				WithInstanceUID(inst.UID).WithMachineEpoch(1)).
-			WithAuthorization(runtimeac.VolumeAuthorization().WithBindingRevision(2).WithCredential([]byte("forged-credential")...).
-				WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2")).WithGeneration("x")))),
-			client.FieldOwner(broker.FieldManager), client.ForceOwnership)
-		Expect(refused(err)).To(BeTrue(), "a cell's own authorization: %v", err)
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(v), v)).To(Succeed())
+		Expect(v.Status).To(Equal(runtimev1alpha1.VolumeAttachmentStatus{}))
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(n), n)).To(Succeed())
+		Expect(n.Status).To(Equal(runtimev1alpha1.NetworkAttachmentStatus{}))
 	})
 
 	It("moves only as a new instance at the next epoch; the obsolete assignment's cell loses it once it is retired", func(ctx SpecContext) {
@@ -325,7 +315,7 @@ var _ = Describe("the cell assignment", func() {
 
 		By("a replacement on the same cell: the broker's guarded apply, with and without the stale resourceVersion, and an update")
 		fresh := replace(a)
-		ac := broker.CentralStatus(old, copied, metav1.Now())
+		ac := broker.PlaceStatus(old, copied, nil, metav1.Now())
 		Expect(ac).NotTo(BeNil())
 		err := a.C.Status().Apply(ctx, ac, client.FieldOwner(broker.FieldManager), client.ForceOwnership)
 		Expect(apierrors.IsConflict(err) || apierrors.IsInvalid(err)).To(BeTrue(), "the apply with the stale UID and resourceVersion: %v", err)
@@ -341,7 +331,7 @@ var _ = Describe("the cell assignment", func() {
 		By("a replacement on another cell: it does not exist for the stale broker")
 		old = fresh
 		fresh = replace(b)
-		ac = broker.CentralStatus(old, copied, metav1.Now())
+		ac = broker.PlaceStatus(old, copied, nil, metav1.Now())
 		err = a.C.Status().Apply(ctx, ac, client.FieldOwner(broker.FieldManager), client.ForceOwnership)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the apply onto another cell's instance: %v", err)
 		ac.ResourceVersion, ac.UID = nil, nil

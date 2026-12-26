@@ -6,7 +6,6 @@ package broker
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -155,47 +154,6 @@ func TestDeliveryRefusalsRecomputed(t *testing.T) {
 	// Without Recompute nothing is awaited.
 	if c := (&DeliveryRefusals{}).Condition(); c.Status != metav1.ConditionTrue {
 		t.Fatalf("no recompute: %+v", c)
-	}
-}
-
-// TestCommittedBindingReadsTheCopyLive: what the cache shows bound is not
-// recorded in central when the cell has moved on: the copy bound elsewhere,
-// unbound, replaced by another central instance's, or gone.
-func TestCommittedBindingReadsTheCopyLive(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "central-uid"},
-		Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 4}}
-	h1, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2", Generation: "x"}
-	shown := &runtimev1alpha1.HostBinding{Revision: 2, HostRef: *h2, InstanceUID: inst.UID, MachineEpoch: 4}
-	for name, tc := range map[string]struct {
-		of   string
-		on   *runtimev1alpha1.HostReference
-		gone bool
-		want *runtimev1alpha1.HostBinding
-	}{
-		"as cached":                   {of: "central-uid", on: h1, want: &runtimev1alpha1.HostBinding{Revision: 3, HostRef: *h1, InstanceUID: inst.UID, MachineEpoch: 4}},
-		"on the recorded host by now": {of: "central-uid", on: h2},
-		"unbound":                     {of: "central-uid"},
-		"another instance's copy":     {of: "another", on: h1},
-		"gone":                        {gone: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := fake.NewClientBuilder().WithScheme(scheme)
-			if !tc.gone {
-				b.WithObjects(&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1",
-					Labels: map[string]string{runtimev1alpha1.LabelCentralUID: tc.of}}, Spec: runtimev1alpha1.MachineInstanceSpec{HostRef: tc.on}})
-			}
-			got, err := (&Reconciler{PoolReader: b.Build()}).committedBinding(t.Context(), shown, inst, h1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("committedBinding = %+v, want %+v", got, tc.want)
-			}
-		})
 	}
 }
 

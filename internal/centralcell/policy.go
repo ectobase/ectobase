@@ -99,9 +99,9 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
 			}
-		case "networkattachments":
+		case "networkattachments", "volumeattachments": // a get of the main resource returns the status, which the cell needs, and never writes
 			switch {
-			case (sub == "" || sub == "status") && (read || write): // main-resource writes: the broker's finalizer only (admission)
+			case sub == "" && (read || write): // writes: the broker's finalizer only (admission)
 				return true
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
@@ -109,13 +109,6 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 		case "hostproviderstatuses": // central's reports of the cell's hosts, read only (design §4.26)
 			switch {
 			case sub == "" && read:
-				return true
-			case sub == "" && collection:
-				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
-			}
-		case "volumeattachments": // get, list and watch of the main resource return the status, which the cell needs; the status path only applies status.hostBinding
-			switch {
-			case sub == "" && (read || write), sub == "status" && verb == "patch":
 				return true
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)

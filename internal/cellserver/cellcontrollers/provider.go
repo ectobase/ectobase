@@ -61,7 +61,7 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 			want.Status = *cur.Status.DeepCopy()
 			want.Status.HostBinding, want.Status.Binding = old.Status.HostBinding, old.Status.Binding
 		}
-		return providerGrant(id, a, old, cur, old.Spec.AssignmentRef, want, runtimev1alpha1.FinalizerNetworkProvider, networkStatusFields)
+		return providerGrant(id, a, old, cur, old.Spec.AssignmentRef, want, runtimev1alpha1.FinalizerNetworkProvider, networkAnswerFields)
 	case *runtimeapi.Fence:
 		return providerFence(id, a, cur)
 	case *runtimeapi.HostProviderStatus:
@@ -81,10 +81,14 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 	return fmt.Errorf("a provider writes no %s", what(a))
 }
 
-// volumeAnswerFields are the status fields of a volume grant that a provider in
-// the cell writes: what the broker delivers of central's provider, but the
-// hostBinding, which is the cell controller manager's here.
-var volumeAnswerFields = slices.DeleteFunc(slices.Clone(volumeStatusFields), func(f string) bool { return f == "hostBinding" })
+// The status fields of a grant that a provider in the cell writes: those that the broker
+// delivers of central's provider, and what it says of the host that has the grant. Not the
+// hostBinding, which is the cell controller manager's, nor a network grant's binding, the
+// computelet's.
+var (
+	volumeAnswerFields  = slices.Concat(volumeStatusFields, []string{"promotedEpoch", "handover", "authorization"})
+	networkAnswerFields = slices.Concat(networkStatusFields, []string{"promotedEpoch", "committedEpoch", "committedBinding"})
+)
 
 var errNotServed = errors.New("a provider writes only the grants it serves")
 

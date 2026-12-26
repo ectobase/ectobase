@@ -101,11 +101,11 @@ const (
 	// ReasonHostReturned: the host was lost, and has returned (Lost=False).
 	ReasonHostReturned = "HostReturned"
 
-	// ConditionRecoveryRequested reports, on an instance, that its cell asks
-	// central to recover it away from its epoch. The hostwatch sets it on a
-	// cell copy whose host is lost, its computelet on one whose machine
-	// terminated; the broker reflects it to central. While too many hosts of the
-	// cell are lost, the hostwatch asks for nothing, and says so: False with
+	// ConditionRecoveryRequested reports, on an instance in its cell, that it cannot
+	// go on at its epoch. The hostwatch sets it on one whose host is lost, its
+	// computelet on one whose machine terminated. The cell recovers an execution by
+	// itself. Of an instance that holds a place the broker reflects it, and central
+	// gives the place up. While too many hosts of the cell are lost, the hostwatch asks for nothing, and says so: False with
 	// ReasonHostsLost.
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
@@ -177,11 +177,11 @@ const (
 	// Host's label said when it was placed.
 	ReasonLiveMigrationUnsupported = "LiveMigrationUnsupported"
 
-	// ConditionMigrationRequested reports, on an instance, that its cell asks
-	// central to migrate it away from its host. The hostwatch sets it on a
-	// cell copy while the host drains; the broker reflects it to central. On the
-	// assignment of a delegated Machine the cell controller manager sets it, with
-	// the reason NoPlaceInCell: central is to find it a place in another cell.
+	// ConditionMigrationRequested reports, on an execution, that it is to leave its
+	// host. The hostwatch sets it while the host drains, and the cell moves the
+	// Machine by itself. On an assignment the cell controller manager sets it, with
+	// the reason NoPlaceInCell, and the broker reflects it: central is to find the
+	// Machine a place in another cell.
 	ConditionMigrationRequested = "MigrationRequested"
 	// ReasonDrain: the host the instance is bound to drains.
 	ReasonDrain = "Drain"
@@ -434,20 +434,14 @@ const (
 	ReasonRegistered = "Registered"
 )
 
-// BrokerReflectedConditions are the cell copy's conditions the broker
-// reflects to central: its host scheduler's and computelet's (Ready,
-// Promoted, a migration target's MigrationTargetReady), and the
-// hostwatch's requests to recover the instance from a lost host and to
-// migrate it away from a draining one. A cell principal
-// writes these (and Delivered) of a central instance, no other (the
-// CellPrincipalWrites admission plugin).
+// BrokerReflectedConditions are the conditions of the cell's copy of an instance that
+// holds a place (RoleReservation) which the broker reflects to central: whether its host
+// scheduler found one, and the hostwatch's word that its host is lost. A cell principal
+// writes these (and Delivered) of such an instance, no other (the
+// CellPrincipalWrites admission plugin). What it writes of an assignment is there.
 var BrokerReflectedConditions = []string{
 	ConditionHostScheduled,
-	ConditionReady,
 	ConditionRecoveryRequested,
-	ConditionMigrationRequested,
-	ConditionPromoted,
-	ConditionMigrationTargetReady,
 }
 
 // The conditions of a Host's runtime inventory (cell allocation and fencing

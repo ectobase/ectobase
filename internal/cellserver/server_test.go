@@ -203,7 +203,7 @@ func TestChainOrder(t *testing.T) {
 		// the binding changes); its ownership needs the Host gone.
 		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, own(grant("a")), with(own(grant("a")), held), "is still"},
 		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, own(grant("b")), with(own(grant("b")), held), ""},
-		{"the controller manager releases the copy of a grant", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), "the broker a copy"},
+		{"the controller manager releases the copy of a grant", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), "stays held for its host"},
 
 		// The rules of delegated Machines (package delegation), for every
 		// writer: a copy without its original's UID, which the broker's

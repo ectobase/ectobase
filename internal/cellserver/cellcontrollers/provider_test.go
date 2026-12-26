@@ -62,6 +62,12 @@ func TestProviderGrants(t *testing.T) {
 		{"another pool's provider lets it go", update(provider("volumepool/hdd"), "", with(vaGone, without[*runtimeapi.VolumeAttachment](volFinalizer)), vaGone), false},
 
 		{"the plugin's provider reports a grant", update(pluginProvider, "status", with(na, func(g *runtimeapi.NetworkAttachment) { g.Status.CommittedEpoch = 2 }), na), true},
+		{"it owns that report", update(pluginProvider, "status", with(na, func(g *runtimeapi.NetworkAttachment) {
+			g.ManagedFields = []metav1.ManagedFieldsEntry{managed("p", "status", `{"f:status":{"f:committedEpoch":{},"f:committedBinding":{},"f:promotedEpoch":{}}}`)}
+		}), na), true},
+		{"it owns the host's binding", update(pluginProvider, "status", with(na, func(g *runtimeapi.NetworkAttachment) {
+			g.ManagedFields = []metav1.ManagedFieldsEntry{managed("p", "status", `{"f:status":{"f:binding":{}}}`)}
+		}), na), false},
 		{"it writes the host's binding", update(pluginProvider, "status", with(na, func(g *runtimeapi.NetworkAttachment) {
 			g.Status.Binding = &runtimeapi.NetworkBinding{Epoch: 2}
 		}), na), false},

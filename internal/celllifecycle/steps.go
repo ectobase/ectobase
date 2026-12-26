@@ -24,7 +24,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
-	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -470,7 +469,7 @@ func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		changed := false
 		switch o := obj.(type) {
 		case *runtimev1alpha1.NetworkAttachment:
-			if b := broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
+			if b := binding.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
 				o.Status.HostBinding, changed = b, true
 			}
 		case *runtimev1alpha1.VolumeAttachment:
@@ -483,7 +482,7 @@ func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 				}
 				break
 			}
-			if b := broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
+			if b := binding.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
 				o.Status.HostBinding, changed = b, true
 				if a != nil && (a.BindingRevision != b.Revision || a.HostRef != b.HostRef) {
 					o.Status.Authorization = nil
@@ -506,7 +505,7 @@ func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 // that host holds g, and x is still bound there, held and not leaving. x was read
 // after g (see read), so its host sees g when it releases x, and lets go of it. A
 // host that holds nothing would never say so, and the backend would wait for its
-// word (M5 contracts, 13.13.4). It is the broker's volumeBinding for the cell.
+// word (M5 contracts, 13.13.4).
 func bindable(g *runtimev1alpha1.VolumeAttachment, x *runtimev1alpha1.MachineInstance) bool {
 	return x.Spec.HostRef != nil && binding.HeldFor(g, *x.Spec.HostRef) &&
 		binding.Holds(x) && binding.Of(x, true).State() == binding.Bound

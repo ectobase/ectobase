@@ -16,27 +16,17 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
-// reflectedConditions are the pool copy's conditions the broker reflects to
-// central (runtimev1alpha1.BrokerReflectedConditions, which central's
-// admission lets a cell principal write).
-var reflectedConditions = runtimev1alpha1.BrokerReflectedConditions
+// placeConditions are what central hears of an instance that holds a place, which is also
+// all that its admission lets a cell say of one.
+var placeConditions = runtimev1alpha1.BrokerReflectedConditions
 
-// withdrawn reports whether c, which central shows and copied no longer has, goes from
-// central too, as the cell took it back: a drain that ends stops asking for a migration,
-// and a lost host that returns takes with it what the hostwatch said of the recovery
-// (HostLost, HostsLost). An unbound copy says nothing of a host: it was made anew. Every
-// other condition keeps central's last reflection.
+// withdrawn reports whether c, which central shows and the place's copy no longer has, goes
+// from central too, as the cell took it back: a lost host that returns takes with it what
+// the hostwatch said of it (HostLost, HostsLost). An unbound copy says nothing of a host: it
+// was made anew. Every other condition keeps central's last reflection.
 func withdrawn(c *metav1.Condition, copied *runtimev1alpha1.MachineInstance) bool {
-	if c == nil {
-		return false
-	}
-	switch c.Type {
-	case runtimev1alpha1.ConditionMigrationRequested:
-		return true
-	case runtimev1alpha1.ConditionRecoveryRequested:
-		return copied.Spec.HostRef != nil && (c.Reason == runtimev1alpha1.ReasonHostLost || c.Reason == runtimev1alpha1.ReasonHostsLost)
-	}
-	return false
+	return c != nil && c.Type == runtimev1alpha1.ConditionRecoveryRequested && copied.Spec.HostRef != nil &&
+		(c.Reason == runtimev1alpha1.ReasonHostLost || c.Reason == runtimev1alpha1.ReasonHostsLost)
 }
 
 // HostFacts are what central learns of the host an instance's copy is bound
@@ -63,24 +53,14 @@ func FactsOf(h *runtimev1alpha1.Host) *HostFacts {
 	return f
 }
 
-// CentralStatus is CentralStatusWith without host facts: central's last
-// reflection of them is kept.
-func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
-	return CentralStatusWith(central, copied, nil, now)
-}
-
-// CentralStatusWith returns the status the broker owns on a central
-// instance, all in one apply, so Delivered and the reflection are written
-// together and central never shows one updated without the other. Every
-// field the broker owns is in every apply, the last value kept where nothing
-// newer is known. That status is:
+// PlaceStatus returns the status the broker owns on a central instance that holds a
+// place, all in one apply, so Delivered and the reflection are written together and
+// central never shows one updated without the other. Every field the broker owns is in
+// every apply, the last value kept where nothing newer is known. That status is:
 //   - Delivered
-//   - what the instance's pool copy reports: its host, its state, its
-//     migration report, and its HostScheduled, Ready, RecoveryRequested,
-//     MigrationRequested and Promoted conditions
+//   - what its pool copy says: its host, and its conditions HostScheduled and
+//     RecoveryRequested (placeConditions)
 //   - facts, those of the host the copy is bound to (nil: unknown)
-//   - the hostwatch's answer that a host's generation is over, the last one there
-//     was: it stays true when the copy goes, or is made anew
 //
 // copied is the pool copy as of its latest generation, or nil while it is not
 // known; the last reflection is then kept. A copy's condition is reflected
@@ -97,14 +77,14 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 //
 // It returns nil when central already shows exactly that. now is the
 // transition time of a Delivered condition central does not show as True yet.
-func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *HostFacts, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+func PlaceStatus(central, copied *runtimev1alpha1.MachineInstance, facts *HostFacts, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	conditions := []metav1.Condition{deliveredCondition(central, now)}
 
 	host, state := central.Status.Host, central.Status.State
 	if copied != nil {
 		host, state = copied.Status.Host, copied.Status.State
 	}
-	for _, t := range reflectedConditions {
+	for _, t := range placeConditions {
 		c := meta.FindStatusCondition(central.Status.Conditions, t)
 		if copied != nil {
 			pc := meta.FindStatusCondition(copied.Status.Conditions, t)
@@ -122,11 +102,7 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 		}
 	}
 
-	migration := central.Status.Migration
-	if copied != nil {
-		migration = copied.Status.Migration
-	}
-	return statusApply(central, copied, host, state, migration, facts, nil, conditions)
+	return statusApply(central, copied, host, state, facts, nil, conditions)
 }
 
 // The conditions the broker reports of an assignment: of the execution the
@@ -140,7 +116,7 @@ var (
 		runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ConditionVolumesAuthorized}
 )
 
-// AssignmentStatus is CentralStatusWith for an assignment (M5 contracts,
+// AssignmentStatus is PlaceStatus for an assignment (M5 contracts,
 // section 7). copied is its copy, nil while it is not known: central's last
 // report is then kept. runs is the copy's current execution, nil if there is
 // none, and facts are of the host that is bound to:
@@ -163,7 +139,7 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 				conditions = append(conditions, *c)
 			}
 		}
-		return statusApply(central, nil, host, state, nil, facts, execution, conditions)
+		return statusApply(central, nil, host, state, facts, execution, conditions)
 	}
 	recorded, same := copied.Status.Execution, false
 	if recorded != nil {
@@ -222,7 +198,7 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 		}
 		conditions = append(conditions, *c)
 	}
-	return statusApply(central, copied, host, state, nil, facts, execution, conditions)
+	return statusApply(central, copied, host, state, facts, execution, conditions)
 }
 
 // deliveredCondition is Delivered as central shows it from now on.
@@ -256,7 +232,7 @@ func cutMessage(message string) string {
 // if central shows exactly that. facts nil keeps what central shows of the
 // host; execution is only an assignment's. Of copied (nil: unknown) it takes
 // who an assignment's cell says has the Machine.
-func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, migration *runtimev1alpha1.InstanceMigrationStatus,
+func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState,
 	facts *HostFacts, execution *runtimev1alpha1.InstanceExecution, conditions []metav1.Condition) *runtimeac.MachineInstanceApplyConfiguration {
 	if facts == nil {
 		facts = &HostFacts{
@@ -269,10 +245,6 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	for i := range conditions {
 		conditions[i].Message = cutMessage(conditions[i].Message)
 	}
-	if migration != nil {
-		migration = migration.DeepCopy()
-		migration.Message = cutMessage(migration.Message)
-	}
 	if execution != nil && execution.Handover != nil {
 		execution = execution.DeepCopy()
 		execution.Handover.Message = cutMessage(execution.Handover.Message)
@@ -284,7 +256,6 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	}
 	if apiequality.Semantic.DeepEqual(responsible, central.Status.Responsible) && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
 		len(conditions) == reflectedCount(central.Status.Conditions) &&
-		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
 		facts.MigrationGroup == central.Status.HostMigrationGroup && facts.Draining == central.Status.HostDraining &&
 		slices.Equal(facts.Addresses, central.Status.HostAddresses) &&
@@ -295,34 +266,6 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	// Host and state are written even when empty, so a cleared host is
 	// written as cleared.
 	status := runtimeac.MachineInstanceStatus().WithHost(host).WithState(state)
-	if migration != nil {
-		report := runtimeac.InstanceMigrationStatus()
-		if migration.Endpoint != "" {
-			report.WithEndpoint(migration.Endpoint)
-		}
-		if migration.TargetEndpoint != "" {
-			report.WithTargetEndpoint(migration.TargetEndpoint)
-		}
-		if migration.AttemptID != "" {
-			report.WithAttemptID(migration.AttemptID)
-		}
-		if migration.Phase != "" {
-			report.WithPhase(migration.Phase)
-		}
-		if migration.Message != "" {
-			report.WithMessage(migration.Message)
-		}
-		if migration.TransferStarted {
-			report.WithTransferStarted(true)
-		}
-		if migration.Durable {
-			report.WithDurable(true)
-		}
-		if migration.DurableWrites {
-			report.WithDurableWrites(true)
-		}
-		status.WithMigration(report)
-	}
 	if execution != nil {
 		report := runtimeac.InstanceExecution().WithEpoch(execution.Epoch)
 		if execution.HostRef != nil {
@@ -397,14 +340,14 @@ func shows(have, want []metav1.Condition) bool {
 func reflectedCount(have []metav1.Condition) int {
 	n := 0
 	for _, c := range have {
-		if c.Type == runtimev1alpha1.ConditionDelivered || slices.Contains(reflectedConditions, c.Type) || slices.Contains(assignmentConditions, c.Type) {
+		if c.Type == runtimev1alpha1.ConditionDelivered || slices.Contains(placeConditions, c.Type) || slices.Contains(executionConditions, c.Type) || slices.Contains(assignmentConditions, c.Type) {
 			n++
 		}
 	}
 	return n
 }
 
-// reflectedCopy returns the pool copy whose status CentralStatus may reflect,
+// reflectedCopy returns the pool copy whose status the broker may reflect,
 // given copied, the copy as read before sync, and applied, sync's apply of
 // it as the apiserver returned it. The copy is judged at the generation the
 // apply left it at, so a condition computed before a spec change is stale.

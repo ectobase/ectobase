@@ -4,22 +4,24 @@
 // Package hostwatch detects host loss inside a pool (recovery spec §3). It
 // runs in ectobase-broker, against the pool cluster:
 //   - a Host whose Lease stayed expired longer than the host grace period
-//     (CellConfiguration.spec.hostGracePeriod) is Lost, and every instance
-//     copy bound to it asks central for recovery
-//     (RecoveryRequested=True/HostLost), which the broker reflects up
+//     (CellConfiguration.spec.hostGracePeriod) is Lost. The cell recovers what ran on it
+//     by itself (package celllifecycle) and goes by the Host for that. The hostwatch says
+//     it on every instance bound to the host too (RecoveryRequested=True/HostLost).
+//     Central reads that of a place that it holds for a move, and gives the place up.
+//     On an execution that ended meanwhile it tells the host scheduler, once the host is
+//     back, what the host still has to let go of.
 //   - a Lost Host stays Lost when it returns: its instances may have moved.
 //     An operator removes the Lease's lost marker (runtime.ectobase.dev/lost,
 //     which the hostwatch set when it decided the loss) and clears the
 //     condition to put it back in service.
-//   - deleting a Host is the operator's "this host is gone": every instance
-//     copy bound to it asks for recovery as if it were Lost, then the computelet
-//     finalizers of the copies are released, since their computelet can never
-//     release them
-//   - a draining Host (spec.drain) asks for the move of every Active copy (of
-//     central) and every execution (of package celllifecycle) bound to it
-//     (MigrationRequested=True/Drain), and reports Drained: False with how
-//     many copies are still bound, True once none is. Both are taken back
-//     once the drain is unset.
+//   - deleting a Host is the operator's "this host is gone": the same is said on every
+//     instance bound to it, then the computelet's finalizers of its executions and their
+//     grants are released, since their computelet can never release them
+//   - a draining Host (spec.drain) asks for the move of every execution bound to it
+//     (MigrationRequested=True/Drain), which the cell moves, or gives back to central if
+//     it has no place for it (package celllifecycle). The Host reports Drained: False with
+//     how many instances are still bound, True once none is. Both are taken back once the
+//     drain is unset.
 //
 // Only declaring a host Lost needs the cell's CellConfiguration; without
 // one the rest goes on.
@@ -421,13 +423,13 @@ func (r *Reconciler) onHost(host *runtimev1alpha1.Host) *runtimeac.HostApplyConf
 }
 
 // requestRecovery applies RecoveryRequested=True/HostLost to every instance
-// copy bound to host, as reader lists them, stamped with the copy's generation
-// so the broker reflects it; msg says why. One being deleted is asked for too:
+// copy bound to host, as reader lists them, stamped with the copy's generation,
+// as readers go by a current one; msg says why. One being deleted is asked for too:
 // its host was to let go of it, and never will. A copy
 // that shows it already, at its generation, is left alone. Any other
 // request is upgraded to it, whatever its reason or status: the
-// computelet's Terminated or BindingChanged (central waits for the host to let
-// go then, which a lost host never does) or
+// computelet's Terminated or BindingChanged (which wait for the host to let
+// go, and a lost host never does) or
 // a False holding recovery back, and a stale generation is stamped anew.
 // The cell admits the upgrade only for a Host that is gone or Lost
 // (cell-controllers spec §5.4).
@@ -437,7 +439,7 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 
 // report is requestRecovery (True/HostLost), or says that host is lost while the brake
 // holds the recovery back (False/HostsLost). That never replaces a request for a lost
-// host: central may have closed the epoch for it.
+// host: the epoch may have been closed for it.
 //
 // Like the request, it does replace one of the computelet (Terminated, BindingChanged,
 // MemoryDropped). If the epoch's end began by that, it goes on. It waits for the host to
@@ -491,10 +493,7 @@ func (r *Reconciler) report(ctx context.Context, reader client.Reader, host stri
 // The hold on a network grant is itself the only sign that the host never let go
 // of the interface, and that a Host is deleted says nothing about that: the VM may
 // still send. So it stays until the grant is released at its backend, which a
-// Complete Fence brings about: a copy's until central's grant is gone (the broker
-// drops it then), one of the cell's own until its host is cut off
-// (cutOff). The instance stays held as long, so that its request for recovery is there
-// to be read, however long the broker is away.
+// Complete Fence brings about (cutOff). The instance stays held as long.
 //
 // Everything is read past the cache: the computelet may have put its finalizer
 // on a copy after the cache last saw it, and nothing enqueues the Host again
@@ -680,9 +679,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // drain carries host's drain onto its copies and itself: while spec.drain is
-// set, MigrationRequested=True/Drain on every Active copy and every execution
+// set, MigrationRequested=True/Drain on every execution
 // bound to it and not being deleted, and Drained, False with the number of
-// copies still bound (any role, terminating ones included), True once none
+// copies still bound (places and terminating ones included), True once none
 // is. Otherwise both are taken back. Everything is applied under
 // DrainFieldManager.
 func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) error {
@@ -699,8 +698,7 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 			continue
 		}
 		bound++
-		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() &&
-			(inst.Spec.Role == runtimev1alpha1.RoleActive || inst.Spec.Role == runtimev1alpha1.RoleExecution)
+		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() && inst.Spec.Role == runtimev1alpha1.RoleExecution
 		if err := r.requestMigration(ctx, inst, want, host.Name); err != nil {
 			return err
 		}
@@ -709,7 +707,7 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 }
 
 // requestMigration applies MigrationRequested=True/Drain to inst (want),
-// stamped with its generation so the broker reflects it, or takes it back.
+// stamped with its generation, or takes it back.
 // A copy that already shows what is wanted is left alone; one gone meanwhile
 // is done.
 func (r *Reconciler) requestMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, want bool, host string) error {

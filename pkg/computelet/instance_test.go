@@ -1842,7 +1842,7 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonTerminated))
-			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation), "stamped so the broker reflects it")
+			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation), "current for the instance")
 			// The request's time is the computelet's, at second precision.
 			g.Expect(c.LastTransitionTime.Time).NotTo(BeTemporally("<", terminatedAt.Add(terminatedGrace).Truncate(time.Second)),
 				"not before the grace period ends")
@@ -1980,8 +1980,7 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	// The network-provider spec §3: once the machine is created, each grant
-	// copy shows where its interface was plumbed, which the broker reflects
-	// and the network provider commits.
+	// copy shows where its interface was plumbed, which the network provider commits.
 	It("reports each interface's binding on its grant copy once the machine is created", func() {
 		h := newFakeHost()
 		h.start()

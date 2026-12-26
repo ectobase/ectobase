@@ -29,19 +29,13 @@ var _ = Describe("a central grant being deleted", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "terminating-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		const otherHold = "test.ectobase.dev/hold"
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"}},
-		}
-		Expect(central.Create(ctx, inst)).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.eth0", Finalizers: []string{otherHold}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web.e1", InstanceUID: inst.UID, Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
-		Expect(central.Create(ctx, na)).To(Succeed())
+		createMachine(ctx, ns.Name, "web", otherCell)
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "web.e1.eth0"}, na)).To(Succeed())
+			na.Finalizers = append(na.Finalizers, otherHold)
+			g.Expect(central.Update(ctx, na)).To(Succeed())
+		}).Should(Succeed())
 		read := na.ResourceVersion
 		DeferCleanup(func() {
 			live := &runtimev1alpha1.NetworkAttachment{}
@@ -70,6 +64,7 @@ var _ = Describe("a central grant being deleted", func() {
 
 		live := &runtimev1alpha1.NetworkAttachment{}
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(na), live)).To(Succeed())
-		Expect(live.Finalizers).To(ConsistOf(otherHold))
+		Expect(live.Finalizers).To(ContainElement(otherHold))
+		Expect(live.Finalizers).NotTo(ContainElement(runtimev1alpha1.FinalizerBroker))
 	})
 })

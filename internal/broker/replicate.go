@@ -8,7 +8,6 @@ package broker
 import (
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -28,18 +27,22 @@ type Grants struct {
 	Volume  map[string]*runtimev1alpha1.VolumeAttachment
 }
 
-// Deliverable reports whether inst may be delivered to this cell for the
+// placedOn reports whether inst, which holds a place, holds it in cell. It has no grants
+// to wait for. An instance of any other kind than that and an assignment is not
+// delivered.
+func placedOn(inst *runtimev1alpha1.MachineInstance, cell string) bool {
+	return inst.Spec.Role == runtimev1alpha1.RoleReservation && inst.Spec.CellRef != nil && inst.Spec.CellRef.Name == cell
+}
+
+// Deliverable reports whether the assignment inst may be delivered to this cell for the
 // first time: it is placed on cell and every grant it names is Ready on
 // that same cell (by name and UID, the instance's cellRef) and not being
 // deleted. A grant's Ready is only meaningful for the cell its provider
-// made it Ready on. One that only holds a place yet has no grants to wait for.
+// made it Ready on.
 func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell string) bool {
 	placed := inst.Spec.CellRef
 	if placed == nil || placed.Name != cell {
 		return false
-	}
-	if inst.Spec.Reservation != nil {
-		return true // it has no grants yet
 	}
 	readyOnCell := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.CellObjectReference) bool {
 		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && *ref == *placed
@@ -71,8 +74,7 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell stri
 // Central never sets it (its admission refuses it), and the copy never
 // carries central's: the broker's apply would force a placement past the
 // host scheduler, and on a bound copy the cell refuses it (a rebind in one
-// write), which would stop the copy's sync for good. spec.targetHostRef is
-// central's, a migration's hint the instance controller sets: copied.
+// write), which would stop the copy's sync for good.
 func InstanceReplica(inst *runtimev1alpha1.MachineInstance) (*runtimeac.MachineInstanceApplyConfiguration, error) {
 	spec := &runtimeac.MachineInstanceSpecApplyConfiguration{}
 	if err := applyutil.Convert(inst.Spec, spec); err != nil {
@@ -112,9 +114,6 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 	if na.Status.LiveMigration {
 		st.WithLiveMigration(true)
 	}
-	if b := na.Status.CommittedBinding; b != nil {
-		st.WithCommittedBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
-	}
 	if c := readyCondition(na.Status.Conditions); c != nil {
 		st.WithConditions(c)
 	}
@@ -123,16 +122,11 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 }
 
 // VolumeAttachmentReplica returns the pool-cluster copy of a central
-// VolumeAttachment, owned by the pool-local instance, and the status to copy
-// onto it: with its authorization only while that is for host, the host the
-// instance copy is bound to (nil: unbound), and for the binding central
-// records, which the copy shows too. An earlier host's is removed with the next
-// delivery, and until then the cell labels the copy for no other host
-// (validateAuthorization in api/runtime).
+// VolumeAttachment, owned by the pool-local assignment, and the status to copy
+// onto it. No host ever has it: the grants of the executions are the cell's.
 // The copy carries the broker's finalizer: once it is being deleted, it stays
-// until the broker carried what its host said on it to central (see
-// Reconciler.settleVolumeCopies).
-func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID, host *runtimev1alpha1.HostReference) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
+// until the cell let go of it (see Reconciler.settleVolumeCopies).
+func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.VolumeAttachmentSpecApplyConfiguration{}
 	if err := applyutil.Convert(va.Spec, spec); err != nil {
 		return nil, nil, fmt.Errorf("copying volume attachment spec: %w", err)
@@ -155,32 +149,12 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 	if c := readyCondition(va.Status.Conditions); c != nil {
 		st.WithConditions(c)
 	}
-	if b := va.Status.HostBinding; b != nil {
-		st.WithHostBinding(hostBinding(b))
-	}
-	// A live migration's target goes on with the guest's memory or without it by
-	// how its source ended.
-	if h := va.Status.Handover; h != nil {
-		st.WithHandover(runtimeac.VolumeHandover().WithSource(h.Source).WithComplete(h.Complete))
-	}
-	if e := va.Status.PromotedEpoch; e != 0 {
-		st.WithPromotedEpoch(e)
-	}
-	if a, b := va.Status.Authorization, va.Status.HostBinding; a != nil && b != nil && host != nil &&
-		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef.SameHost(*host) {
-		st.WithAuthorization(runtimeac.VolumeAuthorization().
-			WithBindingRevision(a.BindingRevision).
-			WithHostRef(hostRef(a.HostRef)).
-			WithCredential(a.Credential...))
-	}
 	status = runtimeac.VolumeAttachment(va.Name, va.Namespace).WithStatus(st)
 	return obj, status, nil
 }
 
 // readyCondition is a grant's Ready condition as its provider wrote it in
-// central, for its copy, or nil: the computelet promotes a live target's
-// grants on its host only once each shows it handed over (Active, Ready
-// True with reason Ready; computelet.handoffPending).
+// central, for its copy, or nil.
 func readyCondition(conds []metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 	c := meta.FindStatusCondition(conds, runtimev1alpha1.ConditionReady)
 	if c == nil {
@@ -270,76 +244,6 @@ func instanceOwner(name string, uid types.UID) *metav1ac.OwnerReferenceApplyConf
 		WithUID(uid).
 		WithController(true).
 		WithBlockOwnerDeletion(true)
-}
-
-// NetworkBindingStatus returns the apply that reflects the pool copy copied's
-// status.binding and the cell's committed host (see NextHostBinding) onto the
-// central NetworkAttachment central: where the host plumbed the grant, which
-// its network provider commits the grant with (network-provider spec §3). A
-// copy that is none, or another incarnation's (its central-uid label is not
-// central's UID), or has no binding, reflects none: central keeps the one it
-// shows. It is nil when central shows both already. The two are one apply, as
-// a field an apply leaves out is removed, guarded by central's UID and
-// resourceVersion, so neither is computed from a stale read.
-func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment, bound *runtimev1alpha1.HostBinding) *runtimeac.NetworkAttachmentApplyConfiguration {
-	b := central.Status.Binding
-	if copied != nil && copied.Labels[runtimev1alpha1.LabelCentralUID] == string(central.UID) && copied.Status.Binding != nil {
-		b = copied.Status.Binding
-	}
-	if bound == nil {
-		bound = central.Status.HostBinding
-	}
-	if equality.Semantic.DeepEqual(central.Status.Binding, b) && equality.Semantic.DeepEqual(central.Status.HostBinding, bound) {
-		return nil
-	}
-	st := runtimeac.NetworkAttachmentStatus()
-	if b != nil {
-		st.WithBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
-	}
-	if bound != nil {
-		st.WithHostBinding(hostBinding(bound))
-	}
-	return runtimeac.NetworkAttachment(central.Name, central.Namespace).
-		WithUID(central.UID).
-		WithResourceVersion(central.ResourceVersion).
-		WithStatus(st)
-}
-
-// VolumeBindingStatus returns the apply that records bound (see
-// NextHostBinding) as the central VolumeAttachment central's hostBinding,
-// guarded as NetworkBindingStatus's; nil when bound is nil.
-func VolumeBindingStatus(central *runtimev1alpha1.VolumeAttachment, bound *runtimev1alpha1.HostBinding) *runtimeac.VolumeAttachmentApplyConfiguration {
-	if bound == nil {
-		return nil
-	}
-	return runtimeac.VolumeAttachment(central.Name, central.Namespace).
-		WithUID(central.UID).
-		WithResourceVersion(central.ResourceVersion).
-		WithStatus(runtimeac.VolumeAttachmentStatus().WithHostBinding(hostBinding(bound)))
-}
-
-// NextHostBinding is the binding central has to record for a grant of inst
-// that shows shown, now that the cell's copy of inst is bound to host: the
-// next revision, or nil when shown is that binding already, or the copy is
-// unbound (the last binding stands until there is another).
-func NextHostBinding(shown *runtimev1alpha1.HostBinding, inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
-	if host == nil {
-		return nil
-	}
-	next := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: *host, InstanceUID: inst.UID, MachineEpoch: inst.Spec.Epoch}
-	if shown != nil {
-		next.Revision = shown.Revision
-		if *next == *shown {
-			return nil
-		}
-		next.Revision++
-	}
-	return next
-}
-
-func hostBinding(b *runtimev1alpha1.HostBinding) *runtimeac.HostBindingApplyConfiguration {
-	return runtimeac.HostBinding().WithRevision(b.Revision).WithHostRef(hostRef(b.HostRef)).
-		WithInstanceUID(b.InstanceUID).WithMachineEpoch(b.MachineEpoch)
 }
 
 func hostRef(h runtimev1alpha1.HostReference) *runtimeac.HostReferenceApplyConfiguration {
