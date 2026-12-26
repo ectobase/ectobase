@@ -289,7 +289,7 @@ func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machi
 // it is empty.
 func (r *Reconciler) endByRelease(ctx context.Context, a *runtimev1alpha1.MachineInstance, awaits *awaitingExclusion) (endState, error) {
 	end := endState{awaits: awaits}
-	live, _, err := r.records().Settle(ctx, a, true, func(instance.Subject, client.Object) bool { return true })
+	live, grants, err := r.records().Settle(ctx, a, true, func(instance.Subject, client.Object) bool { return true })
 	switch {
 	case stale(err) || (err == nil && live == nil):
 		end.again = ctrl.Result{RequeueAfter: staleRetry}
@@ -298,14 +298,26 @@ func (r *Reconciler) endByRelease(ctx context.Context, a *runtimev1alpha1.Machin
 		return end, err
 	case live.Status.Delegation.RevokeReason != "" || len(instance.RecordOf(live)) > 0:
 		// The grants' events bring the next step.
-		var held []string
-		for _, s := range instance.RecordOf(live) {
-			held = append(held, s.String())
-		}
-		end.waits = fmt.Sprintf("waiting for cell %s to let go of %s", cellName(live), strings.Join(held, ", "))
+		end.waits = fmt.Sprintf("waiting for cell %s to let go of %s", cellName(live), strings.Join(stillHeld(live, grants), ", "))
 		return end, nil
 	}
 	return r.writeRevoked(ctx, a, live)
+}
+
+// stillHeld names the subjects of a's record for people: a volume by its name, which its
+// grant among grants has, and by its UID, as the record does, if there is none.
+func stillHeld(a *runtimev1alpha1.MachineInstance, grants []client.Object) []string {
+	var held []string
+	for _, s := range instance.RecordOf(a) {
+		name := s.String()
+		for _, g := range grants {
+			if v, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && s.Of(a, g) {
+				name = "volume " + v.Spec.VolumeRef.Name
+			}
+		}
+		held = append(held, name)
+	}
+	return held
 }
 
 // writeRevoked writes Revoked on what was read of a, live, and leaves that in

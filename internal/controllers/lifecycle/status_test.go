@@ -4,14 +4,17 @@
 package lifecycle
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
 
@@ -252,5 +255,29 @@ func TestRejectedEverywhere(t *testing.T) {
 	inst.Status.Conditions[0].Reason = runtimev1alpha1.ReasonRejected
 	if !RejectedEverywhere(inst) {
 		t.Error("every host rejected it")
+	}
+}
+
+// Who reads what a cell still holds knows a volume by its name.
+func TestStillHeldNamesVolumes(t *testing.T) {
+	a := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Delegation: &runtimev1alpha1.InstanceDelegationStatus{
+		Subjects: &runtimev1alpha1.DelegatedSubjects{
+			Volumes: []runtimev1alpha1.FenceVolume{
+				{VolumeUID: "uid-1", Pool: "p", UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs},
+				{VolumeUID: "uid-2", Pool: "p", UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs},
+			},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "n", Interfaces: []string{"eth0"}}},
+		},
+	}}}
+	grant := func(volume, uid string, epoch int64) client.Object {
+		return &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{storagev1alpha1.LabelVolumeUID: uid, storagev1alpha1.LabelVolumePool: "p"}},
+			Spec:       runtimev1alpha1.VolumeAttachmentSpec{Epoch: epoch, VolumeRef: runtimev1alpha1.LocalObjectReference{Name: volume}},
+		}
+	}
+	// The grant of the second is of another range.
+	got := stillHeld(a, []client.Object{grant("data", "uid-1", 1), grant("logs", "uid-2", 5)})
+	if want := []string{"volume data", "volume uid-2", "interface eth0"}; !slices.Equal(got, want) {
+		t.Errorf("stillHeld = %q, want %q", got, want)
 	}
 }
