@@ -80,24 +80,8 @@ var cellDrain = scenario("cell-drain",
 		if err := w.setDrain(ctx, c, from, true); err != nil {
 			return err
 		}
-		// Central shows what the cell says.
-		for where, api := range map[string]client.Client{c.Name(): c.api, "central": w.central} {
-			assignment := copyName(stuck.Name, stuck.Status.Epoch)
-			if err := w.await(ctx, fmt.Sprintf("in %s, the assignment %s says that its cell has no place for it (LocalRecovery is NoPlaceInCell), and its VM runs on", where, assignment), func() error {
-				if err := stops.of(first.Name); err != nil {
-					return err
-				}
-				a := &runtimev1alpha1.MachineInstance{}
-				if err := api.Get(ctx, w.key(assignment), a); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NoPlaceInCell" {
-					return errors.New(condition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery))
-				}
-				return nil
-			}, w.in(c, "get machineinstances -o yaml"), w.inCentral("get machineinstance "+assignment+" -o yaml")); err != nil {
-				return fmt.Errorf("the host %s is drained, and no other has room for %s:\n%w", from.Name(), stuck.Name, err)
-			}
+		if err := w.noPlaceIn(ctx, c, stuck, first.Name, stops); err != nil {
+			return fmt.Errorf("the host %s is drained, and no other has room for %s:\n%w", from.Name(), stuck.Name, err)
 		}
 		if err := w.leftForAPlace(ctx, c, goes, from, stops); err != nil {
 			return fmt.Errorf("the drain of %s goes on with the next Machine:\n%w", from.Name(), err)
@@ -119,6 +103,91 @@ var cellDrain = scenario("cell-drain",
 		}
 		return w.leftEmpty(ctx, c, from)
 	}, TwoHosts)
+
+var drainNoPlaces = scenario("drain-no-places",
+	"A host is drained with three VMs that fit nowhere else, and a small one that does. One Machine of a cell looks for a place at a time. Each of the three gets its answer all the same: its cell says that it has no place, and central that no other cell has one. They run on untouched, and the small one moves.",
+	func(ctx context.Context, w *world) error {
+		if err := w.offlineOnly(ctx); err != nil {
+			return err
+		}
+		c := w.cells[0]
+		from := c.Hosts()[0]
+		// A host has 4 CPUs and 8 GiB. Every other one keeps 1.5 GiB.
+		memory := func(mebibytes int64) corev1.ResourceList {
+			return corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(mebibytes << 20)}
+		}
+		big, err := w.class(ctx, "big", memory(2048))
+		if err != nil {
+			return err
+		}
+		small, err := w.class(ctx, "small", memory(1024))
+		if err != nil {
+			return err
+		}
+		stops, err := w.watchStops(ctx, c.api)
+		if err != nil {
+			return err
+		}
+		var all []*computev1alpha1.Machine
+		for i, class := range []string{big, big, big, small} {
+			name := fmt.Sprintf("vm-%d", i)
+			if err := w.volume(ctx, name); err != nil {
+				return err
+			}
+			all = append(all, w.machine(name, []*cell{c}, withVolume(name), ofClass(class)))
+		}
+		if err := w.together(ctx, c, from, all...); err != nil {
+			return err
+		}
+		if _, err := w.fill(ctx, c, memory(6656), len(c.Hosts())-1); err != nil {
+			return err
+		}
+		stuck, goes := all[:3], all[3]
+
+		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
+		if err := w.setDrain(ctx, c, from, true); err != nil {
+			return err
+		}
+		for _, m := range stuck {
+			if err := w.noPlaceIn(ctx, c, m, w.run(m, 1), stops); err != nil {
+				return fmt.Errorf("the host %s is drained, and three of its VMs fit nowhere:\n%w", from.Name(), err)
+			}
+		}
+		if err := w.leftForAPlace(ctx, c, goes, from, stops); err != nil {
+			return fmt.Errorf("the drain of %s goes on with the VM that fits elsewhere:\n%w", from.Name(), err)
+		}
+		for _, m := range stuck {
+			if err := w.staysPut(ctx, m, stops); err != nil {
+				return fmt.Errorf("no cell has room for three VMs of a drained host:\n%w", err)
+			}
+		}
+		return nil
+	}, TwoHosts)
+
+// noPlaceIn waits until the assignment of the Machine m says that its cell c has no place
+// for it, also in central. vm, which runs m, is not stopped for that.
+func (w *world) noPlaceIn(ctx context.Context, c *cell, m *computev1alpha1.Machine, vm string, stops *stops) error {
+	assignment := copyName(m.Name, m.Status.Epoch)
+	// Central shows what the cell says.
+	for where, api := range map[string]client.Client{c.Name(): c.api, "central": w.central} {
+		if err := w.await(ctx, fmt.Sprintf("in %s, the assignment %s says that its cell has no place for it (LocalRecovery is NoPlaceInCell), and its VM runs on", where, assignment), func() error {
+			if err := stops.of(vm); err != nil {
+				return err
+			}
+			a := &runtimev1alpha1.MachineInstance{}
+			if err := api.Get(ctx, w.key(assignment), a); err != nil {
+				return err
+			}
+			if c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NoPlaceInCell" {
+				return errors.New(condition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery))
+			}
+			return nil
+		}, w.in(c, "get machineinstances -o yaml"), w.inCentral("get machineinstance "+assignment+" -o yaml")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // execution is what runs now of the Machine m, in its cell c.
 func (w *world) execution(ctx context.Context, c *cell, m *computev1alpha1.Machine) (*runtimev1alpha1.MachineInstance, error) {

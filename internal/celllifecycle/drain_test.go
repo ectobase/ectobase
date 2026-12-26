@@ -397,6 +397,80 @@ func TestAfterNoPlaceTheOthersTryFirst(t *testing.T) {
 	}
 }
 
+// One Machine at a time looks for a place. Two that found none do not take turns for good
+// while a third one waits: that one may fit where they do not, and nobody has told it.
+func TestWhoHadNoTurnGoesFirst(t *testing.T) {
+	objs := []client.Object{host(false), hostNamed("g", false)}
+	for _, ns := range []string{"first", "second", "third"} {
+		for _, o := range []client.Object{assignment(6), base(), readyGrant(6), drained()} {
+			o.SetNamespace(ns)
+			o.SetUID(types.UID(ns + string(o.GetUID())))
+			switch o := o.(type) {
+			case *runtimev1alpha1.MachineInstance:
+				o.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a"}
+			case *runtimev1alpha1.VolumeAttachment:
+				if o.Spec.AssignmentRef != nil {
+					o.Spec.InstanceUID = types.UID(ns + string(o.Spec.InstanceUID))
+				}
+			}
+			objs = append(objs, o)
+		}
+	}
+	r := reconciler(objs...)
+	r.NoFitTimeout = time.Nanosecond
+	place := func(ns string) *runtimev1alpha1.MachineInstance {
+		t.Helper()
+		x := &runtimev1alpha1.MachineInstance{}
+		if err := r.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "web.e7"}, x); client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		} else if err != nil {
+			return nil
+		}
+		return x
+	}
+	// looks: the Machine is looked at, and then it holds a place that it has yet to get.
+	looks := func(ns string) bool {
+		t.Helper()
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: "web.e5"}}); err != nil {
+			t.Fatal(err)
+		}
+		return place(ns) != nil
+	}
+	findsNone := func(ns string) {
+		t.Helper()
+		x := place(ns)
+		if x == nil {
+			t.Fatalf("%s has no turn", ns)
+		}
+		x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "0/2 hosts fit", LastTransitionTime: metav1.Now()}}
+		if err := r.Status().Update(t.Context(), x); err != nil {
+			t.Fatal(err)
+		}
+		r.RetryDelay = time.Hour
+		for n := 0; looks(ns); n++ {
+			if n > 5 {
+				t.Fatalf("%s does not give up", ns)
+			}
+		}
+		r.RetryDelay = time.Nanosecond // it may look again at once
+	}
+
+	if !looks("first") || looks("second") || looks("third") {
+		t.Fatal("not one of them looks for a place, the first one")
+	}
+	findsNone("first")
+	if !looks("second") || looks("third") || looks("first") {
+		t.Fatal("not the second one alone looks for a place")
+	}
+	findsNone("second")
+	if looks("first") {
+		t.Error("the first one looks again, and the third one had no turn yet")
+	}
+	if !looks("third") {
+		t.Error("the third one gets no turn")
+	}
+}
+
 // While most hosts of the cell are lost, it has no room to give. A Machine that is to
 // leave a drained host says so after a while and asks central for a place elsewhere. It
 // runs on meanwhile, and once the hosts are back it goes on by itself.
