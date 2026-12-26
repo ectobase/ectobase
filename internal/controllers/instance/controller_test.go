@@ -443,13 +443,17 @@ var _ = Describe("instance controller", func() {
 			}).WithTimeout(holdsFor).Should(Succeed())
 			f.d.Hold(nil)
 			Eventually(names).Should(Equal([]string{"root", "data", "logs"}))
-			va, vol := attached(Default, "web", "data"), &storagev1alpha1.Volume{}
+			vol := &storagev1alpha1.Volume{}
 			Expect(k8sClient.Get(ctx, f.key(volume), vol)).To(Succeed())
-			Expect(va.UID).NotTo(Equal(was.UID))
-			Expect(va.DeletionTimestamp).To(BeNil())
-			Expect(va.Spec.VolumeRef.Name).To(Equal(volume))
-			Expect(va.Spec.Epoch).To(Equal(epoch))
-			Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
+			// The assignment has the volume on record before its attachment is created.
+			Eventually(func(g Gomega) {
+				va := attached(g, "web", "data")
+				g.Expect(va.UID).NotTo(Equal(was.UID))
+				g.Expect(va.DeletionTimestamp).To(BeNil())
+				g.Expect(va.Spec.VolumeRef.Name).To(Equal(volume))
+				g.Expect(va.Spec.Epoch).To(Equal(epoch))
+				g.Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
+			}).Should(Succeed())
 			volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
 		},
 		Entry("another Volume under its name", func(m *computev1alpha1.Machine) {
