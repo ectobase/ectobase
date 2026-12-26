@@ -1062,9 +1062,10 @@ var _ = Describe("hostwatch", func() {
 		x := newExecution(ctx, ns.Name, "web", h)
 		inst, na, va := x.inst, x.na, x.va
 		// A hostwatch whose cache shows the Host gone, and its copies
-		// without the computelet's hold, which the computelet has put on since.
+		// without the computelet's hold, which the computelet has put on since. The cell
+		// lets only its controller manager release a network grant of a Host that is gone.
 		r := &hostwatch.Reconciler{
-			Client:         staleCache{Client: pool, goneHost: h},
+			Client:         staleCache{Client: manager, goneHost: h},
 			APIReader:      pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config:         graceOf(grace),

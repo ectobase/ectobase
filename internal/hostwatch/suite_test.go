@@ -34,6 +34,10 @@ const frozenLeases = "frozen-leases"
 
 var pool client.Client
 
+// manager writes as the suite's hostwatch does: as the cell controller manager, in the one
+// tenure that the suite holds. Another cell.Fenced would take the election Lease from it.
+var manager client.Client
+
 // cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
 var cellEnv *testenv.Cell
 
@@ -80,7 +84,11 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// spec §5.1), assembled as cmd/ectobase-cell-controller-manager
 	// assembles it: with its progress Lease and its readiness checks.
 	probes = testenv.ProbeAddress()
-	mgr, err := ctrl.NewManager(cell.Fenced(ctx, cell.ControllerManagerConfig(), policy.GroupCellControllerManager), ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+	cfg := cell.Fenced(ctx, cell.ControllerManagerConfig(), policy.GroupCellControllerManager)
+	var err error
+	manager, err = client.New(cfg, client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: probes,
 		Cache:                  testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace)})
 	Expect(err).NotTo(HaveOccurred())
