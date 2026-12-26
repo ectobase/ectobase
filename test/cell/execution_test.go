@@ -49,6 +49,9 @@ type executionHost struct {
 	rt      *fake.MachineRuntime
 	net     *fake.NetworkPlugin
 	volumes *fake.VolumePlugin
+	// Faults of the computelet that run starts.
+	journal *testenv.JournalFaults
+	creates creates
 	*testenv.Computelet
 }
 
@@ -66,9 +69,9 @@ func newExecutionHost(c *testenv.Cell, name, address string) *executionHost {
 // run runs the computelet.
 func (h *executionHost) run() {
 	o := h.opts
-	o.MachineRuntime = fake.Serve(GinkgoT(), h.rt.Register)
+	o.MachineRuntime = lossy{fake.Serve(GinkgoT(), h.rt.Register), &h.creates}
 	o.Plugins = []computelet.PluginEndpoint{{Endpoint: evpn, Conn: fake.Serve(GinkgoT(), h.net.Register)}, {Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), h.volumes.Register)}}
-	h.Computelet = testenv.RunComputelet(o, nil)
+	h.Computelet = testenv.RunComputelet(o, h.journal)
 }
 
 // start runs the computelet, and returns once the host takes instances.
