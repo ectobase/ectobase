@@ -167,7 +167,11 @@ func (d *Delegates) AfterPlacement() {
 
 // MigratesLive makes d say of every base grant that live names, with its delegation, that
 // its Machine may migrate live; nil names none.
+//
+// It counts once MigratesLive returns, as with Hold. live must not call it.
 func (d *Delegates) MigratesLive(live func(client.Object) bool) {
+	d.passing.Lock()
+	defer d.passing.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.live = live
