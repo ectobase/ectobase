@@ -32,8 +32,9 @@ type execution struct {
 }
 
 // newExecution makes the first execution of machine in namespace, and binds it to host,
-// as the broker, the cell's controllers, the providers and the computelet do between
-// them. The cell's admission judges every step.
+// as the broker, the providers, the cell scheduler and the computelet do between them. The
+// execution and its grants come from the cell's controllers, which the suite runs. The
+// cell's admission judges every step.
 func newExecution(ctx context.Context, namespace, machine, host string) *execution {
 	GinkgoHelper()
 	as := func(enforcer string) client.Client {
@@ -85,43 +86,36 @@ func newExecution(ctx context.Context, namespace, machine, host string) *executi
 	Expect(pool.Status().Update(ctx, na)).To(Succeed())
 	x.asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive}
 	Expect(pool.Status().Update(ctx, x.asg)).To(Succeed())
-	x.asg.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2, Subjects: &runtimev1alpha1.DelegatedSubjects{
-		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: types.UID("v-" + machine), Pool: "ssd", UpToEpoch: 2}},
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}}
-	Expect(pool.Status().Update(ctx, x.asg)).To(Succeed())
 
-	x.inst = &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: labels("2"), OwnerReferences: ownedBy(x.asg)},
-		Spec:       *x.asg.Spec.DeepCopy()}
-	x.inst.Spec.Epoch, x.inst.Spec.Role, x.inst.Spec.Delegation = 2, runtimev1alpha1.RoleExecution, nil
-	x.inst.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: base, UID: central}
-	x.inst.Spec.Interfaces[0].AttachmentName, x.inst.Spec.Volumes[0].AttachmentName = name+".eth0", name+".data"
-	Expect(pool.Create(ctx, x.inst)).To(Succeed())
-	from := func(grant types.UID) *runtimev1alpha1.GrantAssignmentReference {
-		return &runtimev1alpha1.GrantAssignmentReference{Name: base, UID: central, GrantUID: grant}
-	}
-	x.va = &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name + ".data", OwnerReferences: ownedBy(x.inst),
-			Labels:     labels("2", storagev1alpha1.LabelVolumeUID, "v-"+machine, storagev1alpha1.LabelVolumePool, "ssd"),
-			Finalizers: []string{storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation}},
-		Spec: *va.Spec.DeepCopy()}
-	x.va.Spec.InstanceName, x.va.Spec.InstanceUID, x.va.Spec.Epoch, x.va.Spec.Delegation, x.va.Spec.AssignmentRef = name, x.inst.UID, 2, nil, from("c-data")
-	Expect(pool.Create(ctx, x.va)).To(Succeed())
-	x.na = &runtimev1alpha1.NetworkAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name + ".eth0", OwnerReferences: ownedBy(x.inst),
-			Labels:     labels("2", runtimev1alpha1.LabelProvider, "evpn"),
-			Finalizers: []string{runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation}},
-		Spec: *na.Spec.DeepCopy()}
-	x.na.Spec.InstanceName, x.na.Spec.InstanceUID, x.na.Spec.Epoch, x.na.Spec.Delegation, x.na.Spec.AssignmentRef = name, x.inst.UID, 2, nil, from("c-eth0")
-	Expect(pool.Create(ctx, x.na)).To(Succeed())
-	x.va.Status.Phase, x.na.Status.Phase = runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady
-	Expect(as(runtimev1alpha1.VolumePoolEnforcer("ssd")).Status().Update(ctx, x.va)).To(Succeed())
-	Expect(as("evpn").Status().Update(ctx, x.na)).To(Succeed())
+	// From here on the suite's controllers write too: they make the execution and its
+	// grants, and mark a grant whose provider has no Lease. So every write reads first.
+	o := metav1.ObjectMeta{Namespace: namespace, Name: name}
+	x.inst = &runtimev1alpha1.MachineInstance{ObjectMeta: o}
+	x.va, x.na = &runtimev1alpha1.VolumeAttachment{ObjectMeta: o}, &runtimev1alpha1.NetworkAttachment{ObjectMeta: o}
+	x.va.Name, x.na.Name = name+".data", name+".eth0"
+	Eventually(func(g Gomega) {
+		for _, obj := range []client.Object{x.inst, x.va, x.na} {
+			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		}
+	}).Should(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(x.va), x.va)).To(Succeed())
+		x.va.Status.Phase = runtimev1alpha1.GrantPhaseReady
+		g.Expect(as(runtimev1alpha1.VolumePoolEnforcer("ssd")).Status().Update(ctx, x.va)).To(Succeed())
+	}).Should(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(x.na), x.na)).To(Succeed())
+		x.na.Status.Phase = runtimev1alpha1.GrantPhaseReady
+		g.Expect(as("evpn").Status().Update(ctx, x.na)).To(Succeed())
+	}).Should(Succeed())
 
 	Expect(testenv.BindReserved(ctx, pool, x.inst, host)).To(Succeed())
 	Expect(testenv.LabelVolume(ctx, pool, x.va, *x.inst.Spec.HostRef)).To(Succeed())
-	x.na.Labels[runtimev1alpha1.LabelHost], x.na.Annotations = host, testenv.HostUIDAnnotation(x.inst)
-	Expect(pool.Update(ctx, x.na)).To(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(x.na), x.na)).To(Succeed())
+		x.na.Labels[runtimev1alpha1.LabelHost], x.na.Annotations = host, testenv.HostUIDAnnotation(x.inst)
+		g.Expect(pool.Update(ctx, x.na)).To(Succeed())
+	}).Should(Succeed())
 	for _, obj := range []client.Object{x.inst, x.na} {
 		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), obj)).To(Succeed())
 	}

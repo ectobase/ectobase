@@ -436,10 +436,16 @@ var _ = Describe("broker", func() {
 			Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
 			letGo(ctx, original, hold)
 		},
-		Entry("an assignment", func() { newMachine("web", servedCell); active("web.e1") },
-			func(copied *runtimev1alpha1.MachineInstance) {
+		Entry("an assignment", func() {
+			newMachine("web", servedCell)
+			Eventually(func(g Gomega) { // no epoch starts once the assignment is being deleted
+				copied := active("web.e1")
 				copied.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2}
-			}, HaveField("Status.Execution", HaveField("Epoch", int64(2)))),
+				g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
+			}).Should(Succeed())
+		}, func(copied *runtimev1alpha1.MachineInstance) {
+			copied.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid", Generation: "x"}
+		}, HaveField("Status.Execution", And(HaveField("Epoch", int64(2)), HaveField("HostRef", HaveField("Name", "host-1"))))),
 		Entry("a place", func() { createPlace(ctx, ns.Name); Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue()) },
 			func(copied *runtimev1alpha1.MachineInstance) { copied.Status.Host = "host-1" }, HaveField("Status.Host", "host-1")),
 	)
