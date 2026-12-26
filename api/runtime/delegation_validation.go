@@ -299,9 +299,6 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if r := e.Release; r != nil {
 		rp := p.Child("release")
 		errs = append(errs, validateExecutionEnd(r.Reason, append([]ExecutionEndReason{ExecutionNoRoom}, releaseReasons...), map[string]metav1.Time{"since": r.Since}, rp)...)
-		if e.GivenBack() && e.HostRef != nil {
-			errs = append(errs, field.Forbidden(p.Child("hostRef"), "an epoch that found no room had no host"))
-		}
 		if e.Used() == inst.Spec.Delegation.UpToEpoch && !e.GivenBack() {
 			errs = append(errs, field.Forbidden(rp, "the last epoch of the range has no successor: only central ends it"))
 		}

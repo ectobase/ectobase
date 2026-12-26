@@ -5,6 +5,7 @@ package celllifecycle
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
 
 // unplaced is the execution of epoch 6 without a host, and what the scheduler says of it.
@@ -173,14 +175,113 @@ func TestAPlaceFoundAfterAllIsTaken(t *testing.T) {
 	}
 }
 
+// refused is web's assignment, whose execution of epoch 6 had host h, which refused it.
+func refused() *runtimev1alpha1.MachineInstance {
+	a := assignment(6)
+	a.Status.Execution.HostRef = execution(6).Spec.HostRef
+	return a
+}
+
+// TestTheHostThatRefusedItStaysOnRecord: the cell's admission takes the give-back only with
+// the host that the record named last, once the execution is gone, and with the execution's
+// own, which has none, as long as that is there.
+func TestTheHostThatRefusedItStaysOnRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		held bool
+		want *runtimev1alpha1.HostReference
+	}{
+		"the execution is gone":   {want: execution(6).Spec.HostRef},
+		"something else holds it": {held: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := unplaced(runtimev1alpha1.ReasonRejected)
+			if tc.held {
+				x.Finalizers = []string{"example.com/holds"}
+			}
+			got, _ := pass(t, reconciler(refused(), base(), x, executionGrant(6, "base"), host(false)))
+			if e := got.Status.Execution; !e.GivenBack() || !reflect.DeepEqual(e.HostRef, tc.want) {
+				t.Fatalf("record %+v of host %+v, want it given back with %+v", e, e.HostRef, tc.want)
+			}
+		})
+	}
+}
+
+// TestAGivenBackMachineWhoseHostIsLost: the host that refused it is lost before the backend
+// had its word. The epoch is cut off as any other, and the Machine stays given back: the cell
+// starts nothing, also once the Fence is Complete.
+func TestAGivenBackMachineWhoseHostIsLost(t *testing.T) {
+	ctx := context.Background()
+	g := executionGrant(6, "base")
+	r := reconciler(refused(), base(), unplaced(runtimev1alpha1.ReasonRejected), g, host(true))
+	if got, _ := pass(t, r); !got.Status.Execution.GivenBack() {
+		t.Fatalf("record %+v, want it given back", got.Status.Execution)
+	}
+	pass(t, r)
+	passToFreeze(t, r)
+	f := &runtimev1alpha1.Fence{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "web.e6"}, f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Spec.Reason != runtimev1alpha1.FenceReasonHostLost || !f.Spec.HostExclusionRequired {
+		t.Errorf("fence %+v, want one of a lost host", f.Spec)
+	}
+	f.UID, f.Generation = "fence", 1 // as an API server does
+	if err := r.Update(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	f.Status.Enforcers = []runtimev1alpha1.FenceEnforcerStatus{{Name: f.Spec.Enforcers[0], Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: f.Generation}}
+	if err := r.Status().Update(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	var got *runtimev1alpha1.MachineInstance
+	for range 4 {
+		got, _ = pass(t, r)
+	}
+	if e := got.Status.Execution; e.Epoch != 6 || !e.GivenBack() || e.FenceReason != runtimev1alpha1.FenceReasonHostLost {
+		t.Fatalf("record %+v, want epoch 6 given back and cut off", e)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(f), f); err != nil || !lifecycle.Complete(f) {
+		t.Errorf("its Fence is Complete: %v, %+v", err, f.Status)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c == nil || c.Reason != runtimev1alpha1.ReasonReleasing || !strings.Contains(c.Message, "gave it back") {
+		t.Errorf("the cell says what it waits for: %+v", c)
+	}
+	list := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, list); err != nil || len(list.Items) != 1 {
+		t.Errorf("no execution is made again: %d instances, %v", len(list.Items), err)
+	}
+}
+
+// TestAGivenBackLastEpochIsCentralsToEnd: the cell does not cut off the last epoch of the
+// range, also not for a lost host. It says what it waits for, and central ends the range.
+func TestAGivenBackLastEpochIsCentralsToEnd(t *testing.T) {
+	a := refused()
+	a.Spec.Delegation.UpToEpoch = 6
+	r := reconciler(a, base(), unplaced(runtimev1alpha1.ReasonRejected), executionGrant(6, "base"), host(true))
+	var got *runtimev1alpha1.MachineInstance
+	for range 5 {
+		got, _ = pass(t, r)
+	}
+	if e := got.Status.Execution; !e.GivenBack() || e.FenceReason != "" {
+		t.Fatalf("record %+v, want it given back, and not frozen", e)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c == nil || c.Reason != runtimev1alpha1.ReasonReleasing || !strings.Contains(c.Message, "host h") {
+		t.Errorf("the cell says what it waits for: %+v", c)
+	}
+}
+
 // TestAnOrderThatCrossesTheGiveBack: central ordered the guest to another cell while this
 // one gave the Machine back. The cell says that there is none, so the attempt ends.
 func TestAnOrderThatCrossesTheGiveBack(t *testing.T) {
 	a := assignment(6)
 	a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionNoRoom, Since: metav1.NewTime(time.Now())}
 	a.Spec.Migration = &runtimev1alpha1.InstanceMigration{AttemptID: "a1", TargetEndpoint: "tcp:x"}
-	got, _ := pass(t, reconciler(a, base(), host(false)))
-	if h := got.Status.Execution.Handover; h == nil || h.State != runtimev1alpha1.HandoverStayed || h.AttemptID != "a1" {
-		t.Fatalf("the guest stayed: %+v", h)
+	for _, frozen := range []runtimev1alpha1.FenceReason{"", runtimev1alpha1.FenceReasonHostLost} {
+		a := a.DeepCopy()
+		a.Status.Execution.HostRef, a.Status.Execution.FenceReason = execution(6).Spec.HostRef, frozen
+		got, _ := pass(t, reconciler(a, base(), host(false)))
+		if h := got.Status.Execution.Handover; h == nil || h.State != runtimev1alpha1.HandoverStayed || h.AttemptID != "a1" {
+			t.Fatalf("frozen %q: the guest stayed: %+v", frozen, h)
+		}
 	}
 }

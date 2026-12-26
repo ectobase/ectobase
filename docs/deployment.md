@@ -681,7 +681,9 @@ once. A host's room for local ephemeral disks shows only when it is asked for on
 refuses, the cell tries the next. If no healthy one takes the execution, the cell deletes
 that, says so in `status.execution.release` (reason `NoRoom`), and never starts the
 Machine by itself again, whatever becomes free. Only central looks for a place from then on: it ends the
-range, without a Fence, and places the Machine like a new one. A cell that gave it back
+range, without a Fence, and places the Machine like a new one. (If the last host that
+refused it is lost before the providers let go of its grants, the cell cuts that host off
+first, and central waits for this as well.) A cell that gave it back
 is chosen again only if no other one fits, and among those the first to have done so. If
 no cell has room, the Machine waits in central, and starts as soon as one reports some.
 A VM that runs is never given back: see the drain below.

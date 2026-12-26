@@ -232,7 +232,8 @@ type InstanceExecution struct {
 	// decisions read the execution's own spec.hostRef. The write that sets
 	// Release or FenceReason takes it from there a last time, and freezes it. If
 	// Release found none, FenceReason may still name one: the execution was bound
-	// while the release was written.
+	// while the release was written. A Release for NoRoom keeps the last one, which
+	// refused the execution: its word on a grant may still be missing.
 	// +optional
 	HostRef *HostReference `json:"hostRef,omitempty"`
 	// Release, once set, ends the epoch for good: its execution and grants are
@@ -371,7 +372,7 @@ const (
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
-	// ExecutionNoRoom: it never had a host, as no healthy one had room. The cell
+	// ExecutionNoRoom: no host has it, and no healthy one has room. The cell
 	// gives the Machine back: no epoch of its range comes after this one, and central
 	// places the Machine as a new one.
 	ExecutionNoRoom ExecutionEndReason = "NoRoom"

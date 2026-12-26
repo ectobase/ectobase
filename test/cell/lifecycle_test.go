@@ -551,6 +551,40 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(m.executions(ctx)).To(BeEmpty())
 			ends(ctx, l, m)
 		})
+
+		It("gives a Machine back that its host refused after the record named that host", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 2)
+			l.refuses = true
+			m := l.deliver(ctx)
+			h := l.refused(ctx, m)
+			l.noRoom, l.refuses = true, false
+			gaveBack(ctx, l, m, 6)
+			Expect(m.assignment(ctx).Status.Execution.HostRef).To(HaveField("UID", h.uid))
+			Expect(m.executions(ctx)).To(BeEmpty())
+			ends(ctx, l, m)
+			Expect(m.fences(ctx)).To(BeEmpty())
+		})
+
+		It("cuts a Machine off that it gave back, if the host that refused it is lost before the provider let go", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 2)
+			l.refuses = true
+			m := l.deliver(ctx)
+			h := l.refused(ctx, m)
+			l.noRoom, l.refuses = true, false
+			m.away[ssd] = true
+			l.until(ctx, "the cell gives the Machine back", func() bool { return m.assignment(ctx).Status.Execution.GivenBack() })
+			l.lose(ctx, h)
+			l.settle(ctx)
+			e := m.assignment(ctx).Status.Execution
+			Expect(e.Epoch).To(Equal(int64(6)))
+			Expect(e.FenceReason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
+			m.away[ssd] = false
+			gaveBack(ctx, l, m, 6)
+			Expect(m.fences(ctx)).To(HaveLen(1))
+			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+			ends(ctx, l, m)
+		})
 	})
 
 	It("waits for every enforcer, and says for which", func(ctx SpecContext) {

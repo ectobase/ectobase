@@ -126,6 +126,10 @@ func noRoom(x *runtimev1alpha1.MachineInstance) bool {
 // x goes first, if it is still as it was read. The scheduler binds it on the same version,
 // so either it found a place after all and this delete is refused, or x never runs
 // anywhere. If only the delete lands, x is made again and looks once more.
+//
+// The record keeps the host that it named last, if one had x and refused it: a backend may
+// still wait for that host's word on a grant, and if the host is lost before, the epoch is
+// cut off by its name (see released).
 func (r *Reconciler) giveBack(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
 	if x.DeletionTimestamp.IsZero() {
 		next, err := done(r.Delete(ctx, x, client.Preconditions{UID: &x.UID, ResourceVersion: &x.ResourceVersion}), "deleting the execution "+x.Name)
@@ -133,11 +137,23 @@ func (r *Reconciler) giveBack(ctx context.Context, s *state, x *runtimev1alpha1.
 			return next, err
 		}
 	}
-	return r.release(ctx, s, runtimev1alpha1.ExecutionNoRoom, nil)
+	host := s.record().HostRef
+	if len(x.Finalizers) > 0 {
+		host = nil // x stays until they go, and as long as it is there its own word counts
+	}
+	return r.release(ctx, s, runtimev1alpha1.ExecutionNoRoom, host)
 }
 
 // gaveBack: the cell had no room for the Machine, and does not start it any more.
 func (s *state) gaveBack() bool { return s.record() != nil && s.record().GivenBack() }
+
+// crossed answers an order to send the guest away that crossed the give-back: there is none.
+func (r *Reconciler) crossed(ctx context.Context, s *state) (outcome, error) {
+	if !s.gaveBack() {
+		return waits, nil
+	}
+	return r.ordered(ctx, s, nil, leaves{})
+}
 
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them, or the Machine is central's if it
@@ -150,11 +166,8 @@ func (s *state) gaveBack() bool { return s.record() != nil && s.record().GivenBa
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	left := s.unreleased()
-	if s.gaveBack() {
-		// An order to send the guest away crossed that: there is none.
-		if next, err := r.ordered(ctx, s, nil, leaves{}); err != nil || next != waits {
-			return next, err
-		}
+	if next, err := r.crossed(ctx, s); err != nil || next != waits {
+		return next, err
 	}
 	if x == nil && len(left) == 0 && (s.left() || s.gaveBack()) {
 		return r.gone(ctx, s)
@@ -166,10 +179,11 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	if host == nil && x != nil {
 		host = x.Spec.HostRef // bound while the release was written
 	}
+	// Only central ends the last epoch of the range, also of a Machine that was given back.
 	switch gone, err := r.hostLost(ctx, host); {
 	case err != nil:
 		return waits, err
-	case gone:
+	case gone && !s.lastEpoch():
 		next, wait, err := r.lose(ctx, s, host)
 		if err != nil || wait == nil {
 			return next, err
@@ -181,7 +195,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		return next, err
 	}
 	silent, late := s.silent(left)
-	if s.unsure(left) || late {
+	if (s.unsure(left) || late) && !s.lastEpoch() {
 		return r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {

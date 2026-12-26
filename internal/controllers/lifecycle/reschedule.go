@@ -30,7 +30,7 @@ import (
 // order to cut off the host at its next loss.
 
 // runningEpoch is the epoch of inst that has a host now, of an assignment the
-// execution's; 0 if none has.
+// execution's that its cell last saw on one; 0 if none has.
 func runningEpoch(inst *runtimev1alpha1.MachineInstance) int64 {
 	switch {
 	case inst == nil:

@@ -5573,7 +5573,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"hostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostRef is the host the execution was last seen bound to: a report, as decisions read the execution's own spec.hostRef. The write that sets Release or FenceReason takes it from there a last time, and freezes it. If Release found none, FenceReason may still name one: the execution was bound while the release was written.",
+							Description: "HostRef is the host the execution was last seen bound to: a report, as decisions read the execution's own spec.hostRef. The write that sets Release or FenceReason takes it from there a last time, and freezes it. If Release found none, FenceReason may still name one: the execution was bound while the release was written. A Release for NoRoom keeps the last one, which refused the execution: its word on a grant may still be missing.",
 							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
 						},
 					},

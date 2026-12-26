@@ -482,6 +482,23 @@ func TestFreezeOfAReleasedEpoch(t *testing.T) {
 		cur.Status.Execution.FenceReason, cur.Status.Execution.HostRef = runtimeapi.FenceReasonHostLost, tt.hostRef
 		expect(t, name, judge(w, old, cur), tt.refusal)
 	}
+
+	// A give-back keeps the host that refused the execution, which is gone: that one may be lost.
+	for name, tt := range map[string]struct {
+		hostRef *runtimeapi.HostReference
+		refusal string
+	}{"given back, the host on record": {a, ""}, "given back, another host": {b, "hostRef"}} {
+		w := runningWorld(nil)
+		delete(w.instances, "web.e6")
+		old, cur := assignment(at(1)), assignment(at(1))
+		old.Status.Execution.HostRef, cur.Status.Execution.HostRef = a, tt.hostRef
+		cur.Status.Execution.Release = &runtimeapi.ExecutionRelease{Reason: runtimeapi.ExecutionNoRoom, Since: metav1.Now()}
+		expect(t, name, judge(w, old, cur), tt.refusal)
+		old = cur.DeepCopy()
+		old.Status.Execution.HostRef = a
+		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
+		expect(t, name+", lost", judge(w, old, cur), tt.refusal)
+	}
 }
 
 // TestFreezeOfALivingHost: a cell cuts off an epoch whose host is alive only if a volume of

@@ -375,9 +375,15 @@ func TestSubjectRecord(t *testing.T) {
 		{"given back at the range's end", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.Epoch, i.Status.Execution.HostRef, i.Status.Execution.Release, i.Status.Execution.Subjects = 1007, nil, releasedFor(ExecutionNoRoom), subjects(1003)
 		}, nil},
-		{"given back from a host", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionNoRoom) }, []string{"status.execution.hostRef: Forbidden"}},
+		{"given back after a host refused it", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionNoRoom) }, nil},
+		{"given back, and the host that refused it is lost", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.Release, i.Status.Execution.FenceReason = releasedFor(ExecutionNoRoom), FenceReasonHostLost
+		}, nil},
 		{"the give-back reported to central", validRecorded, func(i *MachineInstance) {
 			i.Status.Execution.HostRef, i.Status.Execution.Release = nil, releasedFor(ExecutionNoRoom)
+		}, nil},
+		{"the same, with the host that refused it", validRecorded, func(i *MachineInstance) {
+			i.Status.Execution.HostRef, i.Status.Execution.Release = hostOne.DeepCopy(), releasedFor(ExecutionNoRoom)
 		}, nil},
 		{"another release reported to central", validRecorded, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }, []string{"status.execution.release: Forbidden"}},
 		{"an epoch after one that was given back", validCopy, func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionNoRoom) }, []string{"status.execution.previous.reason: Unsupported"}},
@@ -444,6 +450,7 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	gaveBack := func(i *MachineInstance) {
 		i.Status.Execution.HostRef, i.Status.Execution.Release = nil, releasedFor(ExecutionNoRoom)
 	}
+	refused := func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionNoRoom) }
 	none := func(i *MachineInstance) { i.Status.Execution = nil }
 	at := func(epoch int64) func(*MachineInstance) {
 		return func(i *MachineInstance) {
@@ -506,6 +513,10 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"a frozen epoch is not released", validCopy, frozen, both(release, frozen), []string{"status.execution.release: Forbidden"}},
 		{"the next execution after a release", validCopy, release, both(at(11), func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }), nil},
 		{"given back once", validCopy, unbound, gaveBack, nil},
+		{"given back once, after a host refused it", validCopy, same, refused, nil},
+		{"the host that refused it forgotten later", validCopy, refused, gaveBack, []string{"status.execution.hostRef: Forbidden"}},
+		{"that host is lost before it let go", validCopy, refused, both(refused, frozen), nil},
+		{"the next execution once that one is cut off", validCopy, both(refused, frozen), at(11), []string{"status.execution.epoch: Forbidden"}},
 		{"the give-back taken back", validCopy, gaveBack, unbound, []string{"status.execution.release: Forbidden"}},
 		{"the next execution after a give-back", validCopy, gaveBack, at(11), []string{"status.execution.epoch: Forbidden"}},
 		{"the next execution is released already", validCopy, release, both(at(11), release), []string{"status.execution.release: Forbidden"}},

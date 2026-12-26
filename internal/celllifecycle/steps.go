@@ -492,12 +492,16 @@ func bindable(g *runtimev1alpha1.VolumeAttachment, x *runtimev1alpha1.MachineIns
 }
 
 // recover takes a frozen epoch to its end: its Fence, Complete once every
-// enforcer cut the epoch off, and then the next epoch. The execution goes at once, as
+// enforcer cut the epoch off, and then the next epoch, or the Machine is central's if it
+// left the cell or was given back. The execution goes at once, as
 // the epoch is over: a host that is back lets go of it on that word, also while the
 // Fence waits for an enforcer that is away.
 func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if x := s.current(); x != nil && x.DeletionTimestamp.IsZero() {
 		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
+	}
+	if next, err := r.crossed(ctx, s); err != nil || next != waits {
+		return next, err
 	}
 	next, f, why, err := r.cutOff(ctx, s)
 	if err != nil || next != waits {
@@ -506,7 +510,7 @@ func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if f == nil {
 		return r.write(ctx, s, s.record().DeepCopy(), why)
 	}
-	if s.left() {
+	if s.left() || s.gaveBack() {
 		return r.gone(ctx, s)
 	}
 	reason := runtimev1alpha1.ExecutionHostLost

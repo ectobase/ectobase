@@ -81,6 +81,8 @@ type lab struct {
 	// full: the scheduler finds no room for a place that is to be held, and says nothing of
 	// an execution that is to start. noRoom: it says so of every one.
 	full, noRoom bool
+	// refuses: no host starts what it is bound to, until it refuses it (lab.refused).
+	refuses bool
 	// watch is the hostwatch beside the leader, and never dies. In every round it
 	// looks at the host watched, if set.
 	watch   *hostwatch.Reconciler
@@ -1034,6 +1036,9 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
 		}
 		vm := h.vms[x.UID]
+		if vm == nil && l.refuses {
+			continue
+		}
 		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {
 			if x.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
 				l.awaitsGuest(ctx, h, m, x, grants)
@@ -1154,6 +1159,40 @@ func (l *lab) asks(ctx context.Context, m *labMachine, reason string) {
 		meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason})
 	})).To(Succeed())
 	h.vms[x.UID].dead = reason == runtimev1alpha1.ReasonTerminated
+}
+
+// refused has the host that m's record names refuse m's execution for want of room, before
+// it started anything: it lets go of all it holds of it, and the scheduler takes the
+// binding back and finds no other host. It gives that host.
+func (l *lab) refused(ctx context.Context, m *labMachine) *labHost {
+	GinkgoHelper()
+	l.until(ctx, "the record names the host", func() bool {
+		asg := m.assignment(ctx)
+		return asg.Status.Execution != nil && asg.Status.Execution.HostRef != nil
+	})
+	x := m.current(ctx)
+	h := l.hosts[slices.IndexFunc(l.hosts, func(h *labHost) bool { return h.uid == m.assignment(ctx).Status.Execution.HostRef.UID })]
+	Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
+		x.Status.Host = h.name
+		meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, ObservedGeneration: x.Generation, Message: "no room"})
+	})).To(Succeed())
+	unbind := func(obj client.Object, patch string) {
+		GinkgoHelper()
+		Expect(l.admin.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+	}
+	for _, g := range m.grantsOf(ctx, x) {
+		if g.GetLabels()[runtimev1alpha1.LabelHost] != h.name {
+			continue
+		}
+		l.letGo(ctx, h, g.Object)
+		unbind(g.Object, fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{%q:null}}}`, runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationHostUID))
+	}
+	l.letGo(ctx, h, x)
+	unbind(x, fmt.Sprintf(`{"metadata":{"labels":{%q:null},"annotations":{%q:%q}},"spec":{"hostRef":null}}`, runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationRejectedHosts, h.name))
+	Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {
+		meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonRejected, ObservedGeneration: x.Generation, Message: "every host refused it"})
+	})).To(Succeed())
+	return h
 }
 
 // current is the execution of the recorded epoch, nil if there is none.
