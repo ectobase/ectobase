@@ -68,7 +68,7 @@ func TestResolveNetworks(t *testing.T) {
 
 // TestNetworksReads checks what networks reads: the grants at the epoch and
 // at the epoch below by name past the cache, the Machine's grants listed
-// past the cache only when an interface is still unresolved, and a class
+// past the cache only when an interface is still unresolved after the first epoch, and a class
 // only for an interface no grant resolves, from the cache and else past it,
 // with the class's plugin always past it: a grant pins its UID.
 func TestNetworksReads(t *testing.T) {
@@ -136,33 +136,33 @@ func TestNetworksReads(t *testing.T) {
 		stored: []client.Object{plugin("class.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), "cached get evpn", get("class.test")},
 	}, {
 		name:   "a plugin registered again, the cache still showing the earlier registration",
 		stored: []client.Object{plugin("class.test")},
 		cached: []client.Object{class("class.test"), &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "class.test", UID: "earlier-uid"}}},
 		epoch:  1,
 		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), "cached get evpn", get("class.test")},
 	}, {
 		name:   "a class the cache does not show yet is read past it",
 		stored: []client.Object{class("stored.test"), plugin("stored.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "stored.test", "eth1": "stored.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("evpn"), get("stored.test")},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), "cached get evpn", get("evpn"), get("stored.test")},
 	}, {
 		name:    "a class whose plugin is not registered",
 		cached:  []client.Object{class("ghost.test")},
 		epoch:   1,
 		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "ghost.test"}, {Interface: "eth1", Class: "evpn", Plugin: "ghost.test"}},
-		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("ghost.test")},
+		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), "cached get evpn", get("ghost.test")},
 	}, {
 		name:   "a class that requires host fencing, whose plugin does not declare it",
 		cached: []client.Object{fencing("class.test", networkingv1alpha1.HostFencingRequired)},
 		stored: []client.Object{plugin("class.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), "cached get evpn", get("class.test")},
 	}, {
 		name:    "an interface with neither a grant to copy nor a class",
 		stored:  []client.Object{grant(2, "eth1", "evpn", "below.test")},

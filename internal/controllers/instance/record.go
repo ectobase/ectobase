@@ -6,6 +6,7 @@ package instance
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,6 +257,82 @@ func (r Records) BaseGrants(ctx context.Context, a *runtimev1alpha1.MachineInsta
 	return out, nil
 }
 
+// namedGrants reads the grants of the assignment a past the cache by name: those that a
+// names, and those that the cache shows besides. A List past the cache waits until the
+// apiserver has caught up with all writes, and these gets do not. But unlike BaseGrants
+// they miss a grant that a does not name and the cache does not show yet. Where that
+// would matter, BaseGrants is asked.
+func (r Records) namedGrants(ctx context.Context, a *runtimev1alpha1.MachineInstance) ([]client.Object, error) {
+	nets, vols := map[string]bool{}, map[string]bool{}
+	for _, i := range a.Spec.Interfaces {
+		nets[i.AttachmentName] = true
+	}
+	for _, v := range a.Spec.Volumes {
+		vols[v.AttachmentName] = true
+	}
+	cached, err := Records{Reader: r.Client}.BaseGrants(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range cached {
+		if _, ok := g.(*runtimev1alpha1.NetworkAttachment); ok {
+			nets[g.GetName()] = true
+		} else {
+			vols[g.GetName()] = true
+		}
+	}
+	var out []client.Object
+	read := func(g client.Object, name string) error {
+		found, err := lookupIn(ctx, r.Reader, g, client.ObjectKey{Namespace: a.Namespace, Name: name})
+		if err != nil {
+			return fmt.Errorf("reading grant %s: %w", name, err)
+		}
+		if _, of := AssignmentOf(g); found && IsBaseGrant(g) && of == a.UID {
+			out = append(out, g)
+		}
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(nets)) {
+		if err := read(&runtimev1alpha1.NetworkAttachment{}, name); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(vols)) {
+		if err := read(&runtimev1alpha1.VolumeAttachment{}, name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// grantsThenRecord reads the grants of a and then a itself, in that order, past the cache:
+// an entry is written before its grant, so a grant without one in that record has lost it.
+// While a's delegation is not ending, the grants are read by name; if an entry then has
+// none, all are listed, and a is read again. a is nil if it is gone.
+func (r Records) grantsThenRecord(ctx context.Context, a *runtimev1alpha1.MachineInstance, ending bool) (*runtimev1alpha1.MachineInstance, []client.Object, error) {
+	if !ending {
+		grants, err := r.namedGrants(ctx, a)
+		if err != nil {
+			return nil, nil, err
+		}
+		live, err := r.Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+		if err != nil || live == nil {
+			return nil, nil, err
+		}
+		if !slices.ContainsFunc(RecordOf(live), func(s Subject) bool {
+			return !slices.ContainsFunc(grants, func(g client.Object) bool { return s.Of(live, g) })
+		}) {
+			return live, grants, nil
+		}
+	}
+	grants, err := r.BaseGrants(ctx, a)
+	if err != nil {
+		return nil, nil, err
+	}
+	live, err := r.Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+	return live, grants, err
+}
+
 // Settle takes one step of releasing the subjects of a that retire names
 // (contracts note §2.5), and returns the assignment and its grants as the
 // step left them, or nil if the assignment is gone or its record has become,
@@ -274,11 +351,7 @@ func (r Records) BaseGrants(ctx context.Context, a *runtimev1alpha1.MachineInsta
 //     the record, and an entry is written before its grant, so none is
 //     mistaken for one.
 func (r Records) Settle(ctx context.Context, a *runtimev1alpha1.MachineInstance, ending bool, retire func(Subject, client.Object) bool) (*runtimev1alpha1.MachineInstance, []client.Object, error) {
-	grants, err := r.BaseGrants(ctx, a)
-	if err != nil {
-		return nil, nil, err
-	}
-	a, err = r.Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+	a, grants, err := r.grantsThenRecord(ctx, a, ending)
 	if err != nil || a == nil || DelegationEnding(a) != ending {
 		return nil, nil, err
 	}

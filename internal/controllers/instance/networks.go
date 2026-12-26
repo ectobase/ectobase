@@ -105,8 +105,9 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
 // for the apiserver's watch cache to catch up, which can take a tenth of a
-// second after a write. Only an interface neither resolves (its first
-// grant, an epoch gap, or a class change) lists the Machine's grants.
+// second after a write. Only an interface neither resolves (a new one, an epoch
+// gap, or a class change) lists the Machine's grants, and none does at the first
+// epoch: there is no earlier one.
 func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (map[string]NetworkResolution, error) {
 	var grants []runtimev1alpha1.NetworkAttachment
 	for _, e := range []int64{epoch, epoch - 1} {
@@ -132,14 +133,15 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 	if len(missing) == 0 {
 		return resolved, nil
 	}
-	list := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.APIReader.List(ctx, list, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return nil, fmt.Errorf("listing the machine's network grants: %w", err)
-	}
-	grants = list.Items
-	resolved, missing = ResolveNetworks(m, epoch, grants, nil)
-	if len(missing) == 0 {
-		return resolved, nil
+	if epoch > 1 {
+		list := &runtimev1alpha1.NetworkAttachmentList{}
+		if err := r.APIReader.List(ctx, list, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+			return nil, fmt.Errorf("listing the machine's network grants: %w", err)
+		}
+		grants = list.Items
+		if resolved, missing = ResolveNetworks(m, epoch, grants, nil); len(missing) == 0 {
+			return resolved, nil
+		}
 	}
 	// Each class is read once.
 	classes := map[string]NetworkResolution{}

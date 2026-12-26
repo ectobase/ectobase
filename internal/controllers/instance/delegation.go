@@ -216,11 +216,7 @@ func (r *Reconciler) activate(ctx context.Context, p *subjectsPass) error {
 
 // readAgain reads p's grants and then its assignment past the cache.
 func (r *Reconciler) readAgain(ctx context.Context, p *subjectsPass) (err error) {
-	a := p.assignment
-	if p.grants, err = r.records().BaseGrants(ctx, a); err != nil {
-		return err
-	}
-	if p.assignment, err = r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID); err != nil {
+	if p.assignment, p.grants, err = r.records().grantsThenRecord(ctx, p.assignment, false); err != nil {
 		return err
 	}
 	if p.assignment != nil && DelegationEnding(p.assignment) {

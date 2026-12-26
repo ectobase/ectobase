@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -365,13 +366,29 @@ var _ = Describe("a pass of the instance controller", func() {
 			return c
 		}
 
-		It("lists its grants once, before the assignment, and writes nothing, once all of it is there", func() {
+		It("reads its grants once, by name and before the assignment, and writes nothing, once all of it is there", func() {
 			activate()
 			a, res, err := pass(ctx, ns, k8sClient, during{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.IsZero()).To(BeTrue())
 			Expect(a.writes).To(BeEmpty())
-			Expect(a.reads).To(Equal([]string{"Volume", "NetworkAttachment", "NetworkAttachmentList", "VolumeAttachmentList", "MachineInstance"}))
+			Expect(a.reads).To(Equal([]string{"Volume", "NetworkAttachment", "NetworkAttachment", "VolumeAttachment", "MachineInstance"}))
+		})
+
+		It("lists its grants, before the assignment, if an entry has none by the names that it knows", func() {
+			activate()
+			before := holdBack(ctx, ns)
+			namesData()
+			settle()
+			// The cache shows neither the volume in the spec, nor its attachment.
+			a, _, err := pass(ctx, ns, before, during{})
+			Expect(err).NotTo(HaveOccurred())
+			lists := slices.Index(a.reads, "VolumeAttachmentList")
+			Expect(lists).To(BeNumerically(">", 0))
+			Expect(a.reads[lists:]).To(ContainElement("MachineInstance"))
+			for _, g := range grants() {
+				Expect(g.GetName()).To(BeElementOf("web.e1.eth0", "web.e1.root", "web.e1.data"), "none is made only to release what has one")
+			}
 		})
 
 		It("keeps the assignment's finalizer, which the apiserver lets nobody take while there is a record", func() {
