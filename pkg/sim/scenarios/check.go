@@ -183,6 +183,30 @@ func (w *world) holdings(ctx context.Context) ([]sim.Holdings, error) {
 	return all, nil
 }
 
+// holdingsWith are the holdings once each attachment that the plugins of h hold is at its
+// backend too: a network's backend gets it only after its host attached it (Commit), and the
+// VM may run by then. A provider of the fixture may not say what its backend holds.
+func (w *world) holdingsWith(ctx context.Context, h *sim.Host) (all []sim.Holdings, err error) {
+	err = w.await(ctx, "the backends have what the host "+h.Name()+" holds", func() error {
+		if all, err = w.holdings(ctx); err != nil || w.fixture.Network != nil || w.fixture.Volume != nil {
+			return err
+		}
+		var wrong []error
+		for _, part := range all {
+			if !strings.Contains(part.Part, "plugin of ") || !strings.HasSuffix(part.Part, h.Name()) {
+				continue
+			}
+			for _, id := range part.Attachments {
+				if backends, _ := holders(all, id); len(backends) == 0 {
+					wrong = append(wrong, fmt.Errorf("no backend has %s of the %s", id, part.Part))
+				}
+			}
+		}
+		return errors.Join(wrong...)
+	})
+	return all, err
+}
+
 // settled is the end of the check, once the APIs have nothing of the scenario left.
 func (w *world) settled(ctx context.Context) error {
 	since := time.Now()

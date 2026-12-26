@@ -43,7 +43,7 @@ var machineGone = withLoss("machine-gone",
 		if err != nil {
 			return err
 		}
-		held, err := w.holdings(ctx)
+		held, err := w.holdingsWith(ctx, h)
 		if err != nil {
 			return err
 		}

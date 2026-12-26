@@ -68,7 +68,7 @@ func (w *world) sourceLost(ctx context.Context, name, class string, to *cell) er
 	if old == nil {
 		return w.unexpected("the cell has the VM of "+name, errors.New("it has none"), 0, w.in(c, "get machineinstances -o yaml"))
 	}
-	before, err := w.holdings(ctx)
+	before, err := w.holdingsWith(ctx, from)
 	if err != nil {
 		return err
 	}

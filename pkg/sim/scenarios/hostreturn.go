@@ -61,7 +61,7 @@ var hostReturn = withLoss("host-return",
 		if err != nil {
 			return err
 		}
-		before, err := w.holdings(ctx)
+		before, err := w.holdingsWith(ctx, h)
 		if err != nil {
 			return err
 		}
