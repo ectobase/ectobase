@@ -465,6 +465,10 @@ var centralDisconnection = withLoss("central-disconnection",
 		if err != nil {
 			return err
 		}
+		first, err := w.attachments(ctx, steady)
+		if err != nil {
+			return err
+		}
 
 		// One outage for all of it: after two, those who watch central wait
 		// up to two minutes before they look again (see patience).
@@ -528,18 +532,51 @@ var centralDisconnection = withLoss("central-disconnection",
 		if err := errors.Join(w.runsAt(ctx, steady, steadyRun), w.runsAt(ctx, m, mRun)); err != nil || steadyRun == 1 {
 			return err
 		}
-		// To the end, nothing asked for a VM of before the reboot.
-		runs, err := h.Runs(ctx)
+		return w.ranAfresh(ctx, c, h, steady, first)
+	}, TwoHosts)
+
+// ranAfresh checks, to the end of central-disconnection, that nothing asked h for m's first
+// run since h rebooted, that h has let go of it and of its attachments first, and that
+// exactly one host runs m, at its second run. That may be another host than h: one that has
+// just booted takes nothing for a moment.
+func (w *world) ranAfresh(ctx context.Context, c *cell, h *sim.Host, m *computev1alpha1.Machine, first []attachment) error {
+	of := func(n int64) sim.Run { return sim.Run{Machine: m.UID, Epoch: w.nth(m, n)} }
+	runs, err := h.Runs(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(runs, of(1)) || m.Status.Host == h.Name() && !slices.Contains(runs, of(2)) {
+		return w.unexpected(fmt.Sprintf("since it rebooted, the host %s was never asked for the Machine %s at epoch %d, and was for epoch %d if that is there (it is on %s)",
+			h.Name(), m.Name, of(1).Epoch, of(2).Epoch, m.Status.Host), fmt.Errorf("its runtime was asked to run %+v", runs), 0)
+	}
+	return w.await(ctx, fmt.Sprintf("only the host %s runs the Machine %s, at epoch %d, and %s has nothing left of epoch %d", m.Status.Host, m.Name, of(2).Epoch, h.Name(), of(1).Epoch), func() error {
+		var on []string
+		for _, host := range c.Hosts() {
+			now, err := host.Running(ctx)
+			if err != nil {
+				return err
+			}
+			for _, r := range now {
+				if r.Machine == m.UID {
+					on = append(on, fmt.Sprintf("%s at epoch %d", host.Name(), r.Epoch))
+				}
+			}
+		}
+		if want := fmt.Sprintf("%s at epoch %d", m.Status.Host, of(2).Epoch); !slices.Equal(on, []string{want}) {
+			return fmt.Errorf("it runs on %q", on)
+		}
+		all, err := w.holdings(ctx)
 		if err != nil {
 			return err
 		}
-		of := func(n int64) sim.Run { return sim.Run{Machine: steady.UID, Epoch: w.nth(steady, n)} }
-		if slices.Contains(runs, of(1)) || !slices.Contains(runs, of(2)) {
-			return w.unexpected(fmt.Sprintf("since it rebooted, the host %s ran the Machine %s at epoch %d and never at epoch %d", h.Name(), steady.Name, of(2).Epoch, of(1).Epoch),
-				fmt.Errorf("its runtime was asked to run %+v", runs), 0)
+		for _, a := range first {
+			if _, plugins := holders(all, a.id); len(plugins) > 0 {
+				return fmt.Errorf("its attachment %s is with %q", a.id, plugins)
+			}
 		}
 		return nil
-	}, TwoHosts)
+	}, w.in(c, "get machineinstances,volumeattachments,networkattachments -o yaml"))
+}
 
 var cellLoss = withLoss("cell-loss",
 	"A cell that is cut off is lost, and stays lost when it is back. Until an operator confirmed that nothing of it runs any more, its Machines stay with it: it runs them on by itself, and no other cell gets one. Then central ends its right to them and moves them. It gets no Machine until it is readmitted. One that may run nowhere else starts there again then.",
