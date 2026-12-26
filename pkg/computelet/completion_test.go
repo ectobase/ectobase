@@ -115,7 +115,7 @@ func TestCompletionIsResolvedByItsRepeat(t *testing.T) {
 // its epoch.
 func TestCompletionConditions(t *testing.T) {
 	target := func(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
-		inst := boundInstance(promotable, func(i *runtimev1alpha1.MachineInstance) {
+		inst := boundInstance(promotable, withVolumes(), func(i *runtimev1alpha1.MachineInstance) {
 			i.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
 			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
 		})
@@ -127,12 +127,12 @@ func TestCompletionConditions(t *testing.T) {
 	own := func(na *runtimev1alpha1.NetworkAttachment) {
 		na.Spec.Epoch = 2
 		na.OwnerReferences = []metav1.OwnerReference{{APIVersion: "runtime.ectobase.dev/v1alpha1", Kind: "MachineInstance", Name: "web",
-			UID: "pool-web", Controller: new(true)}}
+			UID: "ci-web", Controller: new(true)}}
 	}
 	record := func(uid types.UID, entries ...runtimev1alpha1.AllocationEntry) *runtimev1alpha1.HostAllocation {
 		return &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: uid, Entries: entries}}
 	}
-	entry := runtimev1alpha1.AllocationEntry{InstanceUID: "pool-web", Epoch: 2, MachineUID: "m-web", State: runtimev1alpha1.AllocationBound,
+	entry := runtimev1alpha1.AllocationEntry{InstanceUID: "ci-web", Epoch: 2, MachineUID: "m-web", State: runtimev1alpha1.AllocationBound,
 		Resources: boundInstance().Spec.Class.Resources}
 	replaced := generated()
 	replaced.UID = "new"

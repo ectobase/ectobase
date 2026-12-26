@@ -61,24 +61,24 @@ func newVolumePlugin() *fake.VolumePlugin {
 // testNode is what names testHost in the bindings of testHost's fake NetworkPlugin.
 const testNode = "fake-node-a"
 
-// boundInstance is an Active instance bound to testHost, with one interface
-// whose grant copy is web.eth0 and no volumes.
+// boundInstance is an execution bound to testHost, with one interface whose grant is
+// web.eth0. Its volume is disk, whose grant the harness has
+// by itself (see withDisk), unless a spec names others (withVolumes).
 func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
 	inst := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "pool-web", Labels: map[string]string{
-			runtimev1alpha1.LabelCentralUID: "ci-web",
-			runtimev1alpha1.LabelHost:       testHost,
-		}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "ci-web", Labels: map[string]string{runtimev1alpha1.LabelHost: testHost}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
-			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
-			Power:      runtimev1alpha1.PowerOn,
+			MachineRef:    runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
+			Epoch:         1,
+			Role:          runtimev1alpha1.RoleExecution,
+			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e0", UID: "a-web"},
+			Power:         runtimev1alpha1.PowerOn,
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
 			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid", Generation: testGeneration},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
+			Volumes:    []runtimev1alpha1.InstanceVolume{{Name: itsDisk, AttachmentName: "web." + itsDisk}},
 		},
 	}
 	for _, m := range mutate {
@@ -91,15 +91,42 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 	return inst
 }
 
+// itsDisk is the volume of boundInstance.
+const itsDisk = "disk"
+
+// withDisk is objs, and the grant of an instance's disk if one of them is an instance with it.
+func withDisk(objs []client.Object) []client.Object {
+	for _, obj := range objs {
+		if inst, ok := obj.(*runtimev1alpha1.MachineInstance); ok && slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.Name == itsDisk }) {
+			return append(slices.Clone(objs), volumeGrant(itsDisk, connected, boundTo(inst)))
+		}
+	}
+	return objs
+}
+
+// boundTo makes a volume's grant one of inst: at its epoch and in its mode, with its
+// binding in the cell's record and authorized by the volume's provider.
+func boundTo(inst *runtimev1alpha1.MachineInstance) func(*runtimev1alpha1.VolumeAttachment) {
+	return func(va *runtimev1alpha1.VolumeAttachment) {
+		va.OwnerReferences[0].Controller = new(true)
+		va.Spec.Epoch, va.Status.PromotedEpoch = inst.Spec.Epoch, inst.Spec.Epoch
+		b, a := va.Status.HostBinding, va.Status.Authorization
+		b.InstanceUID, b.MachineEpoch, b.HostRef = inst.UID, inst.Spec.Epoch, *inst.Spec.HostRef
+		a.HostRef = b.HostRef
+		if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+			va.Spec.Mode, va.Status.PromotedEpoch = runtimev1alpha1.GrantModeMigrationTarget, 0
+		}
+	}
+}
+
 // boundGrant is web.eth0, labelled for testHost, Ready at epoch 1.
 func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1alpha1.NetworkAttachment {
 	na := &runtimev1alpha1.NetworkAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "pool-web-eth0", Labels: map[string]string{
-			runtimev1alpha1.LabelCentralUID: "cn-web-eth0",
-			runtimev1alpha1.LabelHost:       testHost,
-		}, OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "pool-web-eth0", Labels: map[string]string{runtimev1alpha1.LabelHost: testHost},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "ci-web"}}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			ClassName: "evpn", InstanceName: "web", InstanceUID: "ci-web", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e0", UID: "a-web", GrantUID: "cn-web-eth0"},
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx"), Conditions: handedOver()},
 	}
@@ -166,7 +193,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		h.applied = append(h.applied, obj)
 		return nil
 	}
-	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(withDisk(objs)...).
 		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: h.allocationView,
@@ -326,7 +353,7 @@ func (h *harness) apiserver(t *testing.T, objs ...client.Object) {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	h.r.reader = crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{Get: h.allocationView}).Build()
+	h.r.reader = crfake.NewClientBuilder().WithScheme(scheme).WithObjects(withDisk(objs)...).WithInterceptorFuncs(interceptor.Funcs{Get: h.allocationView}).Build()
 }
 
 // finalizerApplied reports whether the last finalizer apply to the grant
@@ -408,8 +435,21 @@ func TestReconcileStopsWhenAFinalizerTargetIsGone(t *testing.T) {
 }
 
 // acquire makes the fake host hold what realize acquires for boundInstance:
-// the attachment of web.eth0 and the machine.
+// the attachment of web.eth0, its disk staged, and the machine with both.
 func (h *harness) acquire(t *testing.T) {
+	t.Helper()
+	h.create(t, h.itsDisk(t, boundInstance())...)
+}
+
+// itsDisk stages the disk of inst, and returns it for its machine.
+func (h *harness) itsDisk(t *testing.T, inst *runtimev1alpha1.MachineInstance) []*machinev1alpha1.Volume {
+	t.Helper()
+	staged := h.staged(t, inst, volumeGrant(itsDisk, connected, boundTo(inst)))
+	return []*machinev1alpha1.Volume{{Name: itsDisk, BootOrder: BootOrder, Device: staged[0]}}
+}
+
+// create makes the fake host hold web.eth0 and boundInstance's machine with volumes.
+func (h *harness) create(t *testing.T, volumes ...*machinev1alpha1.Volume) {
 	t.Helper()
 	inst, na := boundInstance(), boundGrant()
 	attach, err := AttachRequest(inst, "eth0", na, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
@@ -420,7 +460,7 @@ func (h *harness) acquire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, volumes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +526,7 @@ func TestReleaseDetachesAHeldGrantCopyTheInstanceNoLongerNames(t *testing.T) {
 	}
 	other := boundGrant(withFinalizer, func(na *runtimev1alpha1.NetworkAttachment) {
 		na.Name, na.UID, na.Spec.InstanceName = "db.eth0", "pool-db-eth0", "db"
-		na.Labels = map[string]string{runtimev1alpha1.LabelCentralUID: "cn-db-eth0"}
+		na.Labels, na.Spec.AssignmentRef.GrantUID = nil, "cn-db-eth0"
 	})
 	h := newHarness(t, boundInstance(deleting, noInterfaces))
 	h.apiserver(t, boundInstance(deleting, noInterfaces), boundGrant(withFinalizer, terminating), other)
@@ -566,16 +606,18 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web." + volume, UID: types.UID("pool-web-" + volume),
-			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume, runtimev1alpha1.LabelHost: testHost,
+			Labels: map[string]string{runtimev1alpha1.LabelHost: testHost,
 				storagev1alpha1.LabelVolumeUID: "vu-" + volume},
-			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "ci-web"}},
 			Finalizers:      []string{runtimev1alpha1.FinalizerComputelet},
 		},
 		Spec: runtimev1alpha1.VolumeAttachmentSpec{
-			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", InstanceUID: "test-instance-uid", Volume: volume,
+			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", InstanceUID: "ci-web", Volume: volume,
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e0", UID: "a-web", GrantUID: types.UID("cv-web-" + volume)},
 		},
 		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver(),
+			HostBinding:   &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}, InstanceUID: "ci-web", MachineEpoch: 1},
 			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}, Credential: []byte("credential-of-web-" + volume)}},
 	}
 	for _, m := range mutate {
@@ -615,10 +657,14 @@ func terminatingVolume(va *runtimev1alpha1.VolumeAttachment) {
 }
 
 // running makes the fake host run boundInstance's machine with the given
-// disks plugged, the first as its boot volume.
+// disks plugged, the first as its boot volume; without any, with its own.
 func (h *harness) running(t *testing.T, disks ...string) {
 	t.Helper()
-	h.acquire(t)
+	if len(disks) == 0 {
+		h.acquire(t)
+		return
+	}
+	h.create(t)
 	ref, err := MachineRef(boundInstance())
 	if err != nil {
 		t.Fatal(err)
@@ -1036,7 +1082,7 @@ func TestAGuestThatLacksADiskSaysSoAndDoesNotMigrateLive(t *testing.T) {
 	}
 	report, _ := h.migrationReport()
 	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationFailed || report.Durable == nil || !*report.Durable || report.TransferStarted != nil ||
-		!strings.Contains(*report.Message, "the guest has the disks [root (cv-web-root)], and its target would have [data (cv-web-data) root (cv-web-root)]") {
+		!strings.Contains(*report.Message, "the guest has the disks [root (cv-web-root.1)], and its target would have [data (cv-web-data.1) root (cv-web-root.1)]") {
 		t.Errorf("migration report %+v, want it refused for good, before any transfer", report)
 	}
 }

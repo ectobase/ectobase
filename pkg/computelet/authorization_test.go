@@ -57,7 +57,7 @@ func TestStageNeedsThisHostsAuthorization(t *testing.T) {
 			h.reconcileOK(t)
 			h.expectNoStage(t)
 
-			target := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, mutate))
+			target := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, ofATarget, mutate))
 			target.reconcileOK(t)
 			target.expectNoStage(t)
 			if c := target.conditionApplied(runtimev1alpha1.ConditionMigrationTargetReady); c != nil {
@@ -166,11 +166,11 @@ func TestHandoffPendingOfAnotherInstancesInterface(t *testing.T) {
 	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("b"), Epoch: 1}
 	na.Status.CommittedBinding = na.Status.Binding.DeepCopy()
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{"web.eth0": na}
-	if got := handoffPending(boundInstance(), nets, nil); got != "" {
+	if got := handoffPending(boundInstance(withVolumes()), nets, nil); got != "" {
 		t.Fatalf("a grant handed over is pending: %s", got)
 	}
 	na.OwnerReferences[0].UID = "pool-web-before"
-	if got := handoffPending(boundInstance(), nets, nil); got == "" {
+	if got := handoffPending(boundInstance(withVolumes()), nets, nil); got == "" {
 		t.Fatal("another instance's grant counts as handed over")
 	}
 }

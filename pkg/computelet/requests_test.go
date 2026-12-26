@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -24,13 +25,14 @@ func testInstance() *runtimev1alpha1.MachineInstance {
 	return &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "tenant-a", Name: "web.e3", Generation: 4,
-			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "ci-uid"},
+			UID: "ci-uid",
 		},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
-			Epoch:      3,
-			Role:       runtimev1alpha1.RoleActive,
-			Power:      runtimev1alpha1.PowerOn,
+			MachineRef:    runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
+			Epoch:         3,
+			Role:          runtimev1alpha1.RoleExecution,
+			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "a-uid"},
+			Power:         runtimev1alpha1.PowerOn,
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("2"),
 				corev1.ResourceMemory: resource.MustParse("4Gi"),
@@ -45,18 +47,23 @@ func testInstance() *runtimev1alpha1.MachineInstance {
 	}
 }
 
+// ofAssignment is the grant uid of testInstance's assignment.
+func ofAssignment(uid types.UID) *runtimev1alpha1.GrantAssignmentReference {
+	return &runtimev1alpha1.GrantAssignmentReference{Name: "web.e1", UID: "a-uid", GrantUID: uid}
+}
+
 func testNetworkGrant() *runtimev1alpha1.NetworkAttachment {
 	return &runtimev1alpha1.NetworkAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn-uid"}},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0"},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "ci-uid", Interface: "eth0", Epoch: 3, AssignmentRef: ofAssignment("cn-uid")},
 		Status:     runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("net-context")},
 	}
 }
 
 func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 	return &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.root", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cv-uid"}},
-		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Volume: "root", Epoch: 3},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.root"},
+		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "ci-uid", Volume: "root", Epoch: 3, AssignmentRef: ofAssignment("cv-uid")},
 		Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: context},
 	}
 }
@@ -64,7 +71,7 @@ func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 // dataGrant is the grant copy of testInstance's second volume.
 func dataGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 	va := testVolumeGrant(context)
-	va.Name, va.Labels[runtimev1alpha1.LabelCentralUID], va.Spec.Volume = "web.e3.data", "cd-uid", "data"
+	va.Name, va.Spec.AssignmentRef.GrantUID, va.Spec.Volume = "web.e3.data", "cd-uid", "data"
 	return va
 }
 
@@ -92,9 +99,9 @@ func TestMachineRef(t *testing.T) {
 	expectProto(t, ref, &machinev1alpha1.MachineRef{Id: "ci-uid", MachineId: "m-uid", Epoch: 3})
 
 	inst := testInstance()
-	delete(inst.Labels, runtimev1alpha1.LabelCentralUID)
+	inst.UID = ""
 	if _, err := MachineRef(inst); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("without a central UID: err = %v, want ErrInvalid", err)
+		t.Fatalf("without a UID: err = %v, want ErrInvalid", err)
 	}
 }
 
@@ -107,7 +114,7 @@ func TestAttachAndDetachRequests(t *testing.T) {
 	}
 	subject := &corev1alpha1.NetworkSubject{MachineId: "m-uid", Interface: "eth0"}
 	expectProto(t, attach, &networkpluginv1alpha1.AttachRequest{
-		AttachmentId:        "cn-uid",
+		AttachmentId:        "cn-uid.3",
 		Subject:             subject,
 		Epoch:               3,
 		Mode:                corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
@@ -123,11 +130,11 @@ func TestAttachAndDetachRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectProto(t, detach, &networkpluginv1alpha1.DetachRequest{AttachmentId: "cn-uid", Subject: subject, Epoch: 3})
+	expectProto(t, detach, &networkpluginv1alpha1.DetachRequest{AttachmentId: "cn-uid.3", Subject: subject, Epoch: 3})
 
-	unlabeled := testNetworkGrant()
-	unlabeled.Labels = nil
-	if _, err := AttachRequest(testInstance(), "eth0", unlabeled, kinds); !errors.Is(err, ErrInvalid) {
+	unassigned := testNetworkGrant()
+	unassigned.Spec.AssignmentRef = nil
+	if _, err := AttachRequest(testInstance(), "eth0", unassigned, kinds); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("grant without a central UID: err = %v, want ErrInvalid", err)
 	}
 }
@@ -152,10 +159,10 @@ func TestVolumes(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d volumes, want 2", len(got))
 	}
-	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid.3", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}})
-	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "data", AttachmentId: "cd-uid", Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "data", AttachmentId: "cd-uid.3", Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: data},
 	}})
 	delete(vols, "web.e3.data")
@@ -281,7 +288,7 @@ func TestVolumesBootFromTheFirst(t *testing.T) {
 func TestBindingStatus(t *testing.T) {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "copy-uid"},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "ci-uid", Interface: "eth0", Epoch: 3},
 	}
 	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Binding: []byte("vtep-1")}
 

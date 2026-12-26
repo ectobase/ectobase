@@ -34,7 +34,6 @@ import (
 // anExecution makes boundInstance an execution of a delegated Machine, the
 // first after assignment web.e5: the cell's own object, with no central UID.
 func anExecution(inst *runtimev1alpha1.MachineInstance) {
-	delete(inst.Labels, runtimev1alpha1.LabelCentralUID)
 	inst.Spec.Role, inst.Spec.Epoch = runtimev1alpha1.RoleExecution, 6
 	inst.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "ci-web"}
 }
@@ -42,12 +41,11 @@ func anExecution(inst *runtimev1alpha1.MachineInstance) {
 // itsBinding is what the cell records of the execution's binding to testHost.
 func itsBinding(revision int64) *runtimev1alpha1.HostBinding {
 	return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration},
-		InstanceUID: "pool-web", MachineEpoch: 6}
+		InstanceUID: "ci-web", MachineEpoch: 6}
 }
 
 // ofExecution makes boundGrant the grant of the execution, at epoch 6.
 func ofExecution(na *runtimev1alpha1.NetworkAttachment) {
-	delete(na.Labels, runtimev1alpha1.LabelCentralUID)
 	na.Spec.Epoch = 6
 	na.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "ci-web", GrantUID: "g-eth0"}
 	na.Status.HostBinding = itsBinding(2)
@@ -57,7 +55,6 @@ func ofExecution(na *runtimev1alpha1.NetworkAttachment) {
 // at revision 2 and authorized for that.
 func itsVolume(va *runtimev1alpha1.VolumeAttachment) {
 	connected(va)
-	delete(va.Labels, runtimev1alpha1.LabelCentralUID)
 	va.Spec.Epoch = 8
 	va.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "ci-web", GrantUID: types.UID("g-" + va.Spec.Volume)}
 	va.Status.HostBinding = itsBinding(2)
@@ -115,7 +112,7 @@ func TestAnExecutionRunsOnItsGrants(t *testing.T) {
 		t.Errorf("Stage of %s at epoch %d, want g-root.8 at 8 with its credential", stage.GetAttachmentId(), stage.GetEpoch())
 	}
 	create := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest)
-	if ref := create.GetRef(); ref.GetId() != "pool-web" || ref.GetMachineId() != "m-web" || ref.GetEpoch() != 6 {
+	if ref := create.GetRef(); ref.GetId() != "ci-web" || ref.GetMachineId() != "m-web" || ref.GetEpoch() != 6 {
 		t.Errorf("CreateMachine %v, want pool-web (its own UID), m-web, epoch 6", ref)
 	}
 }
@@ -248,7 +245,7 @@ func TestAnExecutionIsPoweredOnOnlyUnderItsAuthorization(t *testing.T) {
 				h := newExecution(t)
 				h.reconcileOK(t)
 				h.expectReady(t)
-				ref := &machinev1alpha1.MachineRef{Id: "pool-web", MachineId: "m-web", Epoch: 6}
+				ref := &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 6}
 				if _, err := h.machineC.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF}); err != nil {
 					t.Fatal(err)
 				}
@@ -391,7 +388,7 @@ func TestAnExecutionIsReleasedUnderItsIDs(t *testing.T) {
 	// The same host, after the computelet was started again.
 	h.r.Client, h.r.reader = gone.r.Client, gone.r.reader
 	h.reconcileOK(t)
-	if ref := h.calls.lastRequest(deleteMethod).(*machinev1alpha1.DeleteMachineRequest).GetRef(); ref.GetId() != "pool-web" || ref.GetEpoch() != 6 {
+	if ref := h.calls.lastRequest(deleteMethod).(*machinev1alpha1.DeleteMachineRequest).GetRef(); ref.GetId() != "ci-web" || ref.GetEpoch() != 6 {
 		t.Errorf("DeleteMachine %v", ref)
 	}
 	if r := h.calls.lastRequest(detachMethod).(*networkpluginv1alpha1.DetachRequest); r.GetAttachmentId() != "g-eth0.6" || r.GetEpoch() != 6 {
@@ -524,8 +521,8 @@ func TestAnExecutionsInventory(t *testing.T) {
 	h := newExecution(t)
 	inst := boundInstance(anExecution)
 	rec := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: testHostUID, Entries: []runtimev1alpha1.AllocationEntry{
-		{InstanceUID: "pool-web", MachineUID: "m-web", Epoch: 6}}}}
-	explained, foreign, copies := classifyMachines([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "pool-web", MachineId: "m-web", Epoch: 6}}},
+		{InstanceUID: "ci-web", MachineUID: "m-web", Epoch: 6}}}}
+	explained, foreign, copies := classifyMachines([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 6}}},
 		rec, testHostUID, []runtimev1alpha1.MachineInstance{*inst})
 	if explained != 1 || len(foreign) != 0 {
 		t.Errorf("explained %d, foreign %+v", explained, foreign)
@@ -544,7 +541,7 @@ func TestAnExecutionsInventory(t *testing.T) {
 
 // TestATerminatedExecutionAsksForItsRecovery, as an Active instance does.
 func TestATerminatedExecutionAsksForItsRecovery(t *testing.T) {
-	machine := &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: "pool-web", MachineId: "m-web", Epoch: 6},
+	machine := &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 6},
 		Mode: 1, State: machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED}
 	if !Terminated(boundInstance(anExecution), machine) {
 		t.Fatal("a terminated machine of an execution is not Terminated")
@@ -562,7 +559,7 @@ func TestATerminatedMachineAcquiresNothing(t *testing.T) {
 		"an Active instance": {func(t *testing.T) *harness {
 			return newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 		}, "ci-web"},
-		"an execution": {func(t *testing.T) *harness { return newExecution(t) }, "pool-web"},
+		"an execution": {func(t *testing.T) *harness { return newExecution(t) }, "ci-web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := tc.start(t)
@@ -598,7 +595,7 @@ func TestAnExecutionStartsOnlyWithWhatThisPassStaged(t *testing.T) {
 	h := newExecution(t)
 	h.reconcileOK(t)
 	h.expectReady(t)
-	ref := &machinev1alpha1.MachineRef{Id: "pool-web", MachineId: "m-web", Epoch: 6}
+	ref := &machinev1alpha1.MachineRef{Id: "ci-web", MachineId: "m-web", Epoch: 6}
 	if _, err := h.machineC.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF}); err != nil {
 		t.Fatal(err)
 	}

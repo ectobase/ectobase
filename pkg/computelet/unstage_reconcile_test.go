@@ -18,8 +18,8 @@ import (
 )
 
 // staged makes the fake VolumePlugin hold, journaled, what
-// realize staged for inst: one staging per volume grant copy in vas.
-func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, vas ...*runtimev1alpha1.VolumeAttachment) {
+// realize staged for inst: one staging per volume grant copy in vas. It returns their devices.
+func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, vas ...*runtimev1alpha1.VolumeAttachment) (devices []*corev1alpha1.VolumeDevice) {
 	t.Helper()
 	for _, va := range vas {
 		req, err := StageRequest(inst, va)
@@ -27,10 +27,16 @@ func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, va
 			t.Fatal(err)
 		}
 		req.Host = &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}
-		if _, err := h.volumePluginC.Stage(context.Background(), req); err != nil {
+		if a := va.Status.Authorization; a != nil {
+			req.Connection.Credential = a.Credential
+		}
+		staged, err := h.volumePluginC.Stage(context.Background(), req)
+		if err != nil {
 			t.Fatal(err)
 		}
+		devices = append(devices, staged.GetDevice())
 	}
+	return devices
 }
 
 // deletedWithRoot is a deleting boundInstance with the volume root, staged
@@ -64,7 +70,7 @@ func TestReleaseUnstagesOnlyOnceTheMachineIsDeleted(t *testing.T) {
 	failing.del = nil
 	h.reconcileOK(t)
 	unstage, ok := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest)
-	if !ok || unstage.GetAttachmentId() != "cv-web-root" || unstage.GetVolumeId() != "vu-root" || unstage.GetEpoch() != 1 {
+	if !ok || unstage.GetAttachmentId() != "cv-web-root.1" || unstage.GetVolumeId() != "vu-root" || unstage.GetEpoch() != 1 {
 		t.Fatalf("Unstage %v, want cv-web-root, vu-root, epoch 1", unstage)
 	}
 	if ids := h.volumePlugin.AttachmentIDs(); len(ids) != 0 {
@@ -131,10 +137,10 @@ func TestRemovedVolumeIsUnstagedOnceItIsUnplugged(t *testing.T) {
 
 	failing.detach = nil
 	h.reconcileOK(t)
-	if unstage := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest); unstage.GetAttachmentId() != "cv-web-data" {
+	if unstage := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest); unstage.GetAttachmentId() != "cv-web-data.1" {
 		t.Fatalf("Unstage %v, want cv-web-data", unstage)
 	}
-	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
+	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root.1"}) {
 		t.Fatalf("the VolumePlugin stages %v, want only cv-web-root", ids)
 	}
 	if got := h.plugged(t); !slices.Equal(got, []string{"root"}) {
@@ -196,7 +202,7 @@ func TestNothingIsUnstagedWhileAMigrationHoldsTheSource(t *testing.T) {
 	if applied, _ := h.volumeFinalizerApplied("web.data"); applied {
 		t.Fatal("web.data was let go while the migration holds the source")
 	}
-	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-data", "cv-web-root"}) {
+	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-data.1", "cv-web-root.1"}) {
 		t.Fatalf("the VolumePlugin stages %v, want both volumes still", ids)
 	}
 }

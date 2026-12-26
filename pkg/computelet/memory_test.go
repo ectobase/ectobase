@@ -37,10 +37,10 @@ func TestMemoryThatMayNotMatchIsDropped(t *testing.T) {
 	dir := initDir(t)
 	h := promotableWithRoot(t)
 	h.r.journal = openVerified(t, dir, "")
-	setHandover(t, h, 1, fencedSource)
+	setHandover(t, h, 2, fencedSource)
 	h.reconcileOK(t)
 
-	setHandover(t, h, 1, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true})
+	setHandover(t, h, 2, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true})
 	h.reconcileOK(t)
 	ann := h.r.journal.Annotation()
 	_ = h.r.journal.Close()
@@ -61,7 +61,7 @@ func TestMemoryThatMayNotMatchIsDropped(t *testing.T) {
 // runtime told its guest of no write before the backend had it.
 func durableTarget(t *testing.T) *harness {
 	h := newHarness(t, boundInstance(promotable, withVolumes("root"), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration.DurableWrites = true }),
-		boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
+		boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected, ofPromotable))
 	h.target(t, "root")
 	return h
 }
@@ -70,7 +70,7 @@ func durableTarget(t *testing.T) *harness {
 // memory go on, however the source ended.
 func TestDurableWritesKeepTheMemory(t *testing.T) {
 	h := durableTarget(t)
-	setHandover(t, h, 1, fencedSource)
+	setHandover(t, h, 2, fencedSource)
 	h.reconcileOK(t)
 	if n := h.machines.Resumes("ci-web"); n != 1 {
 		t.Fatalf("resumed %d times, want once", n)
@@ -81,7 +81,7 @@ func TestDurableWritesKeepTheMemory(t *testing.T) {
 // was another one, or is not on record, drops the memory all the same.
 func TestDurableWritesExcuseNoOtherWriter(t *testing.T) {
 	h := durableTarget(t)
-	setHandover(t, h, 1, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown})
+	setHandover(t, h, 2, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown})
 	h.reconcileOK(t)
 	h.expectNoPromote(t)
 	c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested)
@@ -96,7 +96,7 @@ func TestPromoteWaitsForTheHandoversWord(t *testing.T) {
 	for _, tt := range []struct {
 		promotedEpoch int64
 		ended         *runtimev1alpha1.VolumeHandover
-	}{{0, nil}, {1, nil}, {0, fencedSource}} {
+	}{{0, nil}, {2, nil}, {0, fencedSource}, {1, fencedSource}} {
 		setHandover(t, h, tt.promotedEpoch, tt.ended)
 		if res, err := h.reconcile(t); err != nil || res.RequeueAfter == 0 {
 			t.Fatalf("reconcile: %v, %v; want a requeue", res, err)
@@ -122,7 +122,7 @@ func TestKeptMemoryIsKept(t *testing.T) {
 	_ = h.r.journal.Close()
 	h.r.journal = openVerified(t, dir, ann)
 	h.calls.failWith(promoteVolume, nil)
-	setHandover(t, h, 1, fencedSource)
+	setHandover(t, h, 2, fencedSource)
 	h.reconcileOK(t)
 	if n := h.machines.Resumes("ci-web"); n != 1 {
 		t.Fatalf("resumed %d times, want once", n)

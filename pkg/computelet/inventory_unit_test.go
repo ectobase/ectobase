@@ -13,12 +13,13 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
-// copyOf is an instance copy whose ERI id is id, of Machine machine at
+// copyOf is an execution whose UID, and so its ERI id, is id, of Machine machine at
 // epoch, bound to host incarnation hostUID.
 func copyOf(id, machine string, epoch int64, hostUID types.UID) runtimev1alpha1.MachineInstance {
 	return runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Name: id, UID: types.UID("copy-" + id), Labels: map[string]string{runtimev1alpha1.LabelCentralUID: id}},
+		ObjectMeta: metav1.ObjectMeta{Name: id, UID: types.UID(id)},
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{UID: types.UID(machine)}, Epoch: epoch,
+			Role: runtimev1alpha1.RoleExecution, AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: machine, UID: "a-uid"},
 			HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: hostUID, Generation: testGeneration}},
 	}
 }
@@ -33,7 +34,7 @@ func TestClassifyMachines(t *testing.T) {
 		return &machinev1alpha1.Machine{Ref: &machinev1alpha1.MachineRef{Id: id, MachineId: machine, Epoch: epoch}}
 	}
 	entry := func(id, machine string, epoch int64) runtimev1alpha1.AllocationEntry {
-		return runtimev1alpha1.AllocationEntry{InstanceUID: types.UID("copy-" + id), MachineUID: types.UID(machine), Epoch: epoch}
+		return runtimev1alpha1.AllocationEntry{InstanceUID: types.UID(id), MachineUID: types.UID(machine), Epoch: epoch}
 	}
 	rec := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1", Entries: []runtimev1alpha1.AllocationEntry{
 		entry("ok", "m-ok", 1), entry("mis", "m-other", 1),

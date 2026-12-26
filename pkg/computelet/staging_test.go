@@ -27,7 +27,7 @@ func TestStageRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.GetAttachmentId() != "cv-web-root" || req.GetVolumeId() != "vu-root" || req.GetEpoch() != 1 ||
+	if req.GetAttachmentId() != "cv-web-root.1" || req.GetVolumeId() != "vu-root" || req.GetEpoch() != 1 ||
 		req.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE || req.GetReadOnly() || req.GetEncryption() != nil {
 		t.Fatalf("StageRequest = %v, want cv-web-root, vu-root, epoch 1, ACTIVE, read-write, no encryption", req)
 	}
@@ -35,14 +35,14 @@ func TestStageRequest(t *testing.T) {
 		t.Fatalf("connection %v, want the one the copy's context encodes", conn)
 	}
 
-	target, err := StageRequest(boundInstance(aTarget), va)
-	if err != nil || target.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET || target.GetEpoch() != 1 {
-		t.Fatalf("a target's StageRequest = %v, %v; want MIGRATION_TARGET at the volume's epoch 1", target, err)
+	target, err := StageRequest(boundInstance(aTarget), volumeGrant("root", connected, ofATarget))
+	if err != nil || target.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET || target.GetEpoch() != 2 {
+		t.Fatalf("a target's StageRequest = %v, %v; want MIGRATION_TARGET at epoch 2", target, err)
 	}
 
 	for name, bad := range map[string]*runtimev1alpha1.VolumeAttachment{
 		"no volume UID":  volumeGrant("root", connected, withoutVolumeUID),
-		"no central UID": volumeGrant("root", connected, func(va *runtimev1alpha1.VolumeAttachment) { delete(va.Labels, runtimev1alpha1.LabelCentralUID) }),
+		"no central UID": volumeGrant("root", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.AssignmentRef = nil }),
 		"no epoch":       volumeGrant("root", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 0 }),
 		"no connection":  volumeGrant("root"),
 	} {
@@ -56,13 +56,13 @@ func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
 	va := volumeGrant("data", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
 	here := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}
 	unstage, err := UnstageRequest(va, here)
-	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 ||
+	if err != nil || unstage.GetAttachmentId() != "cv-web-data.3" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 ||
 		unstage.GetBindingRevision() != 1 || unstage.GetHost().GetUid() != testHostUID {
-		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data, vu-data, epoch 3, revision 1", unstage, err)
+		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data.3, vu-data, epoch 3, revision 1", unstage, err)
 	}
 	promote, err := PromoteVolumeRequest(va)
-	if err != nil || promote.GetAttachmentId() != "cv-web-data" || promote.GetVolumeId() != "vu-data" || promote.GetEpoch() != 3 {
-		t.Fatalf("PromoteVolumeRequest = %v, %v; want cv-web-data, vu-data, epoch 3", promote, err)
+	if err != nil || promote.GetAttachmentId() != "cv-web-data.3" || promote.GetVolumeId() != "vu-data" || promote.GetEpoch() != 3 {
+		t.Fatalf("PromoteVolumeRequest = %v, %v; want cv-web-data.3, vu-data, epoch 3", promote, err)
 	}
 	// Another incarnation's binding is not this host's.
 	if r, err := UnstageRequest(va, &corev1alpha1.HostIncarnation{Name: testHost, Uid: "another"}); err != nil || r.GetBindingRevision() != 0 {

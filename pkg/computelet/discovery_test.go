@@ -534,7 +534,7 @@ func TestAPluginRestartKeepsItsAttachments(t *testing.T) {
 	second := startVolumes(t, dir, "a.sock", "a.test", backend)
 	d.beatUntil(t, "the second process", serving("a.test"))
 	d.reconcileOK(t)
-	if ids := backend.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
+	if ids := backend.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root.1"}) {
 		t.Fatalf("a.test stages %v, want cv-web-root", ids)
 	}
 	if n := second.made(unstageMethod); n != 0 {

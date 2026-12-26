@@ -81,7 +81,7 @@ func (h *harness) targetVia(t *testing.T, network networkpluginv1alpha1.NetworkP
 	if err != nil {
 		t.Fatal(err)
 	}
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, h.itsDisk(t, inst))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func withEth1(inst *runtimev1alpha1.MachineInstance) {
 func eth1On(plugin string) *runtimev1alpha1.NetworkAttachment {
 	return boundGrant(withFinalizer, onPlugin(plugin), func(na *runtimev1alpha1.NetworkAttachment) {
 		na.Name, na.UID, na.Spec.Interface = "web.eth1", "pool-web-eth1", "eth1"
-		na.Labels = map[string]string{runtimev1alpha1.LabelCentralUID: "cn-web-eth1"}
+		na.Spec.AssignmentRef.GrantUID = "cn-web-eth1"
 	})
 }
 
@@ -223,7 +223,7 @@ func TestARemovedInterfaceWithoutItsPluginStaysHeldAndBlocksNothing(t *testing.T
 func removedOn(iface, plugin string) *runtimev1alpha1.NetworkAttachment {
 	return boundGrant(withFinalizer, onPlugin(plugin), func(na *runtimev1alpha1.NetworkAttachment) {
 		na.Name, na.UID, na.Spec.Interface = "web."+iface, types.UID("pool-web-"+iface), iface
-		na.Labels = map[string]string{runtimev1alpha1.LabelCentralUID: "cn-web-" + iface}
+		na.Spec.AssignmentRef.GrantUID = types.UID("cn-web-" + iface)
 		na.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 	})
 }
@@ -292,7 +292,7 @@ func (h *harness) machineWithEth1(t *testing.T, ref *machinev1alpha1.MachineRef,
 	}
 	eth1 := Interface("eth1", id, &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-eth1"}}}})
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached), eth1}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached), eth1}, h.itsDisk(t, inst))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestAKeptInterfaceIsTheOneOfItsAttachment(t *testing.T) {
 		id   string
 		kept bool
 	}{
-		"its attachment":     {"cn-web-eth1", true},
+		"its attachment":     {"cn-web-eth1.1", true},
 		"another attachment": {"cn-web-eth1-before", false},
 		"no attachment_id":   {"", false},
 	} {
@@ -366,7 +366,7 @@ func TestAKeptInterfaceNeedsTheInstancesMachine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withEth1), boundGrant(withFinalizer), eth1On("routed.test"))
-			h.machineWithEth1(t, tt.ref, "cn-web-eth1")
+			h.machineWithEth1(t, tt.ref, "cn-web-eth1.1")
 
 			h.reconcileOK(t)
 			h.expectKept(t, false)

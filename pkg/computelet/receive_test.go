@@ -19,7 +19,7 @@ import (
 // instance), as the broker creates it.
 func ownedGrant(na *runtimev1alpha1.NetworkAttachment) {
 	na.OwnerReferences = []metav1.OwnerReference{{APIVersion: "runtime.ectobase.dev/v1alpha1", Kind: "MachineInstance", Name: "web",
-		UID: "pool-web", Controller: new(true)}}
+		UID: "ci-web", Controller: new(true)}}
 }
 
 // A received target executes nothing until its runtime Promote, which the

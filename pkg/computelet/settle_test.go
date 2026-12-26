@@ -169,8 +169,8 @@ func TestSettleLeavesAloneWhatIsNotItsOwn(t *testing.T) {
 // The answer settles it, also NotFound, and also for a call without an answer at a
 // plugin that promises no safe retry. One of this boot is not touched.
 func TestAnAttachmentOfAnEarlierBootIsReleasedOnceMore(t *testing.T) {
-	nic := JournalKey{Kind: AttachmentNetwork, Attachment: "cn-web-eth0", MachineUID: "m-web", Epoch: 1, Name: "eth0", Plugin: "evpn"}
-	disk := JournalKey{Kind: AttachmentVolume, Attachment: "cv-web-root", Epoch: 1, Name: "vu-root", Plugin: fakeVolumes}
+	nic := JournalKey{Kind: AttachmentNetwork, Attachment: "cn-web-eth0.1", MachineUID: "m-web", Epoch: 1, Name: "eth0", Plugin: "evpn"}
+	disk := JournalKey{Kind: AttachmentVolume, Attachment: "cv-web-root.1", Epoch: 1, Name: "vu-root", Plugin: fakeVolumes}
 	for name, tc := range map[string]struct {
 		boot   string
 		copies []client.Object

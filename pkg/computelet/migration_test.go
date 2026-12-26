@@ -61,9 +61,9 @@ func TestGroupLabelValue(t *testing.T) {
 }
 
 func TestInstanceGrantMode(t *testing.T) {
-	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleActive}}
+	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleExecution}}
 	if got := InstanceGrantMode(inst); got != corev1alpha1.GrantMode_GRANT_MODE_ACTIVE {
-		t.Errorf("Active: %v", got)
+		t.Errorf("Execution: %v", got)
 	}
 	inst.Spec.Role = runtimev1alpha1.RoleMigrationTarget
 	if got := InstanceGrantMode(inst); got != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
@@ -74,15 +74,17 @@ func TestInstanceGrantMode(t *testing.T) {
 // A target's interfaces and machine are acquired in MIGRATION_TARGET mode.
 func TestRequestsTakeTheInstancesMode(t *testing.T) {
 	inst := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Name: "web.e2", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "ci"}},
+		ObjectMeta: metav1.ObjectMeta{Name: "web.e2", UID: "ci"},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: 2, Role: runtimev1alpha1.RoleMigrationTarget,
+			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "a-uid"},
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
 		},
 	}
-	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn"}}}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{Epoch: 2, AssignmentRef: ofAssignment("cn")}}
 	attach, err := AttachRequest(inst, "eth0", na, nil)
 	if err != nil || attach.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		t.Errorf("Attach: %v, %v", attach.GetMode(), err)
@@ -206,9 +208,9 @@ func TestNeedsPromote(t *testing.T) {
 		want bool
 	}{
 		{name: "a target still", inst: target(runtimev1alpha1.RoleMigrationTarget, "fake://t", false)},
-		{name: "a target turned Active", inst: target(runtimev1alpha1.RoleActive, "fake://t", false), want: true},
-		{name: "promoted already", inst: target(runtimev1alpha1.RoleActive, "fake://t", true)},
-		{name: "an Active instance that was never a target", inst: target(runtimev1alpha1.RoleActive, "", false)},
+		{name: "a target turned Execution", inst: target(runtimev1alpha1.RoleExecution, "fake://t", false), want: true},
+		{name: "promoted already", inst: target(runtimev1alpha1.RoleExecution, "fake://t", true)},
+		{name: "an execution that was never a target", inst: target(runtimev1alpha1.RoleExecution, "", false)},
 	} {
 		if got := NeedsPromote(tt.inst); got != tt.want {
 			t.Errorf("%s: %v", tt.name, got)
@@ -218,12 +220,13 @@ func TestNeedsPromote(t *testing.T) {
 
 func TestPromoteInterfaceRequest(t *testing.T) {
 	inst := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{UID: "m"}, Epoch: 2}}
-	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cn"}}}
+	na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "web.e2.eth0"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{Epoch: 2, AssignmentRef: ofAssignment("cn")}}
 	req, err := PromoteInterfaceRequest(inst, "eth0", na)
-	if err != nil || req.GetAttachmentId() != "cn" || req.GetSubject().GetMachineId() != "m" || req.GetSubject().GetInterface() != "eth0" || req.GetEpoch() != 2 {
+	if err != nil || req.GetAttachmentId() != "cn.2" || req.GetSubject().GetMachineId() != "m" || req.GetSubject().GetInterface() != "eth0" || req.GetEpoch() != 2 {
 		t.Fatalf("PromoteInterfaceRequest = %v, %v", req, err)
 	}
 	if _, err := PromoteInterfaceRequest(inst, "eth0", &runtimev1alpha1.NetworkAttachment{}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a grant without a central UID: %v", err)
+		t.Fatalf("a grant of no assignment: %v", err)
 	}
 }

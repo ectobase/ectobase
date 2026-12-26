@@ -44,17 +44,25 @@ func (h *harness) wantSaid(t *testing.T, volume string, revision int64, want cor
 	if st == nil || gone != dropped {
 		t.Fatalf("web.%s: said %v, finalizer dropped %v; want %s, %v", volume, st, gone, want, dropped)
 	}
-	if st.GetOutcome() != want || st.GetAttachmentId() != "cv-web-"+volume || st.GetVolumeId() != "vu-"+volume || st.GetEpoch() != 1 ||
+	if st.GetOutcome() != want || st.GetAttachmentId() != "cv-web-"+volume+".1" || st.GetVolumeId() != "vu-"+volume || st.GetEpoch() != 1 ||
 		st.GetBindingRevision() != revision || st.GetHost().GetName() != testHost || st.GetHost().GetUid() != testHostUID {
 		t.Fatalf("web.%s: said %v, want %s of revision %d on this host", volume, st, want, revision)
 	}
 }
 
+// ofNoAssignment: a grant that central made for this host.
+func ofNoAssignment(va *runtimev1alpha1.VolumeAttachment) {
+	va.Labels[runtimev1alpha1.LabelCentralUID], va.Spec.AssignmentRef = "cv-"+va.Name, nil
+}
+
+// unbound: no binding is recorded.
+func unbound(va *runtimev1alpha1.VolumeAttachment) { va.Status.HostBinding = nil }
+
 // boundAt makes the copy show its binding at revision to this host.
 func boundAt(revision int64) func(*runtimev1alpha1.VolumeAttachment) {
 	return func(va *runtimev1alpha1.VolumeAttachment) {
 		here := runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}
-		va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: here, InstanceUID: "test-instance-uid", MachineEpoch: 1}
+		va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: here, InstanceUID: "ci-web", MachineEpoch: 1}
 		if va.Status.Authorization != nil {
 			va.Status.Authorization.BindingRevision = revision
 		}
@@ -81,8 +89,8 @@ func TestReleaseWithoutAStatement(t *testing.T) {
 func TestReleaseSaysUnsure(t *testing.T) {
 	h := deletedWithRoot(t)
 	h.signs()
-	h.volumePlugin.SetWriteCache("cv-web-root", true)
-	h.volumePlugin.FailFlush("cv-web-root", true)
+	h.volumePlugin.SetWriteCache("cv-web-root.1", true)
+	h.volumePlugin.FailFlush("cv-web-root.1", true)
 	h.reconcileOK(t)
 	h.wantSaid(t, "root", 1, unsure, true)
 }
@@ -159,7 +167,7 @@ func TestReleaseOfAVolumeHeldAfterItsInstance(t *testing.T) {
 // Bound here or not is not known before the broker brought the last binding: the
 // copy, and with it the instance, stays held.
 func TestReleaseWaitsForTheBinding(t *testing.T) {
-	h := neverRealized(t, connected, unauthorized)
+	h := neverRealized(t, connected, unauthorized, unbound, ofNoAssignment)
 	h.reconcileOK(t)
 	if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
 		t.Fatal("web.root was let go before its binding is known")
@@ -175,7 +183,7 @@ func TestReleaseWaitsForTheBinding(t *testing.T) {
 	}
 	h.mu.Unlock()
 
-	h = neverRealized(t, connected, unauthorized, terminatingVolume)
+	h = neverRealized(t, connected, unauthorized, unbound, terminatingVolume)
 	h.reconcileOK(t)
 	if st, dropped := h.said(t, "web.root", 1); st != nil || !dropped {
 		t.Fatalf("said %v, finalizer dropped %v; want a grant never bound here let go without a word", st, dropped)
@@ -265,15 +273,15 @@ func TestMigratedSourceLetsGoWithoutBeingDeleted(t *testing.T) {
 
 	h = setup(migrated(runtimev1alpha1.InstanceMigrationSucceeded), fake.MigrationSucceeds)
 	// The hypervisor still closes the device.
-	h.volumePlugin.SetInUse("cv-web-root", true)
+	h.volumePlugin.SetInUse("cv-web-root.1", true)
 	if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
 		t.Fatalf("reconcile: %v, want the Unavailable Unstage", err)
 	}
-	h.volumePlugin.SetInUse("cv-web-root", false)
+	h.volumePlugin.SetInUse("cv-web-root.1", false)
 	h.reconcileOK(t)
 	h.wantSaid(t, "root", 1, flushed, false)
 
-	st, _ := h.volumePluginC.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "cv-web-root", VolumeId: "vu-root", Epoch: 1,
+	st, _ := h.volumePluginC.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "cv-web-root.1", VolumeId: "vu-root", Epoch: 1,
 		BindingRevision: 1, Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}})
 	root := volumeGrant("root", connected, boundAt(1), says(t, 1, st.GetStatement()))
 	h = newHarness(t, migrated(runtimev1alpha1.InstanceMigrationSucceeded), boundGrant(withFinalizer), root)
@@ -345,7 +353,7 @@ func TestAForgottenVolumeStaysHeld(t *testing.T) {
 			if got := h.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable {
 				t.Fatalf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonPluginUnavailable)
 			}
-			if f := h.r.journal.forgotten(); len(f) != 1 || f[0].Key.Attachment != "cv-web-root" {
+			if f := h.r.journal.forgotten(); len(f) != 1 || f[0].Key.Attachment != "cv-web-root.1" {
 				t.Fatalf("the Host would name %v, want cv-web-root", f)
 			}
 
@@ -411,8 +419,8 @@ func TestALateReleaseIsNotTakenForNeverStaged(t *testing.T) {
 		if err := beat.compact(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		made, _ = j.madeBy(JournalStage, "cv-web-root")
-		return made, j.UnstagedBy("cv-web-root")
+		made, _ = j.madeBy(JournalStage, "cv-web-root.1")
+		return made, j.UnstagedBy("cv-web-root.1")
 	}
 	failing := interceptor.NewClient(crfake.NewClientBuilder().Build(), interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {

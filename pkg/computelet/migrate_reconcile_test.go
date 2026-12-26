@@ -350,12 +350,16 @@ func TestMigrationPollsWhileItRuns(t *testing.T) {
 }
 
 // promotable makes boundInstance a migration target at epoch 2 whose role
-// turned Active: it reported its endpoint, and is not promoted yet.
+// turned to Execution: it reported its endpoint, and is not promoted yet.
 func promotable(inst *runtimev1alpha1.MachineInstance) {
-	inst.Spec.Epoch, inst.Spec.Role = 2, runtimev1alpha1.RoleActive
+	inst.Spec.Epoch, inst.Spec.Role = 2, runtimev1alpha1.RoleExecution
 	inst.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://ci-web"}
 	inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: receivedAttempt}
 }
+
+// ofPromotable and ofATarget make a volume's grant one of that instance (see boundTo).
+func ofPromotable(va *runtimev1alpha1.VolumeAttachment) { boundTo(boundInstance(promotable))(va) }
+func ofATarget(va *runtimev1alpha1.VolumeAttachment)    { boundTo(boundInstance(aTarget))(va) }
 
 // atEpoch2 puts web.eth0 at the target's epoch, bound where testHost's
 // Attach plumbs it and committed with that binding (see handoffPending).
@@ -363,17 +367,20 @@ func atEpoch2(na *runtimev1alpha1.NetworkAttachment) {
 	na.Spec.Epoch = 2
 	host := fake.NewNetworkPlugin()
 	host.Node = testNode
-	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: host.Binding(na.Labels[runtimev1alpha1.LabelCentralUID]), Epoch: 2}
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: host.Binding(na.BackendAttachmentID()), Epoch: 2}
 	na.Status.CommittedBinding = na.Status.Binding.DeepCopy()
 }
 
 // target makes the fake host hold what the target's reconcile acquired for
 // a promotable boundInstance, in MIGRATION_TARGET mode: the attachment of
-// web.eth0, the staged volumes disks, and the machine, with them plugged, the
+// web.eth0, the staged volumes disks (its own without any), and the machine, with them plugged, the
 // first as its boot volume, prepared for receivedAttempt and received paused, as a
 // host with paused receive holds a target whose source succeeded.
 func (h *harness) target(t *testing.T, disks ...string) {
 	t.Helper()
+	if len(disks) == 0 {
+		disks = []string{itsDisk}
+	}
 	h.machines.Link(fake.NewMigrationLink())
 	inst := boundInstance(promotable)
 	inst.Spec.Role = runtimev1alpha1.RoleMigrationTarget
@@ -394,7 +401,7 @@ func (h *harness) target(t *testing.T, disks ...string) {
 			vol.BootOrder = BootOrder
 		}
 		vols = append(vols, vol)
-		h.staged(t, inst, volumeGrant(d, connected))
+		h.staged(t, inst, volumeGrant(d, connected, boundTo(inst)))
 	}
 	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, vols)
 	if err != nil {
@@ -430,7 +437,7 @@ func TestPromoteGoesBeforeHotUnplug(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(promotable, withVolumes(tt.volumes...)), boundGrant(atEpoch2, withFinalizer),
-				volumeGrant("root", connected), volumeGrant("data", connected))
+				volumeGrant("root", connected, ofPromotable), volumeGrant("data", connected, ofPromotable))
 			h.target(t, "root", "data")
 			if tt.failing {
 				h.calls.failWith(detachVolume, status.Error(codes.Unavailable, "the target refuses"))
@@ -639,7 +646,7 @@ func unheld(va *runtimev1alpha1.VolumeAttachment) { va.Finalizers = nil }
 // realize does: a copy replaced since the target took it is otherwise
 // promoted unheld.
 func TestPromoteHoldsEveryGrantCopy(t *testing.T) {
-	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, unheld))
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, ofPromotable, unheld))
 	h.target(t, "root")
 	h.calls.failWith(promoteMachine, status.Error(codes.Unavailable, "injected"))
 

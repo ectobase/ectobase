@@ -63,16 +63,16 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 		t.Fatalf("Stage %v, want %v", got, want)
 	}
 	vols := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest).GetSpec().GetVolumes()
-	if len(vols) != 1 || vols[0].GetDevice().GetBlockPath() != "/dev/fake/cv-web-root" || vols[0].GetBootOrder() != BootOrder {
+	if len(vols) != 1 || vols[0].GetDevice().GetBlockPath() != "/dev/fake/cv-web-root.1" || vols[0].GetBootOrder() != BootOrder {
 		t.Fatalf("the machine's volumes are %v, want root on the staged block device, its boot volume", vols)
 	}
-	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root"}) {
+	if ids := h.volumePlugin.AttachmentIDs(); !slices.Equal(ids, []string{"cv-web-root.1"}) {
 		t.Fatalf("the VolumePlugin stages %v, want cv-web-root", ids)
 	}
 }
 
 func TestATargetIsStagedAsAMigrationTarget(t *testing.T) {
-	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected))
+	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, ofATarget))
 	h.reconcileOK(t)
 	stage, ok := h.calls.lastRequest(stageMethod).(*volumepluginv1alpha1.StageRequest)
 	if !ok || stage.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
@@ -145,7 +145,7 @@ func TestAHostWithoutRoomForADiskGivesTheMachineBack(t *testing.T) {
 func TestAMachineTheHostHasStaysThoughADiskHasNoRoom(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 	h.running(t, "root")
-	h.noRoomFor("cv-web-root")
+	h.noRoomFor("cv-web-root.1")
 
 	h.reconcileOK(t)
 	if reason := h.readyReason(); reason != runtimev1alpha1.ReasonInsufficientCapacity {
@@ -247,7 +247,7 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 // whose target the host and its VolumePlugin hold in MIGRATION_TARGET mode.
 func promotableWithRoot(t *testing.T) *harness {
 	t.Helper()
-	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected, ofPromotable))
 	h.target(t, "root")
 	return h
 }
@@ -267,8 +267,8 @@ func TestPromoteGoesInterfacesThenVolumesThenMachine(t *testing.T) {
 		t.Fatalf("calls %v, want the interface's Promote, then the volume's, then the machine's", methods)
 	}
 	promote := h.calls.lastRequest(promoteVolume).(*volumepluginv1alpha1.PromoteRequest)
-	if promote.GetAttachmentId() != "cv-web-root" || promote.GetVolumeId() != "vu-root" || promote.GetEpoch() != 1 {
-		t.Fatalf("VolumePlugin Promote %v, want cv-web-root, vu-root at the volume's epoch 1", promote)
+	if promote.GetAttachmentId() != "cv-web-root.2" || promote.GetVolumeId() != "vu-root" || promote.GetEpoch() != 2 {
+		t.Fatalf("VolumePlugin Promote %v, want cv-web-root.2, vu-root at epoch 2", promote)
 	}
 }
 

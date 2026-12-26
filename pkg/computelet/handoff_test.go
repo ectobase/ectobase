@@ -101,9 +101,9 @@ func TestAnEarlierAttemptsHandoffPromotesNothing(t *testing.T) {
 	t.Run("grants of an aborted attempt", func(t *testing.T) {
 		h := promotableWithRoot(t)
 		aborted := boundGrant(atEpoch2)
-		aborted.Name, aborted.UID, aborted.Labels[runtimev1alpha1.LabelCentralUID] = "web.e1.eth0", "pool-web-e1-eth0", "cn-web-e1-eth0"
-		abortedRoot := volumeGrant("root", connected)
-		abortedRoot.Name, abortedRoot.UID, abortedRoot.Labels[runtimev1alpha1.LabelCentralUID] = "web.e1.root", "pool-web-e1-root", "cv-web-e1-root"
+		aborted.Name, aborted.UID, aborted.Spec.AssignmentRef.GrantUID = "web.e1.eth0", "pool-web-e1-eth0", "cn-web-e1-eth0"
+		abortedRoot := volumeGrant("root", connected, ofPromotable)
+		abortedRoot.Name, abortedRoot.UID, abortedRoot.Spec.AssignmentRef.GrantUID = "web.e1.root", "pool-web-e1-root", "cv-web-e1-root"
 		for _, obj := range []client.Object{aborted, abortedRoot} {
 			if err := h.r.Create(t.Context(), obj); err != nil {
 				t.Fatal(err)

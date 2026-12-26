@@ -60,7 +60,7 @@ func TestPromoteOfALostExecutionState(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
+			h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected, ofPromotable))
 			h.target(t, "root")
 			tc.setup(h)
 			for range tc.retries {
@@ -86,7 +86,7 @@ func TestPromoteOfALostExecutionState(t *testing.T) {
 // A Promote the provider cannot answer now proves nothing: it is retried,
 // and neither records the promotion nor asks for recovery.
 func TestPromoteUnavailableIsRetried(t *testing.T) {
-	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected, ofPromotable))
 	h.target(t, "root")
 	h.calls.failWith(promoteMachine, status.Error(codes.Unavailable, "the VMM does not answer"))
 	if _, err := h.reconcile(t); err == nil {

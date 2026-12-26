@@ -127,6 +127,7 @@ func TestAGenerationTakenWithoutAnAnswerIsNotOver(t *testing.T) {
 	}).Build()
 	h := newHarness(t, boundInstance(), boundGrant(withFinalizer))
 	beat := &heartbeat{client: c, eps: h.r.eps, journal: h.r.journal, opts: Options{HostName: testHost, BootID: "boot-2"}}
+	h.volumePlugin.SetBoot("boot-2")
 	restored := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
 		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("w").WithBootID("boot-1")))
 	if err := beat.ensureGeneration(t.Context(), restored); err == nil || taken == "" {
@@ -138,6 +139,14 @@ func TestAGenerationTakenWithoutAnAnswerIsNotOver(t *testing.T) {
 	}
 	inst.Spec.HostRef.Generation = taken
 	if err := h.r.Update(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	disk := volumeGrant(itsDisk, connected, boundTo(inst))
+	if err := h.r.Get(t.Context(), client.ObjectKeyFromObject(disk), disk); err != nil {
+		t.Fatal(err)
+	}
+	boundTo(inst)(disk)
+	if err := h.r.Update(t.Context(), disk); err != nil {
 		t.Fatal(err)
 	}
 	h.hostView = func(host *runtimev1alpha1.Host) { host.Status.HostGeneration.Name = taken }
