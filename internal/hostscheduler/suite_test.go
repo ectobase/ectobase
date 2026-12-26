@@ -5,6 +5,7 @@ package hostscheduler_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strconv"
@@ -125,16 +126,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// they happen, not only found at its start (a renewTime only found
 	// counts for nothing, see liveness.Observer.Renewed).
 	probe := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "suite-probe", Name: "probe"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "suite-probe"},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: "probe", UID: "m-probe"},
-			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
 			Class:      runtimev1alpha1.InstanceClass{Name: "probe"},
 			CellRef:    &runtimev1alpha1.CellObjectReference{Name: "suite-probe", UID: "cell-uid"},
 		},
 	}
-	Expect(pool.Create(ctx, probe)).To(Succeed())
+	Expect(testenv.CreateExecution(ctx, pool, probe)).To(Succeed())
 	Eventually(func(g Gomega) {
 		got := &runtimev1alpha1.MachineInstance{}
 		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(probe), got)).To(Succeed())
@@ -150,6 +149,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 // returns done=false stays for the next such read. The functions run in the
 // reconciler's goroutine, so they return their failure instead of
 // asserting; a spec checks late.failures().
+//
+// It also has the scheduler place nothing (placeNothing).
 var late = &lateReader{}
 
 // The points late runs a function at.
@@ -168,7 +169,23 @@ type lateReader struct {
 	mu   sync.Mutex
 	once map[string]lateFunc
 	read map[string]*runtimev1alpha1.MachineInstance // the last instance Get, per namespace
+	held bool
 	errs []error
+}
+
+// placeNothing has the suite's scheduler neither place an unbound instance nor say
+// anything of one until the spec ends, for a spec that does so itself: the providers'
+// reports, which every placement reads first, answer with an error. What is bound, and the
+// hosts' records, it keeps up as ever.
+func (l *lateReader) placeNothing() {
+	l.hold(true)
+	DeferCleanup(l.hold, false)
+}
+
+func (l *lateReader) hold(held bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = held
 }
 
 func (l *lateReader) after(point, namespace string, f lateFunc) {
@@ -224,6 +241,14 @@ func (l *lateReader) Get(ctx context.Context, key client.ObjectKey, obj client.O
 }
 
 func (l *lateReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*runtimev1alpha1.HostProviderStatusList); ok {
+		l.mu.Lock()
+		held := l.held
+		l.mu.Unlock()
+		if held {
+			return errors.New("a spec places its instances itself")
+		}
+	}
 	if err := l.Reader.List(ctx, list, opts...); err != nil {
 		return err
 	}

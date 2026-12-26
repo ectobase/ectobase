@@ -99,6 +99,9 @@ func DelegatedRange(epoch int64) *runtimev1alpha1.EpochDelegation {
 // binds (a bound instance may add interfaces), and its grant copy, created
 // later, takes its slot by a NIC grow (CreateGrant). A Host that does not
 // exist is bound to without a reservation, for the cell to judge.
+//
+// An execution is bound without such an interface, as the cell wants its grant copy first:
+// CreateGrant lists it.
 func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
 	ref, err := HostRef(ctx, c, host)
 	if err != nil {
@@ -110,6 +113,9 @@ func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineIns
 	later, err := withoutUngranted(ctx, c, inst)
 	if err != nil {
 		return err
+	}
+	if inst.Spec.AssignmentRef != nil {
+		later = nil
 	}
 	if err := reserveAndBind(ctx, c, inst, ref, func(i *runtimev1alpha1.MachineInstance) {
 		i.Spec.Interfaces = append(i.Spec.Interfaces, later...)
@@ -203,13 +209,21 @@ func withoutUngranted(ctx context.Context, c client.Client, inst *runtimev1alpha
 // between, it is created without its pool (spec.cellRef and the pool
 // label), which the binding update sets (a pool is set once: from none to
 // its own).
+//
+// An execution always has its cell, is made with its assignment (CreateExecution), and is
+// bound without its interfaces: CreateGrant lists each.
 func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, opts ...client.CreateOption) error {
 	host := inst.Labels[runtimev1alpha1.LabelHost]
 	if inst.Spec.HostRef != nil {
 		host = inst.Spec.HostRef.Name
 	}
+	create := func() error { return c.Create(ctx, inst, opts...) }
+	run := inst.Spec.Role == runtimev1alpha1.RoleExecution && inst.Spec.AssignmentRef == nil
+	if run {
+		create = func() error { return CreateExecution(ctx, c, inst, opts...) }
+	}
 	if host == "" {
-		return c.Create(ctx, inst, opts...)
+		return create()
 	}
 	ref, err := HostRef(ctx, c, host)
 	if err != nil {
@@ -218,21 +232,29 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	cell := inst.Spec.CellRef
 	cellLabel, labelled := inst.Labels[runtimev1alpha1.LabelCell]
 	interfaces := inst.Spec.Interfaces
-	inst.Spec.HostRef, inst.Spec.CellRef = nil, nil
+	inst.Spec.HostRef = nil
+	if !run {
+		inst.Spec.CellRef = nil
+	}
 	if !absent(ref.UID) {
 		inst.Spec.Interfaces = nil
 	}
 	delete(inst.Labels, runtimev1alpha1.LabelHost)
 	delete(inst.Labels, runtimev1alpha1.LabelCell)
-	if err := c.Create(ctx, inst, opts...); err != nil {
+	if err := create(); err != nil {
 		return err
+	}
+	if run {
+		cell = inst.Spec.CellRef
 	}
 	bind := func(i *runtimev1alpha1.MachineInstance) {
 		if labelled {
 			i.Labels[runtimev1alpha1.LabelCell] = cellLabel
 		}
 		i.Spec.CellRef = cell
-		i.Spec.Interfaces = interfaces
+		if !run {
+			i.Spec.Interfaces = interfaces
+		}
 	}
 	if absent(ref.UID) {
 		if inst.Labels == nil {

@@ -45,6 +45,7 @@ var _ = Describe("provider readiness", func() {
 		deleteInstances(ns)
 	})
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns, Name: name} }
+	run := func(machine string) client.ObjectKey { return key(testenv.ExecutionName(machine)) }
 
 	// newHost creates the Host, live, Ready and cleared, with a Ready report
 	// of its machine runtime and of evpn, and returns its UID.
@@ -73,18 +74,16 @@ var _ = Describe("provider readiness", func() {
 		Expect(testenv.SetReport(ctx, pool, host, p, &metav1.Condition{Status: status, Reason: reason, Message: "set by the spec"})).To(Succeed())
 	}
 
-	// newInstance creates the instance copy name, with an interface on evpn
+	// create creates the execution of the Machine name, or its instance of no assignment, with an interface on evpn
 	// if network, and a volume of each of pools, every grant copy Ready. The
 	// grant of a pool without a UID names no storage provider, as central
 	// makes it while the pool is not registered.
-	newInstance := func(name string, network bool, pools ...runtimev1alpha1.ProviderReference) {
+	create := func(name string, undelegated, network bool, pools ...runtimev1alpha1.ProviderReference) {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: ns + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID(ns + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
 				Power:      runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "tiny", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi"),
@@ -93,14 +92,20 @@ var _ = Describe("provider readiness", func() {
 			},
 		}
 		if network {
-			inst.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}}
+			inst.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: testenv.ExecutionName(name) + ".eth0"}}
 		}
 		for _, p := range pools {
-			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: p.Name, AttachmentName: name + "." + p.Name})
+			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: p.Name, AttachmentName: testenv.ExecutionName(name) + "." + p.Name})
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		if undelegated {
+			inst.Name, inst.Labels[runtimev1alpha1.LabelMachineUID] = testenv.ExecutionName(name), ns+name
+			inst.Spec.Epoch, inst.Spec.Role = testenv.ExecutionEpoch, runtimev1alpha1.RoleActive
+			Expect(pool.Create(ctx, inst)).To(Succeed())
+		} else {
+			Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
+		}
 		meta := func(grant string) metav1.ObjectMeta {
-			return metav1.ObjectMeta{Namespace: ns, Name: name + "." + grant, OwnerReferences: []metav1.OwnerReference{{
+			return metav1.ObjectMeta{Namespace: ns, Name: inst.Name + "." + grant, OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}}
 		}
@@ -108,9 +113,9 @@ var _ = Describe("provider readiness", func() {
 			na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: meta("eth0"), Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0",
 				PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: evpn.Name, UID: evpn.UID},
-				CellRef:   inst.Spec.CellRef, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				CellRef:   inst.Spec.CellRef, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive,
 			}}
-			Expect(pool.Create(ctx, na)).To(Succeed())
+			Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
@@ -118,23 +123,27 @@ var _ = Describe("provider readiness", func() {
 			va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: meta(p.Name), Spec: runtimev1alpha1.VolumeAttachmentSpec{
 				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: name + "-" + p.Name}, InstanceName: inst.Name, InstanceUID: inst.UID, Volume: p.Name,
 				StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: p.Name, UID: p.UID},
-				CellRef:            inst.Spec.CellRef, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				CellRef:            inst.Spec.CellRef, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive,
 			}}
 			va.Labels = map[string]string{storagev1alpha1.LabelVolumePool: p.Name}
 			if p.UID == "" {
 				va.Spec.StorageProviderRef = nil
 			}
-			Expect(pool.Create(ctx, va)).To(Succeed())
+			Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed())
 			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 			Expect(pool.Status().Update(ctx, va)).To(Succeed())
 		}
 	}
+	newInstance := func(name string, network bool, pools ...runtimev1alpha1.ProviderReference) {
+		GinkgoHelper()
+		create(name, false, network, pools...)
+	}
 	remove := func(names ...string) {
 		GinkgoHelper()
 		for _, n := range names {
-			inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: n}}
+			inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: testenv.ExecutionName(n)}}
 			Expect(client.IgnoreNotFound(pool.Delete(ctx, inst))).To(Succeed())
-			Eventually(pool.Get).WithArguments(ctx, key(n), inst).Should(Satisfy(apierrors.IsNotFound))
+			Eventually(pool.Get).WithArguments(ctx, run(n), inst).Should(Satisfy(apierrors.IsNotFound))
 		}
 	}
 	placed := func(names ...string) {
@@ -142,7 +151,7 @@ var _ = Describe("provider readiness", func() {
 		for _, n := range names {
 			Eventually(func(g Gomega) {
 				inst := &runtimev1alpha1.MachineInstance{}
-				g.Expect(pool.Get(ctx, key(n), inst)).To(Succeed())
+				g.Expect(pool.Get(ctx, run(n), inst)).To(Succeed())
 				g.Expect(inst.Spec.HostRef).NotTo(BeNil())
 				g.Expect(inst.Spec.HostRef.Name).To(Equal(host))
 			}).Should(Succeed(), n)
@@ -155,7 +164,7 @@ var _ = Describe("provider readiness", func() {
 		for _, n := range names {
 			Eventually(func(g Gomega) {
 				inst := &runtimev1alpha1.MachineInstance{}
-				g.Expect(pool.Get(ctx, key(n), inst)).To(Succeed())
+				g.Expect(pool.Get(ctx, run(n), inst)).To(Succeed())
 				g.Expect(inst.Spec.HostRef).To(BeNil())
 				c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 				g.Expect(c).NotTo(BeNil())
@@ -213,7 +222,7 @@ var _ = Describe("provider readiness", func() {
 	It("refuses an instance whose volume's pool is not registered, naming the pool, until the grant copy names it", func() {
 		newHost()
 		late := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "pool-late"}
-		newInstance("early", false, late)
+		create("early", true, false, late)
 		blocked("VolumePool pool-late", "not registered", "early")
 
 		By("the pool registered, and its report Ready: the grant copy does not name it yet")
@@ -221,13 +230,13 @@ var _ = Describe("provider readiness", func() {
 		setReport(late, metav1.ConditionTrue, "Ready")
 		Consistently(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("early"), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, run("early"), inst)).To(Succeed())
 			g.Expect(inst.Spec.HostRef).To(BeNil())
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
 		By("the reference delivered: it alone wakes the instance")
 		va := &runtimev1alpha1.VolumeAttachment{}
-		Expect(pool.Get(ctx, key("early.pool-late"), va)).To(Succeed())
+		Expect(pool.Get(ctx, key("early.e2.pool-late"), va)).To(Succeed())
 		va.Spec.StorageProviderRef = &runtimev1alpha1.StorageProviderReference{Name: late.Name, UID: late.UID}
 		Expect(pool.Update(ctx, va)).To(Succeed())
 		placed("early")

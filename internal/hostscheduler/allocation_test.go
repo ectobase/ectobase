@@ -132,19 +132,19 @@ var _ = Describe("allocation records", func() {
 		Eventually(quarantine).WithArguments(h.Name).Should(BeEmpty())
 	}
 
-	// newInstance creates an unbound instance of 1 cpu and 1Gi.
+	// newInstance creates the execution of the Machine name, of 1 cpu and 1Gi. The spec
+	// places it, not the scheduler.
 	newInstance := func(name string) *runtimev1alpha1.MachineInstance {
+		late.placeNothing()
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
 				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 			},
 		}
-		Expect(pool.Create(ctx, inst)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
 		return inst
 	}
 	// reserve adds inst's Reserved entry to host's record, as the cell
@@ -274,7 +274,7 @@ var _ = Describe("allocation records", func() {
 			other := newInstance("db")
 			Eventually(func() error {
 				rec := record(h.Name)
-				rec.Spec.Entries = append(rec.Spec.Entries, runtimev1alpha1.AllocationEntry{InstanceUID: other.UID, Epoch: 1,
+				rec.Spec.Entries = append(rec.Spec.Entries, runtimev1alpha1.AllocationEntry{InstanceUID: other.UID, Epoch: other.Spec.Epoch,
 					Instance: runtimev1alpha1.AllocationInstance{Namespace: other.Namespace, Name: other.Name}, MachineUID: other.Spec.MachineRef.UID,
 					Resources: other.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved, InstanceResourceVersion: other.ResourceVersion})
 				return pool.Update(ctx, rec)
@@ -453,7 +453,7 @@ var _ = Describe("allocation records", func() {
 		Eventually(func() error {
 			rec := record(h.Name)
 			for i := range rec.Spec.Entries {
-				if rec.Spec.Entries[i].Instance.Name == "held" {
+				if rec.Spec.Entries[i].InstanceUID == held.UID {
 					rec.Spec.Entries[i].State = runtimev1alpha1.AllocationBound
 				}
 			}

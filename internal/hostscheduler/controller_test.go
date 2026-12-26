@@ -43,6 +43,8 @@ var _ = Describe("host scheduler", func() {
 	var ns *corev1.Namespace
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	// run is the key of what runs machine: its execution.
+	run := func(machine string) client.ObjectKey { return key(testenv.ExecutionName(machine)) }
 
 	// Hosts are cluster-scoped, so every spec gets its own pool, named after
 	// its namespace, and its own host names.
@@ -111,21 +113,43 @@ var _ = Describe("host scheduler", func() {
 		}
 	}
 
-	// newInstance creates an Active instance copy of the given size on this
-	// spec's pool, with one interface eth0 whose grant is <name>.eth0.
-	newInstance := func(name, cpu, mem string) *runtimev1alpha1.MachineInstance {
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+	// hide makes host one for a scheduler of the spec's own, which reads hiddenLeases: its
+	// record is clear and its Lease there is written once. The suite's scheduler places
+	// nothing until the spec ends.
+	hide := func(host string) {
+		GinkgoHelper()
+		late.placeNothing()
+		renewIn(hiddenLeases, host, time.Now(), 40)
+		Expect(testenv.ReadyHost(ctx, pool, host)).To(Succeed())
+	}
+
+	// wants is what runs machine in this spec's pool: of the given size, with one
+	// interface, eth0.
+	wants := func(machine, cpu, mem string) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
+				MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)},
 				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "c-" + cpu, Resources: resources(cpu, mem)},
 				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: testenv.ExecutionName(machine) + ".eth0"}},
 			},
 		}
+	}
+	// newInstance creates the execution of machine (wants). Its grant comes later
+	// (newGrant).
+	newInstance := func(machine, cpu, mem string) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		inst := wants(machine, cpu, mem)
+		Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
+		return inst
+	}
+	// newUndelegated creates the instance machine.e2 of no assignment.
+	newUndelegated := func(machine, cpu, mem string) *runtimev1alpha1.MachineInstance {
+		inst := wants(machine, cpu, mem)
+		inst.Name, inst.Labels[runtimev1alpha1.LabelMachineUID] = testenv.ExecutionName(machine), "m-"+machine
+		inst.Spec.Epoch, inst.Spec.Role = testenv.ExecutionEpoch, runtimev1alpha1.RoleActive
 		Expect(pool.Create(ctx, inst)).To(Succeed())
 		return inst
 	}
@@ -143,8 +167,7 @@ var _ = Describe("host scheduler", func() {
 	}
 
 	// newGrant creates inst's eth0 grant copy at epoch, in phase, owned by
-	// inst as the broker owns the copies it delivers (PluginUsage counts
-	// only those).
+	// inst (PluginUsage counts only those).
 	newGrant := func(inst *runtimev1alpha1.MachineInstance, epoch int64, phase runtimev1alpha1.GrantPhase) *runtimev1alpha1.NetworkAttachment {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth0", OwnerReferences: []metav1.OwnerReference{{
@@ -156,23 +179,32 @@ var _ = Describe("host scheduler", func() {
 				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
-		Expect(pool.Create(ctx, na)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: phase, Context: []byte("ctx")}
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		return na
 	}
 
-	hostOf := func(name string) string {
+	// place has inst hold a place for its Machine, at the epoch after the current one.
+	place := func(inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		inst.Spec.Epoch = testenv.ExecutionEpoch + 1
+		inst.Spec.Interfaces[0].AttachmentName = fmt.Sprintf("%s.e%d.eth0", inst.Spec.MachineRef.Name, inst.Spec.Epoch)
+		inst.Spec.Reservation = &runtimev1alpha1.InstanceReservation{Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0",
+			PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}}}
+		return inst
+	}
+
+	hostOf := func(machine string) string {
 		inst := &runtimev1alpha1.MachineInstance{}
-		if err := pool.Get(ctx, key(name), inst); err != nil || inst.Spec.HostRef == nil {
+		if err := pool.Get(ctx, run(machine), inst); err != nil || inst.Spec.HostRef == nil {
 			return ""
 		}
 		return inst.Spec.HostRef.Name
 	}
 
-	hostScheduledReason := func(name string) string {
+	hostScheduledReason := func(machine string) string {
 		inst := &runtimev1alpha1.MachineInstance{}
-		if err := pool.Get(ctx, key(name), inst); err != nil {
+		if err := pool.Get(ctx, run(machine), inst); err != nil {
 			return ""
 		}
 		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled); c != nil {
@@ -190,12 +222,12 @@ var _ = Describe("host scheduler", func() {
 	It("binds an instance to a live host that fits and reports HostScheduled", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 			g.Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h))
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
@@ -218,7 +250,7 @@ var _ = Describe("host scheduler", func() {
 		before := cellEnv.Metrics()
 		const n = 16
 		for i := range n {
-			newGrant(newInstance(fmt.Sprintf("b%d", i), "100m", "64Mi"), 1, runtimev1alpha1.GrantPhaseReady)
+			newGrant(newInstance(fmt.Sprintf("b%d", i), "100m", "64Mi"), 2, runtimev1alpha1.GrantPhaseReady)
 		}
 		for i := range n {
 			Eventually(hostScheduledReason).WithArguments(fmt.Sprintf("b%d", i)).Should(Equal(runtimev1alpha1.ReasonHostScheduled))
@@ -240,7 +272,7 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		setReady(h, metav1.ConditionFalse)
 		renew(h)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(BeEmpty(), "its Lease is live, but it is not Ready")
 		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
 
@@ -249,7 +281,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
-	It("waits while a grant copy is missing, not Ready, or of another epoch", func() {
+	It("waits while a grant copy is missing or not Ready", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
@@ -260,11 +292,19 @@ var _ = Describe("host scheduler", func() {
 
 		na.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("waits while a grant copy is of another epoch", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		inst := newUndelegated("web", "1", "1Gi")
+		na := newGrant(inst, 3, runtimev1alpha1.GrantPhaseReady)
 		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant of another epoch")
 
 		By("replacing the grant by one of the instance's epoch")
 		Expect(pool.Delete(ctx, na)).To(Succeed())
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
@@ -273,11 +313,11 @@ var _ = Describe("host scheduler", func() {
 		advertise(other, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true})
 		renew(other)
 		inst := newInstance("web", "1", "1Gi")
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady) // pins evpn, which "other" lacks
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady) // pins evpn, which "other" lacks
 
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e2"), got)).To(Succeed())
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
@@ -294,13 +334,13 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "4", "4Gi")
 		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		renew(h)
-		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("first", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(h))
 
-		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("second", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("second"), got)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("second.e2"), got)).To(Succeed())
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
@@ -312,12 +352,12 @@ var _ = Describe("host scheduler", func() {
 	It("keeps a bound instance on a host that stops advertising its plugin, and binds nothing new there", func() {
 		h := newHost("a", "4", "4Gi")
 		renew(h)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 
 		By("the host dropping every plugin")
 		advertise(h)
-		newGrant(newInstance("late", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("late", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("late").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(Equal(h), "a binding is never taken back for its plugins")
 		Expect(hostOf("late")).To(BeEmpty())
@@ -341,25 +381,22 @@ var _ = Describe("host scheduler", func() {
 		advertise(routed, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true})
 		renew(routed)
 
-		target := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-web"}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef:     runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
-				Epoch:          1,
-				Role:           runtimev1alpha1.RoleMigrationTarget,
-				MigrationGroup: "g1",
-				Power:          runtimev1alpha1.PowerOn,
-				Class:          runtimev1alpha1.InstanceClass{Name: "c-1", Resources: resources("1", "1Gi")},
-				CellRef:        &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-				Interfaces:     []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
-			},
+		// It holds a place first, and is placed as such a one.
+		target := place(wants("web", "1", "1Gi"))
+		target.Spec.Role, target.Spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, "g1"
+		target.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
+		Expect(testenv.CreateExecution(ctx, pool, target)).To(Succeed())
+		targetHost := func() string {
+			Expect(pool.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
+			if target.Spec.HostRef == nil {
+				return ""
+			}
+			return target.Spec.HostRef.Name
 		}
-		Expect(pool.Create(ctx, target)).To(Succeed())
-		newGrant(target, 1, runtimev1alpha1.GrantPhaseReady)
 
 		Eventually(func(g Gomega) {
 			got := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(target), got)).To(Succeed())
 			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
@@ -371,17 +408,17 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("evpn", "2", "2Gi")
 		group(h)
 		renew(h)
-		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Eventually(targetHost).Should(Equal(h))
 	})
 
 	It("reports NoFit and binds once a bound instance is deleted", func() {
 		h := newHost("a", "1", "1Gi")
 		renew(h)
 		first := newInstance("first", "1", "1Gi")
-		newGrant(first, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(first, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(h))
 
-		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("second", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("second").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Expect(hostOf("second")).To(BeEmpty())
 
@@ -394,7 +431,7 @@ var _ = Describe("host scheduler", func() {
 		// no evidence, and the room comes only once the computelet renews
 		// for the Host it registered.
 		renew(hostName("late"))
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostScheduledReason).WithArguments("web").WithTimeout(time.Second).Should(Equal(runtimev1alpha1.ReasonNoFit))
 
@@ -409,7 +446,7 @@ var _ = Describe("host scheduler", func() {
 		By("renewing the Lease once, for a second, and letting it lapse")
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, h, time.Now(), 1)
 		time.Sleep(1500 * time.Millisecond)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 
@@ -423,18 +460,18 @@ var _ = Describe("host scheduler", func() {
 		// its renewTime as any: its computelet may have died while the cell
 		// was down. Only a renewal this scheduler sees counts.
 		h := newHost("a", "2", "2Gi")
-		renewIn(hiddenLeases, h, time.Now(), 40)
-		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed()) // its record cleared, under a Lease only found
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		hide(h)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
-		reconcile := func() {
-			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		reconcile := func() ctrl.Result {
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 			Expect(err).NotTo(HaveOccurred())
+			return res
 		}
 
-		reconcile()
+		res := reconcile()
 		Expect(hostOf("web")).To(BeEmpty(), "a Lease found at the start is no renewal seen")
-		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonNoFit))
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "whether the host is alive shows within the Lease: until then it is not said that no host takes the machine")
 		reconcile()
 		Expect(hostOf("web")).To(BeEmpty(), "looking again at the same renewTime sees no renewal")
 
@@ -454,7 +491,7 @@ var _ = Describe("host scheduler", func() {
 				WithMessage("").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
 		}
 		lost(metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(BeEmpty(), "it is Lost")
 
@@ -467,7 +504,7 @@ var _ = Describe("host scheduler", func() {
 		renew(h)
 		DeferCleanup(testenv.SetCellConfiguration, ctx, pool, testenv.DefaultCellConfiguration())
 		Expect(pool.Delete(ctx, &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}})).To(Succeed())
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration())
@@ -506,7 +543,7 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h}, rec)).To(Succeed())
 			g.Expect(rec.Spec.Quarantine).To(BeNil())
 		}).Should(Succeed(), "the scheduler clears the record on the lagging host's renewals")
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 
@@ -516,25 +553,20 @@ var _ = Describe("host scheduler", func() {
 		renew(a)
 		renew(b)
 
-		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("first", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(a), "equally empty hosts: the smallest name")
 
-		newGrant(newInstance("second", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("second", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("second").Should(Equal(a), "the most allocated host that fits")
 		Expect(b).NotTo(BeEmpty())
 	})
 
 	It("counts its own bindings in the record before its cache shows them, so a host is never double-booked", func() {
-		// The Lease is in a namespace the suite's scheduler does not read, so
-		// it sees the host without a Lease and leaves these instances alone.
 		h := newHost("a", "1", "1Gi")
-		renewIn(hiddenLeases, h, time.Now(), 40)
-		// Its record clears on an inventory under a Lease the suite's
-		// scheduler only finds (written once), so it takes nothing here.
-		Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
+		hide(h)
 		a, b := newInstance("a", "1", "1Gi"), newInstance("b", "1", "1Gi")
-		newGrant(a, 1, runtimev1alpha1.GrantPhaseReady)
-		newGrant(b, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(a, 2, runtimev1alpha1.GrantPhaseReady)
+		newGrant(b, 2, runtimev1alpha1.GrantPhaseReady)
 
 		r := &hostscheduler.Reconciler{
 			Client:         hostRefHidingClient{pool},
@@ -562,22 +594,20 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	It("keeps two copies of one Machine off one host even before its cache shows the first bound", func() {
-		// As above, the Leases are hidden from the suite's scheduler.
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
-		renewIn(hiddenLeases, a, time.Now(), 40)
-		renewIn(hiddenLeases, b, time.Now(), 40)
-		Expect(testenv.ReadyHost(ctx, pool, a)).To(Succeed())
-		Expect(testenv.ReadyHost(ctx, pool, b)).To(Succeed())
-		sibling := func(name string, epoch int64, role runtimev1alpha1.Role) *runtimev1alpha1.MachineInstance {
-			inst := newInstance(name, "1", "1Gi")
-			inst.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
-			inst.Spec.Epoch, inst.Spec.Role = epoch, role
-			inst.Spec.MachineRef = runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}
-			Expect(pool.Update(ctx, inst)).To(Succeed())
-			newGrant(inst, epoch, runtimev1alpha1.GrantPhaseReady)
-			return inst
+		hide(a)
+		hide(b)
+		e2 := newInstance("web", "1", "1Gi")
+		newGrant(e2, 2, runtimev1alpha1.GrantPhaseReady)
+		e3 := place(wants("web", "1", "1Gi")) // held for the epoch after it
+		Expect(testenv.CreateExecution(ctx, pool, e3)).To(Succeed())
+		boundTo := func(inst *runtimev1alpha1.MachineInstance) string {
+			Expect(pool.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+			if inst.Spec.HostRef == nil {
+				return ""
+			}
+			return inst.Spec.HostRef.Name
 		}
-		e1, e2 := sibling("web-e1", 1, runtimev1alpha1.RoleActive), sibling("web-e2", 2, runtimev1alpha1.RoleActive)
 
 		r := &hostscheduler.Reconciler{
 			Client:         hostRefHidingClient{pool},
@@ -589,16 +619,16 @@ var _ = Describe("host scheduler", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		// This scheduler first finds the Leases, then sees them renewed.
-		reconcile(e1)
-		Expect(hostOf("web-e1")).To(BeEmpty(), "a Lease only found is no renewal seen")
+		reconcile(e2)
+		Expect(boundTo(e2)).To(BeEmpty(), "a Lease only found is no renewal seen")
 		renewIn(hiddenLeases, a, time.Now(), 40)
 		renewIn(hiddenLeases, b, time.Now(), 40)
 
-		reconcile(e1)
-		Expect(hostOf("web-e1")).To(Equal(a), "the hosts tie, and a has the smaller name")
 		reconcile(e2)
-		Expect(hostOf("web-e2")).To(Equal(b),
-			"a is now the more allocated host and has room, but its record holds e1, which the listed instances do not show bound")
+		Expect(boundTo(e2)).To(Equal(a), "the hosts tie, and a has the smaller name")
+		reconcile(e3)
+		Expect(boundTo(e3)).To(Equal(b),
+			"a is now the more allocated host and has room, but its record holds e2, which the listed instances do not show bound")
 	})
 
 	// B7.4b.11 Step 2 (cell allocation and fencing design §4.4): a placement
@@ -607,12 +637,9 @@ var _ = Describe("host scheduler", func() {
 	// reads the record again; a refusal leaves the host out for the pass; a
 	// conflict on the binding leaves the entry Reserved.
 	It("places through the host's record: reserve, bind, confirm, label, status", func() {
-		// As above, the Leases are hidden from the suite's scheduler, and the
-		// records cleared under Leases it only finds.
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		for _, h := range []string{a, b} {
-			renewIn(hiddenLeases, h, time.Now(), 40)
-			Expect(testenv.ReadyHost(ctx, pool, h)).To(Succeed())
+			hide(h)
 		}
 		w := &writeLog{Client: pool, fail: map[string]error{}}
 		r := &hostscheduler.Reconciler{Client: w, APIReader: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
@@ -621,8 +648,7 @@ var _ = Describe("host scheduler", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		web := newInstance("web", "1", "1Gi")
-		newGrant(web, 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		newGrant(web, 2, runtimev1alpha1.GrantPhaseReady)
 		reconcile(web) // finds the Leases
 		for _, h := range []string{a, b} {
 			renewIn(hiddenLeases, h, time.Now(), 40)
@@ -644,55 +670,48 @@ var _ = Describe("host scheduler", func() {
 		// The suite's scheduler follows the binding as soon as it sees it,
 		// and may label the grant first: then this one finds it labelled.
 		Expect(w.log()[before:]).To(Or(Equal([]string{
-			"update hostallocations/" + a, // 409
-			"update hostallocations/" + a, // reserve
-			"apply machineinstances/web",  // bind
-			"update hostallocations/" + a, // confirm
-			"apply networkattachments/web.eth0",
-			"status machineinstances/web",
+			"update hostallocations/" + a,   // 409
+			"update hostallocations/" + a,   // reserve
+			"apply machineinstances/web.e2", // bind
+			"update hostallocations/" + a,   // confirm
+			"apply networkattachments/web.e2.eth0",
+			"status machineinstances/web.e2",
 		}), Equal([]string{
 			"update hostallocations/" + a,
 			"update hostallocations/" + a,
-			"apply machineinstances/web",
+			"apply machineinstances/web.e2",
 			"update hostallocations/" + a,
-			"status machineinstances/web",
+			"status machineinstances/web.e2",
 		})))
 		na := &runtimev1alpha1.NetworkAttachment{}
-		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2.eth0"), na)).To(Succeed())
 		Expect(na.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, a))
 		Expect(hostOf("web")).To(Equal(a))
-		Expect(entries(a)).To(HaveKeyWithValue("web", runtimev1alpha1.AllocationBound))
+		Expect(entries(a)).To(HaveKeyWithValue("web.e2", runtimev1alpha1.AllocationBound))
 
 		By("a refusal leaves the host out for the pass")
 		db := newInstance("db", "1", "1Gi")
-		newGrant(db, 1, runtimev1alpha1.GrantPhaseReady)
-		// The suite's scheduler, which takes none of these hosts, says so
-		// first: its write would move the revision under the reservation.
-		Eventually(hostScheduledReason).WithArguments("db").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		newGrant(db, 2, runtimev1alpha1.GrantPhaseReady)
 		w.fail["update hostallocations/"+a] = apierrors.NewForbidden(runtimev1alpha1.Resource("hostallocations"), a, errors.New("injected"))
 		reconcile(db)
 		Expect(hostOf("db")).To(Equal(b), "a, the more allocated, refused")
-		Expect(entries(b)).To(HaveKeyWithValue("db", runtimev1alpha1.AllocationBound))
+		Expect(entries(b)).To(HaveKeyWithValue("db.e2", runtimev1alpha1.AllocationBound))
 
 		By("a conflict on the binding leaves the entry Reserved")
 		x := newInstance("x", "1", "1Gi")
-		newGrant(x, 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(hostScheduledReason).WithArguments("x").Should(Equal(runtimev1alpha1.ReasonNoFit))
-		w.fail["apply machineinstances/x"] = apierrors.NewConflict(runtimev1alpha1.Resource("machineinstances"), "x", errors.New("injected"))
+		newGrant(x, 2, runtimev1alpha1.GrantPhaseReady)
+		w.fail["apply machineinstances/x.e2"] = apierrors.NewConflict(runtimev1alpha1.Resource("machineinstances"), "x", errors.New("injected"))
 		reconcile(x)
 		Expect(hostOf("x")).To(BeEmpty())
 		ea, eb := entries(a), entries(b)
-		Expect([]runtimev1alpha1.AllocationState{ea["x"], eb["x"]}).To(ConsistOf(runtimev1alpha1.AllocationReserved, runtimev1alpha1.AllocationState("")))
+		Expect([]runtimev1alpha1.AllocationState{ea["x.e2"], eb["x.e2"]}).To(ConsistOf(runtimev1alpha1.AllocationReserved, runtimev1alpha1.AllocationState("")))
 		By("the next pass binds it; one record holds it")
-		// (The suite's scheduler may write x's HostScheduled meanwhile, which
-		// moves its revision past the reservation: the record then releases
-		// it, and the pass reserves anew.)
 		Eventually(func() string { reconcile(x); return hostOf("x") }).ShouldNot(BeEmpty())
 		held := hostOf("x")
-		Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(held) }).Should(HaveKeyWithValue("x", runtimev1alpha1.AllocationBound))
+		Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(held) }).Should(HaveKeyWithValue("x.e2", runtimev1alpha1.AllocationBound))
 		for _, h := range []string{a, b} {
 			if h != held {
-				Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(h) }).ShouldNot(HaveKey("x"))
+				Eventually(func() map[string]runtimev1alpha1.AllocationState { return entries(h) }).ShouldNot(HaveKey("x.e2"))
 			}
 		}
 	})
@@ -703,6 +722,7 @@ var _ = Describe("host scheduler", func() {
 		// scheduler places nothing there.
 		h := newHost("a", "2", "2Gi")
 		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Expect(testenv.Bind(ctx, pool, inst, h)).To(Succeed())
 
 		applies := &applyCountingClient{Client: pool}
@@ -727,7 +747,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("wakes only the bindable unbound instances of a pool when room may have appeared", func() {
 		ready := newInstance("ready", "1", "1Gi")
-		newGrant(ready, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(ready, 2, runtimev1alpha1.GrantPhaseReady)
 		newInstance("waiting", "1", "1Gi") // its grant copy is missing
 
 		// Bound through a reservation on a Host that exists (B-bind); its
@@ -735,18 +755,18 @@ var _ = Describe("host scheduler", func() {
 		// else there.
 		h := newHost("a", "2", "2Gi")
 		bound := newInstance("bound", "1", "1Gi")
-		newGrant(bound, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(bound, 2, runtimev1alpha1.GrantPhaseReady)
 		Expect(testenv.Bind(ctx, pool, bound, h)).To(Succeed())
 
 		terminating := newInstance("terminating", "1", "1Gi")
-		newGrant(terminating, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(terminating, 2, runtimev1alpha1.GrantPhaseReady)
 		// Patches, not updates: the suite's scheduler writes these instances' status.
 		patch := client.MergeFrom(terminating.DeepCopy())
 		terminating.Finalizers = []string{"test.ectobase.dev/hold"}
 		Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
 		Expect(pool.Delete(ctx, terminating)).To(Succeed())
 		DeferCleanup(func() {
-			Expect(pool.Get(ctx, key("terminating"), terminating)).To(Succeed())
+			Expect(pool.Get(ctx, key("terminating.e2"), terminating)).To(Succeed())
 			patch := client.MergeFrom(terminating.DeepCopy())
 			terminating.Finalizers = nil
 			Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
@@ -754,7 +774,7 @@ var _ = Describe("host scheduler", func() {
 
 		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
 		Expect(hostscheduler.Unbound(r, ctx)).To(ConsistOf(
-			reconcile.Request{NamespacedName: key("ready")}))
+			reconcile.Request{NamespacedName: key("ready.e2")}))
 	})
 
 	// letGo drops the computelet's finalizer from the instance name, which the
@@ -763,7 +783,7 @@ var _ = Describe("host scheduler", func() {
 	letGo := func(name string) {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		Expect(pool.Get(ctx, run(name), inst)).To(Succeed())
 		Expect(applyutil.DropFinalizer(ctx, pool, pool, inst, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 	}
 
@@ -773,10 +793,10 @@ var _ = Describe("host scheduler", func() {
 	rejectAs := func(host, name string) {
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, run(name), inst)).To(Succeed())
 			g.Expect(inst.Spec.HostRef).NotTo(BeNil())
 			g.Expect(inst.Spec.HostRef.Name).To(Equal(host))
-			obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			obj := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
 				WithHost(host).
 				WithConditions(metav1ac.Condition().
 					WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).
@@ -790,7 +810,7 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)
 		renew(b)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(a), "ties go to the smallest name")
 
 		By("its computelet rejecting it, having released everything")
@@ -798,7 +818,7 @@ var _ = Describe("host scheduler", func() {
 		letGo("web")
 		Eventually(hostOf).WithArguments("web").Should(Equal(b))
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a))
 		Expect(inst.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, b))
 		// B7.4b.11 Step 3: the takeback releases its entry on a.
@@ -815,7 +835,7 @@ var _ = Describe("host scheduler", func() {
 		letGo("web")
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonRejected), "every host rejected it: the operator is told")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 		Expect(inst.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, a+","+b))
 		Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
 	})
@@ -824,16 +844,16 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)
 		renew(b)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), inst)).To(Succeed())
 		rejectAs(a, "web")
 
 		By("the spec changing, a new generation, while the computelet still releases")
 		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 			inst.Spec.Power = runtimev1alpha1.PowerOff
 			g.Expect(pool.Update(ctx, inst)).To(Succeed())
 		}).Should(Succeed())
@@ -841,7 +861,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("the computelet letting go")
 		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 			inst.Finalizers = nil
 			g.Expect(pool.Update(ctx, inst)).To(Succeed())
 		}).Should(Succeed())
@@ -852,13 +872,13 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "4", "4Gi"), newHost("b", "4", "4Gi")
 		renew(a)
 		renew(b)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), inst)).To(Succeed())
 		DeferCleanup(func() {
-			Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 			inst.Finalizers = nil
 			Expect(pool.Update(ctx, inst)).To(Succeed())
 		})
@@ -879,7 +899,7 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
-		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
 
@@ -895,33 +915,30 @@ var _ = Describe("host scheduler", func() {
 	})
 
 	// appendNIC appends interface iface to bound instance name, with its
-	// grant copy name.iface (plugin evpn, Ready, controlled by the
-	// instance), as the broker delivers an interface added to a running
-	// Machine (design §4.16 step 1).
+	// grant copy (plugin evpn, Ready), as the cell makes them for an
+	// interface added to a running Machine (design §4.16 step 1).
 	appendNIC := func(name, iface string) {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Eventually(func() error {
-			if err := pool.Get(ctx, key(name), inst); err != nil {
+			if err := pool.Get(ctx, run(name), inst); err != nil {
 				return err
 			}
-			inst.Spec.Interfaces = append(inst.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: iface, AttachmentName: name + "." + iface})
+			inst.Spec.Interfaces = append(inst.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: iface, AttachmentName: inst.Name + "." + iface})
 			return pool.Update(ctx, inst)
 		}).Should(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name + "." + iface, OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
-			}}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + "." + iface},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
-		Expect(pool.Create(ctx, na)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
 	}
 	// slotsOf is the interfaces of name's entry in host's record.
 	slotsOf := func(g Gomega, host, name string) []runtimev1alpha1.AllocationInterface {
 		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		g.Expect(pool.Get(ctx, run(name), inst)).To(Succeed())
 		rec := &runtimev1alpha1.HostAllocation{}
 		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
 		for _, e := range rec.Spec.Entries {
@@ -933,7 +950,7 @@ var _ = Describe("host scheduler", func() {
 	}
 	interfacesReserved := func(g Gomega, name string) *metav1.Condition {
 		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		g.Expect(pool.Get(ctx, run(name), inst)).To(Succeed())
 		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionInterfacesReserved)
 	}
 
@@ -941,12 +958,12 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("returned", "4", "4Gi")
 		renew(h)
 		for _, name := range []string{"gone", "kept"} {
-			newGrant(newInstance(name, "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+			newGrant(newInstance(name, "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 			Eventually(hostOf).WithArguments(name).Should(Equal(h))
 		}
 		By("the host is lost, one Machine is recovered, and the host is back")
 		gone := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("gone"), gone)).To(Succeed())
+		Expect(pool.Get(ctx, key("gone.e2"), gone)).To(Succeed())
 		patch := client.MergeFrom(gone.DeepCopy())
 		metav1.SetMetaDataAnnotation(&gone.ObjectMeta, testenv.AnnotationNotLetGo, "")
 		Expect(pool.Patch(ctx, gone, patch)).To(Succeed())
@@ -958,13 +975,13 @@ var _ = Describe("host scheduler", func() {
 			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonHostReturned).
 			WithMessage("").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
 
-		newGrant(newInstance("new", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("new", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		appendNIC("kept", "eth1")
 		Eventually(hostScheduledReason).WithArguments("new").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Eventually(func(g Gomega) {
 			c := interfacesReserved(g, "kept")
 			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Message).To(ContainSubstring("still lets go of " + ns.Name + "/gone"))
+			g.Expect(c.Message).To(ContainSubstring("still lets go of " + ns.Name + "/gone.e2"))
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(hostOf("new")).To(BeEmpty())
@@ -980,14 +997,14 @@ var _ = Describe("host scheduler", func() {
 	It("reserves a NIC slot for an interface added to a bound instance before it labels its grant copy (§4.16 NIC delta)", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-		Eventually(labelOf).WithArguments("web.eth0").Should(Equal(h))
+		Eventually(labelOf).WithArguments("web.e2.eth0").Should(Equal(h))
 
 		appendNIC("web", "eth1")
 		Eventually(func(g Gomega) {
-			g.Expect(slotsOf(g, h, "web")).To(ContainElement(runtimev1alpha1.AllocationInterface{Name: "eth1", Attachment: "web.eth1", Plugin: "evpn"}))
-			g.Expect(labelOf("web.eth1")).To(Equal(h), "labelled once its slot is reserved")
+			g.Expect(slotsOf(g, h, "web")).To(ContainElement(runtimev1alpha1.AllocationInterface{Name: "eth1", Attachment: "web.e2.eth1", Plugin: "evpn"}))
+			g.Expect(labelOf("web.e2.eth1")).To(Equal(h), "labelled once its slot is reserved")
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(interfacesReserved(g, "web")).To(BeNil(), "no slot was ever missing for long")
@@ -997,15 +1014,15 @@ var _ = Describe("host scheduler", func() {
 		By("the interface removed and its grant copy deleted: the slot is released (NIC shrink)")
 		Eventually(func() error {
 			inst := &runtimev1alpha1.MachineInstance{}
-			if err := pool.Get(ctx, key("web"), inst); err != nil {
+			if err := pool.Get(ctx, key("web.e2"), inst); err != nil {
 				return err
 			}
 			inst.Spec.Interfaces = inst.Spec.Interfaces[:1]
 			return pool.Update(ctx, inst)
 		}).Should(Succeed())
-		Expect(pool.Delete(ctx, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1"}})).To(Succeed())
+		Expect(testenv.ReleaseGrant(ctx, pool, &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.eth1"}})).To(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(slotsOf(g, h, "web")).To(Equal([]runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.eth0", Plugin: "evpn"}}))
+			g.Expect(slotsOf(g, h, "web")).To(Equal([]runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.e2.eth0", Plugin: "evpn"}}))
 		}).Should(Succeed())
 	})
 
@@ -1014,64 +1031,73 @@ var _ = Describe("host scheduler", func() {
 		advertise(full, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		renew(full)
-		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("first", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(full))
 		renew(h)
 
-		reserved := func(name string) *runtimev1alpha1.MachineInstance {
-			inst := &runtimev1alpha1.MachineInstance{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
-				Spec: runtimev1alpha1.MachineInstanceSpec{
-					MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-					Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
-					Class:      runtimev1alpha1.InstanceClass{Name: "c-1", Resources: resources("1", "1Gi")},
-					CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-					Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
-					Reservation: &runtimev1alpha1.InstanceReservation{Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0",
-						PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}}},
-				},
-			}
-			Expect(pool.Create(ctx, inst)).To(Succeed())
+		reserved := func(machine string) *runtimev1alpha1.MachineInstance {
+			inst := place(wants(machine, "1", "1Gi"))
+			Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
 			return inst
 		}
+		get := func(g Gomega, machine string) *runtimev1alpha1.MachineInstance {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key(machine+".e3"), inst)).To(Succeed())
+			return inst
+		}
+		placedOn := func(g Gomega, machine string) string {
+			if ref := get(g, machine).Spec.HostRef; ref != nil {
+				return ref.Name
+			}
+			return ""
+		}
+		slots := func(g Gomega, host, machine string) []runtimev1alpha1.AllocationInterface {
+			uid := get(g, machine).UID
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, rec)).To(Succeed())
+			for _, e := range rec.Spec.Entries {
+				if e.InstanceUID == uid {
+					return e.Interfaces
+				}
+			}
+			return nil
+		}
 		early := reserved("early")
-		Eventually(hostOf).WithArguments("early").Should(Equal(h), "the host with a free NIC slot")
-		Expect(pool.Get(ctx, key("early"), early)).To(Succeed())
+		Eventually(placedOn).WithArguments("early").Should(Equal(h), "the host with a free NIC slot")
+		Expect(pool.Get(ctx, client.ObjectKeyFromObject(early), early)).To(Succeed())
 		Expect(early.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 		By("the place being given up: no computelet has to let go of it, and there is none here")
 		Expect(pool.Delete(ctx, early)).To(Succeed())
-		Eventually(pool.Get).WithArguments(ctx, key("early"), early).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(pool.Get).WithArguments(ctx, client.ObjectKeyFromObject(early), early).Should(Satisfy(apierrors.IsNotFound))
 
 		web := reserved("web")
-		Eventually(hostOf).WithArguments("web").Should(Equal(h), "its room and its slot are free again")
-		slot := []runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.eth0", Plugin: "evpn"}}
-		Eventually(slotsOf).WithArguments(h, "web").Should(Equal(slot))
+		Eventually(placedOn).WithArguments("web").Should(Equal(h), "its room and its slot are free again")
+		slot := []runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.e3.eth0", Plugin: "evpn"}}
+		Eventually(slots).WithArguments(h, "web").Should(Equal(slot))
 
 		By("another one finding the slots taken")
 		reserved("second")
-		Eventually(hostScheduledReason).WithArguments("second").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Eventually(func(g Gomega) {
+			c := meta.FindStatusCondition(get(g, "second").Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+		}).Should(Succeed())
 
 		By("the instance getting its grants: the slot is held until their copies are there")
-		Eventually(func() error {
-			if err := pool.Get(ctx, key("web"), web); err != nil {
-				return err
-			}
-			web.Spec.Reservation = nil
-			return pool.Update(ctx, web)
-		}).Should(Succeed())
+		Expect(testenv.StartPlace(ctx, pool, web)).To(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(slotsOf(g, h, "web")).To(Equal(slot))
-			g.Expect(hostOf("second")).To(BeEmpty())
+			g.Expect(slots(g, h, "web")).To(Equal(slot))
+			g.Expect(placedOn(g, "second")).To(BeEmpty())
 		}).WithTimeout(2 * time.Second).Should(Succeed())
-		newGrant(web, 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(labelOf).WithArguments("web.eth0").Should(Equal(h))
+		newGrant(web, 3, runtimev1alpha1.GrantPhaseReady)
+		Eventually(labelOf).WithArguments("web.e3.eth0").Should(Equal(h))
 	})
 
 	It("reports InterfacesReserved=False/NoFit and labels nothing while the plugin is full, and reserves once it has room (§4.16)", func() {
 		h := newHost("a", "4", "4Gi")
 		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		renew(h)
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 
 		appendNIC("web", "eth1")
@@ -1082,7 +1108,7 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
 			g.Expect(c.Message).To(ContainSubstring("eth1 (evpn)"))
 		}).Should(Succeed())
-		Consistently(labelOf).WithArguments("web.eth1").WithTimeout(2*time.Second).Should(BeEmpty(), "no label without a slot")
+		Consistently(labelOf).WithArguments("web.e2.eth1").WithTimeout(2*time.Second).Should(BeEmpty(), "no label without a slot")
 		Expect(hostOf("web")).To(Equal(h), "the instance runs on without the NIC")
 
 		By("the plugin gaining room")
@@ -1091,14 +1117,14 @@ var _ = Describe("host scheduler", func() {
 			c := interfacesReserved(g, "web")
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(labelOf("web.eth1")).To(Equal(h))
+			g.Expect(labelOf("web.e2.eth1")).To(Equal(h))
 		}).Should(Succeed())
 	})
 
 	It("reserves no NIC slot on a record over its capacity in another dimension (§4.15 N2, §4.16)", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
-		newGrant(newInstance("web", "2", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(newInstance("web", "2", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 
 		By("the host's cpu shrinking below what is allocated: the record is Overcommitted")
@@ -1126,30 +1152,30 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
 		}).Should(Succeed())
-		Consistently(labelOf).WithArguments("web.eth1").WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(labelOf).WithArguments("web.e2.eth1").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		By("the cpu restored")
 		setCPU("2")
-		Eventually(labelOf).WithArguments("web.eth1").Should(Equal(h))
+		Eventually(labelOf).WithArguments("web.e2.eth1").Should(Equal(h))
 	})
 
-	It("labels a grant copy delivered after the binding, and none another instance controls (§4.4)", func() {
+	It("labels a grant copy delivered after the binding (§4.4)", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 
 		By("a second grant copy, delivered later")
-		withVolume(inst, "root", "web.root")
+		withVolume(inst, "root", "web.e2.root")
 		late := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
-				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
-		Expect(pool.Create(ctx, late)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, late)).To(Succeed())
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(pool.Get(ctx, key(late.Name), va)).To(Succeed())
@@ -1157,14 +1183,22 @@ var _ = Describe("host scheduler", func() {
 			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "held for its host in the same write")
 		}).Should(Succeed())
 
-		By("a copy that names the instance but is controlled by another UID")
+	})
+
+	It("labels no grant copy that names the bound instance and is of an earlier one of that name (§4.4)", func() {
+		earlier := newInstance("web", "1", "1Gi")
 		stray := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1", OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: "an-earlier-incarnation", Controller: ptr.To(true),
-			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.eth1"},
+			Spec:       runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: earlier.Name, InstanceUID: earlier.UID, Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
-		Expect(pool.Create(ctx, stray)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, stray)).To(Succeed())
+		Expect(pool.Delete(ctx, earlier)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web.e2"), earlier).Should(Satisfy(apierrors.IsNotFound))
+
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
@@ -1190,11 +1224,11 @@ var _ = Describe("host scheduler", func() {
 	// lets go of the instance.
 	reject := func(name, host string) {
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		Expect(pool.Get(ctx, run(name), inst)).To(Succeed())
 		status := runtimeac.MachineInstanceStatus().WithHost(host).WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonNoFit).
 			WithMessage("no room").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
-		Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status),
+		Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(status),
 			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		letGo(name)
 	}
@@ -1202,10 +1236,10 @@ var _ = Describe("host scheduler", func() {
 	It("never labels a grant copy for a binding a stale cache still shows (the binding invariant)", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
-		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
 		stale := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), stale)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.e2"), stale)).To(Succeed())
 
 		By("the host rejecting it; the only host it had, so it stays unbound")
 		reject("web", h)
@@ -1215,7 +1249,7 @@ var _ = Describe("host scheduler", func() {
 		By("a reconcile whose cache still shows the old binding")
 		r := &hostscheduler.Reconciler{Client: staleInstanceClient{Client: pool, inst: stale}, APIReader: pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 		Expect(err).NotTo(HaveOccurred())
 		Consistently(labelOf).WithArguments(na.Name).WithTimeout(time.Second).Should(BeEmpty(),
 			"a label is set only while its owner is bound to that host")
@@ -1225,18 +1259,16 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-		withVolume(inst, "root", "root")
+		withVolume(inst, "root", "web.e2.root")
 		volume := func(name string) *runtimev1alpha1.VolumeAttachment {
 			va := &runtimev1alpha1.VolumeAttachment{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
-				}}},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + "." + name},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
-					Volume: name, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+					Volume: name, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 			}
-			Expect(pool.Create(ctx, va)).To(Succeed())
+			Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed())
 			return va
 		}
 		held := func(va *runtimev1alpha1.VolumeAttachment) func(Gomega) bool {
@@ -1252,7 +1284,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("the instance's host letting go of it, and the instance going, before the label's write lands")
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
-		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(pool.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(held(root)).Should(BeFalse())
 	})
 
@@ -1260,7 +1292,7 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
 		renew(b)
-		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
 		first := hostOf("web")
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
@@ -1282,14 +1314,14 @@ var _ = Describe("host scheduler", func() {
 	It("takes back a binding whose fields another manager co-owns: the removals are explicit (§4.2 field ownership)", func() {
 		a := newHost("a", "2", "2Gi")
 		renew(a)
-		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(a))
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(a))
 
 		By("another manager applying the very same hostRef and host labels, so it co-owns them")
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		Expect(pool.Apply(ctx, runtimeac.MachineInstance("web", ns.Name).WithUID(inst.UID).
+		Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
+		Expect(pool.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: a}).
 			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(a).WithUID(inst.Spec.HostRef.UID).WithGeneration(inst.Spec.HostRef.Generation))),
 			client.FieldOwner("intruder"))).To(Succeed())
@@ -1298,7 +1330,7 @@ var _ = Describe("host scheduler", func() {
 
 		reject("web", a)
 		Eventually(func(g Gomega) {
-			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e2"), inst)).To(Succeed())
 			g.Expect(inst.Spec.HostRef).To(BeNil())
 			g.Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
 		}).Should(Succeed())
@@ -1314,7 +1346,7 @@ var _ = Describe("host scheduler", func() {
 		a, b := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
 		renew(a)
 		renew(b)
-		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
 		first := hostOf("web")
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
@@ -1341,7 +1373,7 @@ var _ = Describe("host scheduler", func() {
 		renew(a)
 		renew(b)
 		inst := newInstance("web", "1", "1Gi")
-		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
 		first := hostOf("web")
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
@@ -1352,13 +1384,13 @@ var _ = Describe("host scheduler", func() {
 
 		By("a grant copy delivered after the rejection: the binding is not Bound, so it is never labelled")
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
-				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
-		Expect(pool.Create(ctx, va)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed())
 		vaLabel := func() string {
 			got := &runtimev1alpha1.VolumeAttachment{}
 			Expect(pool.Get(ctx, key(va.Name), got)).To(Succeed())
@@ -1392,7 +1424,7 @@ var _ = Describe("host scheduler", func() {
 		renew(a)
 		renew(b)
 		inst := newInstance("web", "1", "1Gi")
-		na := newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		na := newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").ShouldNot(BeEmpty())
 		first := hostOf("web")
 		Eventually(labelOf).WithArguments(na.Name).Should(Equal(first))
@@ -1417,10 +1449,10 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 		Eventually(func() error {
-			if err := pool.Get(ctx, key("web"), inst); err != nil {
+			if err := pool.Get(ctx, key("web.e2"), inst); err != nil {
 				return err
 			}
 			inst.Finalizers = append(inst.Finalizers, "test.ectobase.dev/hold")
@@ -1429,7 +1461,7 @@ var _ = Describe("host scheduler", func() {
 		DeferCleanup(func() {
 			Eventually(func(g Gomega) {
 				cur := &runtimev1alpha1.MachineInstance{}
-				if err := pool.Get(ctx, key("web"), cur); err != nil {
+				if err := pool.Get(ctx, key("web.e2"), cur); err != nil {
 					return
 				}
 				cur.Finalizers = nil
@@ -1443,7 +1475,7 @@ var _ = Describe("host scheduler", func() {
 
 		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config: cellconfig.NewReader(pool).Get}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hostOf("web")).To(Equal(h), "a deleting instance is never unbound")
 	})
@@ -1452,18 +1484,18 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("lost", "2", "2Gi")
 		renew(h)
 		inst := newInstance("web", "1", "1Gi")
-		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		newGrant(inst, 2, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 		// A volume, as the hold on a network grant stays when its Host is deleted.
-		withVolume(inst, "root", "web.root")
+		withVolume(inst, "root", "web.e2.root")
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
-				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
-		Expect(pool.Create(ctx, va)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed())
 		volume := func(g Gomega) *runtimev1alpha1.VolumeAttachment {
 			got := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(pool.Get(ctx, key(va.Name), got)).To(Succeed())

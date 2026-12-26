@@ -595,7 +595,12 @@ func bindEntry(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machi
 // §4.5). A VolumeAttachment labelled for a host needs no slot: it is created
 // unlabelled, and then labelled and held (LabelVolume). Any other grant copy is created as
 // given. obj is updated from the answers.
+//
+// The grant of an execution is made from the assignment's, which comes first (delegateGrant).
 func CreateGrant(ctx context.Context, c client.Client, obj client.Object) error {
+	if err := delegateGrant(ctx, c, obj); err != nil {
+		return err
+	}
 	if va, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok && va.Labels[runtimev1alpha1.LabelHost] != "" {
 		host := runtimev1alpha1.HostReference{Name: va.Labels[runtimev1alpha1.LabelHost], UID: types.UID(va.Annotations[runtimev1alpha1.AnnotationHostUID])}
 		delete(va.Labels, runtimev1alpha1.LabelHost)
@@ -666,23 +671,39 @@ const AnnotationNotLetGo = "test.ectobase.dev/not-let-go"
 // instance and volume grant copy being deleted. One that is not deleted stays
 // held, and so does one with AnnotationNotLetGo.
 //
-// Never use it in a cell that has a computelet: it would hide one that does not
-// let go.
+// An execution's grant that no host holds any more it lets go of altogether, as the
+// provider and then the cell's controllers do (ReleaseGrant).
+//
+// Never use it in a cell that has a computelet, a provider or those controllers: it would
+// hide one that does not let go.
 func LetGoOfDeleted(ctx context.Context, c client.Client) {
 	for ctx.Err() == nil {
-		insts, vols := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}
-		_, _ = c.List(ctx, insts), c.List(ctx, vols)
-		var held []client.Object
+		insts, vols, nets := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
+		_, _, _ = c.List(ctx, insts), c.List(ctx, vols), c.List(ctx, nets)
+		var held, grants []client.Object
 		for i := range insts.Items {
 			held = append(held, &insts.Items[i])
 		}
 		for i := range vols.Items {
 			held = append(held, &vols.Items[i])
+			if vols.Items[i].Spec.AssignmentRef != nil {
+				grants = append(grants, &vols.Items[i])
+			}
+		}
+		for i := range nets.Items {
+			if nets.Items[i].Spec.AssignmentRef != nil {
+				grants = append(grants, &nets.Items[i])
+			}
 		}
 		for _, obj := range held {
 			if _, stays := obj.GetAnnotations()[AnnotationNotLetGo]; !stays && !obj.GetDeletionTimestamp().IsZero() && binding.Holds(obj) {
 				// A failure is tried again with the next list.
 				_ = applyutil.DropFinalizer(ctx, c, c, obj, runtimev1alpha1.FinalizerComputelet)
+			}
+		}
+		for _, obj := range grants {
+			if _, stays := obj.GetAnnotations()[AnnotationNotLetGo]; !stays && !obj.GetDeletionTimestamp().IsZero() && !binding.Holds(obj) {
+				_ = letGoOfGrant(ctx, c, obj)
 			}
 		}
 		select {

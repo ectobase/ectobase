@@ -125,7 +125,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 	}
 
 	// scheduled records when the measurement first saw each instance of
-	// ns HostScheduled=True, by name, from a watch.
+	// ns HostScheduled=True, by its Machine's name, from a watch.
 	var (
 		schedMu   sync.Mutex
 		scheduled = map[string]time.Time{}
@@ -155,13 +155,13 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 					continue
 				}
 				if inst.Spec.HostRef != nil {
-					firstSeen(boundSeen, inst.Name, time.Now())
+					firstSeen(boundSeen, inst.Spec.MachineRef.Name, time.Now())
 				}
 				if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled); c != nil && c.Status == metav1.ConditionTrue {
 					now := time.Now()
 					schedMu.Lock()
-					if _, seen := scheduled[inst.Name]; !seen {
-						scheduled[inst.Name] = now
+					if _, seen := scheduled[inst.Spec.MachineRef.Name]; !seen {
+						scheduled[inst.Spec.MachineRef.Name] = now
 					}
 					schedMu.Unlock()
 				}
@@ -184,9 +184,10 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 					if e.Instance.Namespace != ns {
 						continue
 					}
-					firstSeen(reservedSeen, e.Instance.Name, now)
+					machine := strings.TrimSuffix(e.Instance.Name, testenv.ExecutionName(""))
+					firstSeen(reservedSeen, machine, now)
 					if e.State == runtimev1alpha1.AllocationBound {
-						firstSeen(confirmedSeen, e.Instance.Name, now)
+						firstSeen(confirmedSeen, machine, now)
 					}
 				}
 			}
@@ -199,32 +200,32 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 		return t, ok
 	}
 
-	// place creates an Active instance with one interface eth0 and its
-	// Ready grant copy, as central and the broker deliver them, and returns
+	// place creates the execution of the Machine name with one interface eth0 and its
+	// Ready grant copy, with what they are made from (testenv.CreateExecution), and returns
 	// when its last write (the grant's status) returned: from then on, only
 	// the scheduler works on it.
 	place := func(name, cpu, mem string) time.Time {
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "c-" + cpu, Resources: resources(cpu, mem)},
 				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: testenv.ExecutionName(name) + ".eth0"}},
 			},
 		}
-		Expect(mc.Create(ctx, inst)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, mc, inst)).To(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0", OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: name, UID: inst.UID, Controller: ptr.To(true),
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst.Name + ".eth0", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
-		Expect(mc.Create(ctx, na)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, mc, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 		Expect(mc.Status().Update(ctx, na)).To(Succeed())
 		return time.Now()
@@ -346,18 +347,19 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 	It("fills one host to 512 entries: placement latency at 256 entries, record write latency and size", func() {
 		h := newHosts(1, "1000", "10000Gi")[0]
 		recordWrites := func(n int) {
-			// A probe instance with no pool, which no scheduler places, is
-			// reserved and released on h's record (one update each, the
-			// whole record rewritten), timed around the write alone.
+			// A probe instance, which the scheduler is kept from, is reserved and
+			// released on h's record (one update each, the whole record rewritten),
+			// timed around the write alone.
+			late.hold(true)
+			defer late.hold(false)
 			probe := &runtimev1alpha1.MachineInstance{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("probe%d", n), Labels: map[string]string{runtimev1alpha1.LabelMachineUID: fmt.Sprintf("m-probe%d", n)}},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns},
 				Spec: runtimev1alpha1.MachineInstanceSpec{
 					MachineRef: runtimev1alpha1.MachineReference{Name: fmt.Sprintf("probe%d", n), UID: types.UID(fmt.Sprintf("m-probe%d", n))},
-					Epoch:      1, Role: runtimev1alpha1.RoleActive,
-					Class: runtimev1alpha1.InstanceClass{Name: "c-10m", Resources: resources("10m", "16Mi")},
+					Class:      runtimev1alpha1.InstanceClass{Name: "c-10m", Resources: resources("10m", "16Mi")},
 				},
 			}
-			Expect(mc.Create(ctx, probe)).To(Succeed())
+			Expect(testenv.CreateExecution(ctx, mc, probe)).To(Succeed())
 			// timed writes the record as change makes it, retrying
 			// (untimed) on a conflict with the scheduler's own record
 			// writes; it records the latency of the write that succeeded,
@@ -383,7 +385,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 			for range 20 {
 				timed(func(rec *runtimev1alpha1.HostAllocation) bool {
 					rec.Spec.Entries = append(rec.Spec.Entries, runtimev1alpha1.AllocationEntry{
-						InstanceUID: probe.UID, Epoch: 1, Instance: runtimev1alpha1.AllocationInstance{Namespace: ns, Name: probe.Name},
+						InstanceUID: probe.UID, Epoch: probe.Spec.Epoch, Instance: runtimev1alpha1.AllocationInstance{Namespace: ns, Name: probe.Name},
 						MachineUID: probe.Spec.MachineRef.UID, Resources: probe.Spec.Class.Resources.DeepCopy(),
 						State: runtimev1alpha1.AllocationReserved, ReservedAt: ptr.To(metav1.Now()), InstanceResourceVersion: probe.ResourceVersion,
 					})
@@ -482,8 +484,8 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 			for _, k := range slices.Sorted(maps.Keys(byKey)) {
 				parts = append(parts, fmt.Sprintf("%s %.2f", k, byKey[k]/64))
 			}
-			report("  cell API writes per placement (all clients; the measurement's own are 1 POST machineinstances, 1 POST networkattachments, "+
-				"1 PUT networkattachments/status): %s", strings.Join(parts, ", "))
+			report("  cell API writes per placement (all clients; the measurement's own are 2 POST and 1 PUT machineinstances, 2 PUT machineinstances/status, "+
+				"2 POST networkattachments, 2 PUT networkattachments/status): %s", strings.Join(parts, ", "))
 			etcd := etcdRequests(after, before)
 			parts = parts[:0]
 			total := 0.0
@@ -515,14 +517,14 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 				for w := range work {
 					name := fmt.Sprintf("s%d-%d", w[0], w[1])
 					inst := &runtimev1alpha1.MachineInstance{
-						ObjectMeta: metav1.ObjectMeta{Namespace: ns + "-sweep", Name: name,
-							Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns + "-sweep",
+							Labels: map[string]string{runtimev1alpha1.LabelCell: testCell}},
 						Spec: runtimev1alpha1.MachineInstanceSpec{
 							MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
-							Epoch:      1, Role: runtimev1alpha1.RoleActive,
-							Class:   runtimev1alpha1.InstanceClass{Name: "c-10m", Resources: resources("10m", "16Mi")},
-							CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-							HostRef: &runtimev1alpha1.HostReference{Name: hs[w[0]]},
+							Role:       runtimev1alpha1.RoleExecution,
+							Class:      runtimev1alpha1.InstanceClass{Name: "c-10m", Resources: resources("10m", "16Mi")},
+							CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
+							HostRef:    &runtimev1alpha1.HostReference{Name: hs[w[0]]},
 						},
 					}
 					Expect(testenv.CreateBound(ctx, mc, inst)).To(Succeed())

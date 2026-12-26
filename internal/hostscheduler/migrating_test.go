@@ -5,7 +5,6 @@ package hostscheduler_test
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,17 +59,22 @@ var _ = Describe("host scheduler and migration", func() {
 		return map[string]string{runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: g}
 	}
 
-	// newCopy creates an instance copy of the Machine web at epoch on this
-	// spec's pool, in role, bound to host when it is not empty, with no grant.
-	newCopy := func(epoch int64, role runtimev1alpha1.Role, host string, mutate func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
+	hostOf := func(name string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := pool.Get(ctx, key(name), inst); err != nil || inst.Spec.HostRef == nil {
+			return ""
+		}
+		return inst.Spec.HostRef.Name
+	}
+	// newExecution creates the execution of the Machine web at epoch on this spec's pool,
+	// with no grant. It waits until the scheduler bound it to host, if that is not empty.
+	newExecution := func(epoch int64, host string, mutate func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: fmt.Sprintf("web.e%d", epoch), Labels: map[string]string{
-				runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-web",
-			}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-web")},
 				Epoch:      epoch,
-				Role:       role,
 				Power:      runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
@@ -79,21 +83,26 @@ var _ = Describe("host scheduler and migration", func() {
 			},
 		}
 		if host != "" {
-			inst.Labels[runtimev1alpha1.LabelHost] = host
-			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"}
+			inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: host}
 		}
 		if mutate != nil {
 			mutate(inst)
 		}
-		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())
+		Expect(testenv.CreateExecution(ctx, pool, inst)).To(Succeed())
+		if host != "" {
+			Eventually(hostOf).WithArguments(inst.Name).Should(Equal(host))
+		}
 		return inst
 	}
-	hostOf := func(name string) string {
-		inst := &runtimev1alpha1.MachineInstance{}
-		if err := pool.Get(ctx, key(name), inst); err != nil || inst.Spec.HostRef == nil {
-			return ""
-		}
-		return inst.Spec.HostRef.Name
+	// newTarget creates the target of a live migration of web.e2 out of the group g1, as
+	// the cell does: it holds a place, which is all that it is placed for.
+	newTarget := func() *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		return newExecution(3, "", func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role, i.Spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, "g1"
+			i.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
+			i.Spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+		})
 	}
 	noFit := func(g Gomega, name string) string {
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -114,23 +123,23 @@ var _ = Describe("host scheduler and migration", func() {
 		src := newHost("src", group("g1"), false)
 		newHost("other-group", group("g2"), false)
 		newHost("not-live", map[string]string{runtimev1alpha1.LabelMigrationGroup: "g1"}, false)
-		newCopy(1, runtimev1alpha1.RoleActive, src, nil)
-		newCopy(2, runtimev1alpha1.RoleMigrationTarget, "", func(i *runtimev1alpha1.MachineInstance) { i.Spec.MigrationGroup = "g1" })
+		newExecution(2, src, nil)
+		newTarget()
 
-		Eventually(func(g Gomega) { g.Expect(noFit(g, "web.e2")).To(ContainSubstring(`migration group "g1"`)) }).Should(Succeed())
-		Consistently(hostOf).WithArguments("web.e2").WithTimeout(2*time.Second).Should(BeEmpty(), "the source's own host is of the group, but holds the source")
+		Eventually(func(g Gomega) { g.Expect(noFit(g, "web.e3")).To(ContainSubstring(`migration group "g1"`)) }).Should(Succeed())
+		Consistently(hostOf).WithArguments("web.e3").WithTimeout(2*time.Second).Should(BeEmpty(), "the source's own host is of the group, but holds the source")
 
 		By("adding a host of the group")
 		same := newHost("same-group", group("g1"), false)
-		Eventually(hostOf).WithArguments("web.e2").Should(Equal(same))
+		Eventually(hostOf).WithArguments("web.e3").Should(Equal(same))
 	})
 
 	It("holds both copies' entries for the whole migration: the source's on its host, the target's on its own, reserved before its bind (design §4.7)", func() {
 		src := newHost("src", group("g1"), false)
 		dst := newHost("dst", group("g1"), false)
-		source := newCopy(1, runtimev1alpha1.RoleActive, src, nil)
-		target := newCopy(2, runtimev1alpha1.RoleMigrationTarget, "", func(i *runtimev1alpha1.MachineInstance) { i.Spec.MigrationGroup = "g1" })
-		Eventually(hostOf).WithArguments("web.e2").Should(Equal(dst))
+		source := newExecution(2, src, nil)
+		target := newTarget()
+		Eventually(hostOf).WithArguments("web.e3").Should(Equal(dst))
 
 		entry := func(g Gomega, host string, inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.AllocationState {
 			rec := &runtimev1alpha1.HostAllocation{}
@@ -153,24 +162,24 @@ var _ = Describe("host scheduler and migration", func() {
 	It("prefers the host an offline migration's hint names, and binds elsewhere when the hint names no host", func() {
 		a := newHost("a", nil, false)
 		b := newHost("b", nil, false)
-		newCopy(1, runtimev1alpha1.RoleActive, "", func(i *runtimev1alpha1.MachineInstance) {
+		newExecution(2, "", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: b}
 		})
-		Eventually(hostOf).WithArguments("web.e1").Should(Equal(b), "preferred over a, which bin-packing would pick")
+		Eventually(hostOf).WithArguments("web.e2").Should(Equal(b), "preferred over a, which bin-packing would pick")
 
-		newCopy(2, runtimev1alpha1.RoleActive, "", func(i *runtimev1alpha1.MachineInstance) {
+		newExecution(4, "", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "nowhere"}
 		})
-		Eventually(hostOf).WithArguments("web.e2").Should(Equal(a), "a hint naming no host strands nothing")
+		Eventually(hostOf).WithArguments("web.e4").Should(Equal(a), "a hint naming no host strands nothing")
 	})
 
 	It("binds nothing new to a draining host", func() {
 		newHost("draining", nil, true)
-		newCopy(1, runtimev1alpha1.RoleActive, "", nil)
-		Eventually(func(g Gomega) { noFit(g, "web.e1") }).Should(Succeed())
-		Consistently(hostOf).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeEmpty())
+		newExecution(2, "", nil)
+		Eventually(func(g Gomega) { noFit(g, "web.e2") }).Should(Succeed())
+		Consistently(hostOf).WithArguments("web.e2").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		open := newHost("open", nil, false)
-		Eventually(hostOf).WithArguments("web.e1").Should(Equal(open))
+		Eventually(hostOf).WithArguments("web.e2").Should(Equal(open))
 	})
 })
