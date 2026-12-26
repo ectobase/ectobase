@@ -147,13 +147,13 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 			releaseMachine(m, pair)
 			Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 			Expect(backend.Exclusions(string(vol.UID))).To(BeEmpty(), name)
-			Expect(backend.FencedUpTo(string(vol.UID))).To(BeZero(), name)
+			expectNoRunFenced(backend, vol)
 
 			// The next holder takes the Volume without waiting for anything.
 			next := waitRunning(machineWith(ns, name+"-next", "small", vol, selector), 1)
 			releaseMachine(next, pair)
 			Expect(backend.Exclusions(string(vol.UID))).To(BeEmpty(), name)
-			Expect(backend.FencedUpTo(string(vol.UID))).To(BeZero(), name)
+			expectNoRunFenced(backend, vol)
 			deleteVolume(vol)
 		}
 		for _, c := range []client.Client{central, inCell} {

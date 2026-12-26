@@ -19,6 +19,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -206,8 +207,8 @@ func (h *history) expectNoFence(m *computev1alpha1.Machine, epoch int64) {
 
 // expectNothingFenced checks that nothing of m, whose runs so far are those up to n in
 // the golden cell, was ever fenced, that neither backend was asked for a Fence, of vol,
-// m's volume, or of an interface of m, and that nobody is excluded from vol: a
-// planned move leaves nothing behind.
+// m's volume (expectNoRunFenced), or of an interface of m, and that nobody is excluded
+// from vol: a planned move leaves nothing behind.
 func expectNothingFenced(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, n int64) {
 	GinkgoHelper()
 	past.expectNoFence(m, 1)
@@ -215,6 +216,25 @@ func expectNothingFenced(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume
 		pastInCell.expectNoFence(m, runEpoch(i))
 	}
 	Expect(network.Fenced()).NotTo(ContainElement(HaveField("Subject.MachineId", string(m.UID))), "the network backend was asked to fence the Machine")
-	Expect(storage.Backend.FencedUpTo(string(vol.UID))).To(BeZero(), "the backend was asked to fence the volume")
+	expectNoRunFenced(storage.Backend, vol)
 	Expect(storage.Backend.Exclusions(string(vol.UID))).To(BeEmpty(), "the backend excludes a client of the volume")
+}
+
+// expectNoRunFenced checks that the epochs of vol that backend takes no more end with a
+// whole range that central gave a cell, and that no grant in central is of one of them. The
+// release of a range ends it at the backend up to its last epoch, and the backend refuses
+// that while a client is left (EndedDelegation). The Fence of a run ends within the range.
+// Central's Fence of a range ends with it too: that there was none is for the caller to
+// check, as is that nobody is excluded.
+func expectNoRunFenced(backend *fake.VolumeRuntime, vol *storagev1alpha1.Volume) {
+	GinkgoHelper()
+	over := backend.FencedUpTo(string(vol.UID))
+	Expect(over%(1+runtimev1alpha1.DelegatedEpochs)).To(BeZero(), "the backend was asked to fence Volume %s up to epoch %d, within a range", vol.Name, over)
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	Expect(central.List(context.Background(), grants, client.InNamespace(vol.Namespace), client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)})).To(Succeed())
+	for _, g := range grants.Items {
+		if g.DeletionTimestamp.IsZero() {
+			Expect(g.Spec.Epoch).To(BeNumerically(">", over), "the backend takes no epoch of grant %s any more", g.Name)
+		}
+	}
 }

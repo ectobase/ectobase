@@ -38,7 +38,8 @@ var _ = Describe("Volume handover", func() {
 
 	// newMachine creates a Machine of class small, without interfaces, that
 	// boots from a Volume of its own and has the volume data naming the Volume
-	// volume, and one named as its Volume for each of more.
+	// volume, and one named as its Volume for each of more. It goes with the spec: one that a
+	// failed spec left would take the room of the next ones.
 	newMachine := func(name, volume string, more ...string) *computev1alpha1.Machine {
 		boot := dataVolume(teststorage.NewVolume(ctx, central, ns.Name, ownVolume(name)).Name)
 		boot.Name = "boot"
@@ -46,7 +47,15 @@ var _ = Describe("Volume handover", func() {
 		for _, v := range more {
 			volumes = append(volumes, computev1alpha1.MachineVolume{Name: v, VolumeRef: &computev1alpha1.LocalObjectReference{Name: v}})
 		}
-		return createMachineOn(ns.Name, name, "small", "", goldenOnly, volumes...)
+		m := createMachineOn(ns.Name, name, "small", "", goldenOnly, volumes...)
+		DeferCleanup(func() { releaseMachine(m, hosts) })
+		return m
+	}
+	// newVolume creates a Volume that goes with the spec, after the Machines made since.
+	newVolume := func(name string) *storagev1alpha1.Volume {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, name)
+		DeferCleanup(deleteVolume, vol)
+		return vol
 	}
 
 	expectRunning := func(m *computev1alpha1.Machine) {
@@ -159,7 +168,7 @@ var _ = Describe("Volume handover", func() {
 	})
 
 	It("hot-unplugs a Volume removed from a running Machine before the next Machine runs on it", func() {
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "shared")
+		vol := newVolume("shared")
 		a := newMachine("a", vol.Name)
 		expectRunning(a)
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
@@ -190,9 +199,9 @@ var _ = Describe("Volume handover", func() {
 	// keep a volume of that name, and the guest is to run on.
 	DescribeTable("takes one volume from a running Machine, which runs on with the others, and gives it the next",
 		func(leave func(change func(func(*computev1alpha1.Machine))), next string) {
-			vol := teststorage.NewVolume(ctx, central, ns.Name, "shared")
-			logs := teststorage.NewVolume(ctx, central, ns.Name, "logs")
-			other := teststorage.NewVolume(ctx, central, ns.Name, "other")
+			vol := newVolume("shared")
+			logs := newVolume("logs")
+			other := newVolume("other")
 			a := newMachine("a", vol.Name, logs.Name)
 			expectRunning(a)
 			h := hostOf(a)
@@ -260,7 +269,7 @@ var _ = Describe("Volume handover", func() {
 	// It returns them with the Volume, a's host, and its client there.
 	handedOver := func() (vol *storagev1alpha1.Volume, a, b *computev1alpha1.Machine, hostA *fakeHost, clientA string) {
 		GinkgoHelper()
-		vol = teststorage.NewVolume(ctx, central, ns.Name, "handed")
+		vol = newVolume("handed")
 		a = newMachine("a", vol.Name)
 		expectRunning(a)
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
