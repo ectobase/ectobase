@@ -82,11 +82,12 @@ var _ = Describe("a recreated cell's providers", func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 		grant := func(machine, plugin string, ref *runtimev1alpha1.CellObjectReference) {
 			inst := machine + ".e1"
-			uid := testenv.EnsureInstance(ctx, central, ns.Name, inst, ref)
+			uid := testenv.NewAssignment(ctx, central, ns.Name, inst, ref, runtimev1alpha1.DelegatedSubjects{
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []string{"eth0"}}}})
 			Expect(central.Create(ctx, &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst + ".eth0"},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, InstanceName: inst, InstanceUID: uid,
-					Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: ref},
+					Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: ref, Delegation: testenv.DelegatedRange(1)},
 			})).To(Succeed())
 		}
 		grant("mine", "mine-c3", &runtimev1alpha1.CellObjectReference{Name: cell.Name, UID: cell.UID})

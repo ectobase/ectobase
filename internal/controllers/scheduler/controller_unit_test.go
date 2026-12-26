@@ -35,7 +35,7 @@ func TestGrantOnOtherCellIsReported(t *testing.T) {
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
 			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
+			Role:       runtimev1alpha1.RoleAssignment,
 			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 			CellRef:    &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"},
@@ -142,7 +142,7 @@ func freshInstance() (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.Network
 		Spec: runtimev1alpha1.MachineInstanceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
 			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
+			Role:       runtimev1alpha1.RoleAssignment,
 			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 		},
@@ -341,7 +341,8 @@ func TestTheCellThatAskedIsNotAsked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			held, _ := freshInstance()
 			labels := map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}
-			held.Labels, held.Spec.MachineRef.UID, held.Spec.Epoch, held.Spec.Reservation = labels, "m1", 9, &runtimev1alpha1.InstanceReservation{}
+			held.Labels, held.Spec.MachineRef.UID, held.Spec.Epoch = labels, "m1", 9
+			held.Spec.Role, held.Spec.Reservation = runtimev1alpha1.RoleReservation, &runtimev1alpha1.InstanceReservation{}
 			held.Spec.Interfaces = nil
 			a := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: "i-a", Labels: labels},
 				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: held.Spec.MachineRef, Epoch: 1, Role: runtimev1alpha1.RoleAssignment, Class: held.Spec.Class,
@@ -377,12 +378,12 @@ func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 		placed   bool
 	}{
 		"not delegated":                    {runtimev1alpha1.RoleActive, false, nil, true},
+		"holds a place, but not delegated": {runtimev1alpha1.RoleActive, true, nil, true},
 		"delegated, nobody serves":         {runtimev1alpha1.RoleAssignment, false, nil, false},
 		"delegated, only the plugin":       {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn}, false},
 		"delegated, both":                  {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
 		"holds a place, only the pool":     {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{ssd}, false},
 		"holds a place, both":              {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
-		"holds a place, but not delegated": {runtimev1alpha1.RoleActive, true, nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inst, na := freshInstance()

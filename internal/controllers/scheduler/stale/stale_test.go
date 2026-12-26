@@ -6,6 +6,7 @@ package stale_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -45,27 +46,32 @@ var _ = Describe("scheduler under a stale cache", func() {
 		return &runtimev1alpha1.CellObjectReference{Name: cellName(name), UID: cellUIDs[name]}
 	}
 
+	// serving is the provider of the grants, which serves every cell here.
+	serving := computeac.CellServingProvider().WithKind(string(runtimev1alpha1.ProviderNetworkPlugin)).WithName("evpn")
+
 	// newCell creates a cell labeled for this spec and reports its capacity for class "small".
 	newCell := func(name string, allocatable int64) {
 		p := testenv.CreatePlaceableCell(ctx, k8sClient, cellName(name), map[string]string{"test": ns.Name})
 		cellUIDs[name] = p.UID
 		status := computeac.ComputeCell(p.Name).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()))
+			computeac.CellClassStatus().WithName("small").WithAllocatable(allocatable).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile()).
+			WithServingProviders(serving))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 	}
 
-	// newInstance creates an instance of class "small" restricted to this spec's
+	// newInstance creates an assignment (<machine>.e1) of class "small" restricted to this spec's
 	// cells, with one interface whose grant is Constrained. A non-empty cell
 	// pre-places the instance; a non-empty grantCell pre-sets the grant's
 	// cellRef. The instance comes first: a grant names its UID.
 	newInstance := func(name, cell, grantCell string) *runtimev1alpha1.MachineInstance {
 		grantName := name + ".eth0"
 		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Finalizers: []string{runtimev1alpha1.FinalizerDelegation}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef:   runtimev1alpha1.MachineReference{Name: name},
+				MachineRef:   runtimev1alpha1.MachineReference{Name: strings.TrimSuffix(name, ".e1")},
 				Epoch:        1,
-				Role:         runtimev1alpha1.RoleActive,
+				Role:         runtimev1alpha1.RoleAssignment,
+				Delegation:   testenv.DelegatedRange(1),
 				Class:        runtimev1alpha1.InstanceClass{Name: "small"},
 				CellSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
 				Interfaces:   []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: grantName}},
@@ -75,11 +81,15 @@ var _ = Describe("scheduler under a stale cache", func() {
 			inst.Spec.CellRef = cellRef(cell)
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		inst.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing, Subjects: &runtimev1alpha1.DelegatedSubjects{
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}}
+		Expect(k8sClient.Status().Update(ctx, inst)).To(Succeed())
 
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: grantName},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				Delegation: inst.Spec.Delegation,
 			},
 		}
 		if grantCell != "" {
@@ -135,25 +145,25 @@ var _ = Describe("scheduler under a stale cache", func() {
 
 	It("keeps a placement and Scheduled=True when the cache has not seen the cellRef yet", func() {
 		newCell("a", 1)
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		reader.Freeze(inst)
 
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
 
 		By("reconciling again before the cache shows the placement")
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
-		Expect(grantCell("web.eth0")).To(Equal(cellName("a")))
-		c := scheduled("web")
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
+		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")))
+		c := scheduled("web.e1")
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
 
 		By("reconciling once the cache has caught up")
 		reader.Thaw()
-		Expect(reconcile("web")).To(Succeed())
-		c = scheduled("web")
+		Expect(reconcile("web.e1")).To(Succeed())
+		c = scheduled("web.e1")
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonScheduled))
@@ -162,142 +172,143 @@ var _ = Describe("scheduler under a stale cache", func() {
 	It("does not move a placement when the cache has not seen the cellRef yet", func() {
 		newCell("a", 2)
 		newCell("b", 2)
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		reader.Freeze(inst)
 
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
 
 		By("reconciling again before the cache shows the placement")
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
-		Expect(grantCell("web.eth0")).To(Equal(cellName("a")))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
+		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")))
 	})
 
 	It("keeps a placement sticky across a new reconciler with a stale cache", func() {
 		newCell("a", 1)
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		na := &runtimev1alpha1.NetworkAttachment{}
-		Expect(k8sClient.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 		reader.Freeze(inst)
 		reader.Freeze(na)
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
 
 		By("reconciling with a scheduler that has no assumption, a stale cache, and only cell b with room")
 		status := computeac.ComputeCell(cellName("a")).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("small").WithAllocatable(0).WithAllocated(1)).WithNetworkProfiles(testenv.EvpnProfile()))
+			computeac.CellClassStatus().WithName("small").WithAllocatable(0).WithAllocated(1)).WithNetworkProfiles(testenv.EvpnProfile()).
+			WithServingProviders(serving))
 		Expect(k8sClient.Status().Apply(ctx, status, client.FieldOwner("test-cell"), client.ForceOwnership)).To(Succeed())
 		newCell("b", 1)
 		r = &scheduler.Reconciler{Client: reader}
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the conflict of the stale placement is retried")
-		Expect(instanceCell("web")).To(Equal(cellName("a")), "placement is sticky")
-		Expect(grantCell("web.eth0")).To(Equal(cellName("a")), "a grant does not move either")
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")), "placement is sticky")
+		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")), "a grant does not move either")
 
 		By("reconciling once the cache has caught up")
 		reader.Thaw()
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
-		Expect(grantCell("web.eth0")).To(Equal(cellName("a")))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
+		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")))
 	})
 
 	It("commits the instance before any grant, with its placement time", func() {
 		newCell("a", 2)
-		newInstance("web", "", "")
+		newInstance("web.e1", "", "")
 		var order []string
 		at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 		r = &scheduler.Reconciler{Client: &orderRecorder{Client: k8sClient, order: &order}, Now: func() time.Time { return at }}
-		Expect(reconcile("web")).To(Succeed())
+		Expect(reconcile("web.e1")).To(Succeed())
 		Expect(order).To(Equal([]string{"MachineInstance", "NetworkAttachment"}), "the instance's cellRef is the commit point and comes first")
-		Expect(instance("web").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
-		Expect(instanceCell("web")).To(Equal(cellName("a")))
-		Expect(grantCell("web.eth0")).To(Equal(cellName("a")))
+		Expect(instance("web.e1").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")))
+		Expect(grantCell("web.e1.eth0")).To(Equal(cellName("a")))
 
 		By("a re-applied placement keeps the commit's time")
 		r = &scheduler.Reconciler{Client: k8sClient, Now: func() time.Time { return at.Add(time.Hour) }}
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instance("web").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instance("web.e1").Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationPlacedAt, "2026-12-18T10:00:00Z"))
 	})
 
 	It("resumes an interrupted placement on the committed cell after a failover, counting it at the commit", func() {
 		newCell("a", 1)
 		newCell("b", 1)
-		newInstance("web", "", "")
+		newInstance("web.e1", "", "")
 
 		By("a scheduler that commits the instance and dies before any grant is assigned")
 		r = &scheduler.Reconciler{Client: &failingGrantApplies{Client: k8sClient}}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e1")})
 		Expect(err).To(HaveOccurred())
-		committed := instanceCell("web")
+		committed := instanceCell("web.e1")
 		Expect(committed).NotTo(BeEmpty(), "the instance is committed")
-		Expect(grantCell("web.eth0")).To(BeEmpty(), "no grant is assigned yet")
+		Expect(grantCell("web.e1.eth0")).To(BeEmpty(), "no grant is assigned yet")
 
 		By("a new leader, without the old one's assumptions: the committed cell's only slot is taken")
 		other := cellName("a")
 		if committed == other {
 			other = cellName("b")
 		}
-		newInstance("db", "", "")
+		newInstance("db.e1", "", "")
 		r = &scheduler.Reconciler{Client: k8sClient}
-		Expect(reconcile("db")).To(Succeed())
-		Expect(instanceCell("db")).To(Equal(other), "capacity was counted at the commit, not at Scheduled")
+		Expect(reconcile("db.e1")).To(Succeed())
+		Expect(instanceCell("db.e1")).To(Equal(other), "capacity was counted at the commit, not at Scheduled")
 
 		By("the interrupted placement resumes on its committed cell")
-		Expect(reconcile("web")).To(Succeed())
-		Expect(instanceCell("web")).To(Equal(committed))
-		Expect(grantCell("web.eth0")).To(Equal(committed), "the grant follows the commit; it never moves")
-		c := scheduled("web")
+		Expect(reconcile("web.e1")).To(Succeed())
+		Expect(instanceCell("web.e1")).To(Equal(committed))
+		Expect(grantCell("web.e1.eth0")).To(Equal(committed), "the grant follows the commit; it never moves")
+		c := scheduled("web.e1")
 		Expect(c).NotTo(BeNil())
 		Expect(c.Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("does not recreate an instance deleted while the cache still shows it", func() {
 		newCell("a", 1)
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		reader.Freeze(inst)
-		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		Expect(testenv.EndAssignment(ctx, k8sClient, inst)).To(Succeed())
 
-		Expect(reconcile("web")).To(Succeed())
-		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(reconcile("web.e1")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
 	})
 
 	It("does not recreate a grant deleted while the cache still shows it", func() {
 		newCell("a", 1)
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		na := &runtimev1alpha1.NetworkAttachment{}
-		Expect(k8sClient.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 		reader.Freeze(inst)
 		reader.Freeze(na)
 		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
 
-		Expect(reconcile("web")).To(Succeed())
-		err := k8sClient.Get(ctx, key("web.eth0"), &runtimev1alpha1.NetworkAttachment{})
+		Expect(reconcile("web.e1")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
-		Expect(instanceCell("web")).To(Equal(cellName("a")), "the instance is committed first; its grant is gone and no grant is recreated")
+		Expect(instanceCell("web.e1")).To(Equal(cellName("a")), "the instance is committed first; its grant is gone and no grant is recreated")
 	})
 
 	It("does not recreate an instance through its status when it was deleted", func() {
 		// No cell fits, so the reconcile only writes the Unschedulable condition.
-		inst := newInstance("web", "", "")
+		inst := newInstance("web.e1", "", "")
 		reader.Freeze(inst)
-		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		Expect(testenv.EndAssignment(ctx, k8sClient, inst)).To(Succeed())
 
-		Expect(reconcile("web")).To(Succeed())
-		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(reconcile("web.e1")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
 	})
 
 	It("does not recreate a placed instance through its status when it was deleted", func() {
 		newCell("a", 1)
-		inst := newInstance("web", "a", "a")
+		inst := newInstance("web.e1", "a", "a")
 		reader.Freeze(inst)
-		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		Expect(testenv.EndAssignment(ctx, k8sClient, inst)).To(Succeed())
 
-		Expect(reconcile("web")).To(Succeed())
-		err := k8sClient.Get(ctx, key("web"), &runtimev1alpha1.MachineInstance{})
+		Expect(reconcile("web.e1")).To(Succeed())
+		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected NotFound, got %v", err)
 	})
 })

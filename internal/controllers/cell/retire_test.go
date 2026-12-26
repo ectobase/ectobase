@@ -18,6 +18,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -151,7 +152,7 @@ func placedWith(ctx context.Context, name string, uid types.UID, labels map[stri
 	inst := &runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: labels},
 		Spec: runtimev1alpha1.MachineInstanceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1, Role: runtimev1alpha1.RoleActive,
+			MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1, Role: runtimev1alpha1.RoleAssignment, Delegation: testenv.DelegatedRange(1),
 			Class: runtimev1alpha1.InstanceClass{Name: "small"}, CellRef: &runtimev1alpha1.CellObjectReference{Name: name, UID: uid},
 		},
 	}
