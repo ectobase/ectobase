@@ -5,6 +5,7 @@ package scenarios
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
@@ -53,6 +55,9 @@ func TestBooks(t *testing.T) {
 		"a part that was not there before": {
 			now:  []sim.Holdings{{Part: "another", Attachments: []string{"new"}}},
 			held: "another holds [new]"},
+		"a cell's range at the backend": {
+			now:  []sim.Holdings{{Part: backend, Attachments: []string{"old"}, Blocks: []string{"earlier"}, Blocked: 2, Delegations: []string{"vm for cell one"}}},
+			held: `the backend of storage still delegates ["vm for cell one"]`},
 		"a block": {
 			now:    []sim.Holdings{{Part: backend, Blocks: []string{"earlier", "now"}, Blocked: 3}},
 			cutOff: `made 1 blocks, and keep ["the backend of storage: now"]`},
@@ -143,6 +148,7 @@ func TestLeaks(t *testing.T) {
 	})
 	t.Run("the objects of the moment", func(t *testing.T) {
 		t.Setenv(logs.Dir, t.TempDir())
+		var credential []byte
 		r := scenario("fails", "", func(ctx context.Context, w *world) error {
 			if err := w.volume(ctx, "disk"); err != nil {
 				return err
@@ -154,17 +160,51 @@ func TestLeaks(t *testing.T) {
 			if err := w.holds(ctx, vm, "disk", 1); err != nil {
 				return err
 			}
+			c, run, err := w.executionOf(ctx, vm)
+			if err != nil {
+				return err
+			}
+			grant := &runtimev1alpha1.VolumeAttachment{}
+			if err := c.api.Get(ctx, w.key(run+"."+volumeName), grant); err != nil {
+				return err
+			}
+			if a := grant.Status.Authorization; a != nil {
+				credential = a.Credential
+			}
 			return errors.New("on purpose")
 		}).Check(t.Context(), env, Fixture{})
-		b, err := os.ReadFile(filepath.Join(r.Kept, "central.yaml"))
-		if r.Outcome != Fail || err != nil {
-			t.Fatalf("%+v: %v", r, err)
+		if r.Outcome != Fail || !strings.HasPrefix(r.Reason, "on purpose") || len(credential) == 0 {
+			t.Fatalf("%+v; a credential of %d bytes", r, len(credential))
 		}
-		// The Machine is deleted when Check returns.
-		for _, want := range []string{"kind: Machine\n", "kind: VolumeAttachment\n", "credential: left out\n", "kind: Lease\n"} {
-			if !strings.Contains(string(b), want) {
-				t.Errorf("central.yaml is without %q", want)
+		kept := map[string]string{}
+		files, err := os.ReadDir(r.Kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(filepath.Join(r.Kept, f.Name()))
+			if err != nil {
+				t.Fatal(err)
 			}
+			kept[f.Name()] = string(b)
+			if strings.Contains(string(b), string(credential)) || strings.Contains(string(b), base64.StdEncoding.EncodeToString(credential)) {
+				t.Errorf("%s has the credential of the disk", f.Name())
+			}
+		}
+		// The Machine is deleted when Check returns. The credential is on the grant of its run,
+		// which is in the cell alone.
+		for file, want := range map[string][]string{
+			"central.yaml": {"kind: Machine\n", "kind: VolumeAttachment\n", "kind: Lease\n"},
+			"cell-1.yaml":  {"kind: VolumeAttachment\n", "credential: left out\n"},
+		} {
+			for _, s := range want {
+				if !strings.Contains(kept[file], s) {
+					t.Errorf("%s is without %q", file, s)
+				}
+			}
+		}
+		if strings.Contains(kept["central.yaml"], "credential:") {
+			t.Error("central.yaml has a credential")
 		}
 	})
 	t.Run("a Fence that came and went", func(t *testing.T) {
@@ -224,9 +264,12 @@ func TestLeaks(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("a grant at a backend", func(t *testing.T) {
-		// The grant's finalizer goes without the provider, so the backend is never told.
-		fails(t, []string{"the backend of fake.network.ectobase.dev holds ["}, func(ctx context.Context, w *world) error {
+	// unheard is a scenario that deletes a VM while the provider of its network is away. The
+	// provider's finalizer goes off its grants in the APIs of in, which says that the backend
+	// holds nothing. Nobody asks the provider for these again, so the backend is never told.
+	// (Without all of its finalizers central makes the grant anew, to have the range ended.)
+	unheard := func(in func(w *world) []client.Client) func(context.Context, *world) error {
+		return func(ctx context.Context, w *world) error {
 			w.patience = 20 * time.Second
 			m := w.machine("vm", w.cells)
 			if err := w.create(ctx, m); err != nil {
@@ -244,23 +287,36 @@ func TestLeaks(t *testing.T) {
 			if err := w.central.Delete(ctx, m); err != nil {
 				return err
 			}
-			return w.await(ctx, "the grant is gone", func() error {
-				for _, api := range []client.Client{w.central, w.cells[0].api} {
+			return w.await(ctx, "the grants are gone", func() error {
+				var left []error
+				for _, api := range in(w) {
 					grants := &runtimev1alpha1.NetworkAttachmentList{}
 					if err := api.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
 						return err
 					}
 					for i := range grants.Items {
-						if g := &grants.Items[i]; !g.DeletionTimestamp.IsZero() {
-							if err := api.Patch(ctx, g, client.RawPatch(mergePatch, []byte(`{"metadata":{"finalizers":null}}`))); client.IgnoreNotFound(err) != nil {
+						g := &grants.Items[i]
+						left = append(left, errors.New(line(g)))
+						was := g.DeepCopy()
+						if !g.DeletionTimestamp.IsZero() && controllerutil.RemoveFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider) {
+							if err := api.Patch(ctx, g, client.MergeFromWithOptions(was, client.MergeFromWithOptimisticLock{})); client.IgnoreNotFound(err) != nil {
 								return err
 							}
 						}
 					}
 				}
-				return isGone(ctx, w.central, w.key("vm.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
+				return errors.Join(left...)
 			})
-		})
+		}
+	}
+	const network = "the backend of fake.network.ectobase.dev "
+	t.Run("a grant at a backend", func(t *testing.T) {
+		// Of the run, and of the assignment: its end would take the run's along.
+		fails(t, []string{network + "holds [", network + "still delegates ["}, unheard(func(w *world) []client.Client { return []client.Client{w.central, w.cells[0].api} }))
+	})
+	t.Run("a cell's range at a backend", func(t *testing.T) {
+		// The provider is told of the run's end once it is back.
+		fails(t, []string{network + "still delegates ["}, unheard(func(w *world) []client.Client { return []client.Client{w.central} }))
 	})
 	t.Run("a provider under test", func(t *testing.T) {
 		// Its class is the simulated one's: only what it says of itself counts here.

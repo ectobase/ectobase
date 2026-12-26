@@ -200,7 +200,8 @@ func (w *world) goesLiveTo(ctx context.Context, m *computev1alpha1.Machine, to *
 	if allowed == nil {
 		return w.moveTo(ctx, m, to, computev1alpha1.MigrationModeLive)
 	}
-	epoch, done := m.Status.Epoch, make(chan error, 1)
+	// The epoch after the range of the cell that has the Machine: it only holds the place.
+	epoch, target, done := m.Status.Epoch, copyName(m.Name, w.afterRange(m, false)), make(chan error, 1)
 	begin, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -217,7 +218,6 @@ func (w *world) goesLiveTo(ctx context.Context, m *computev1alpha1.Machine, to *
 			}); err != nil {
 				return err
 			}
-			target := copyName(m.Name, epoch+1)
 			if err := w.await(begin, "central does not place "+target+", as "+to.Name()+" is not Trusted", func() error {
 				inst := &runtimev1alpha1.MachineInstance{}
 				if err := w.central.Get(begin, w.key(target), inst); err != nil {
