@@ -700,11 +700,12 @@ healthy:
 - The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)). A
   restart of the host does as well.
 
-A Volume that is being deleted has no grant left that could say this. If its
-backend still has a holder, the Volume stays, with `Ready=False/InUse` and the
-backend's message, and the volume provider tries again. No Machine can use the
-Volume any more, so core has no order that cuts the holder off: free it at the
-backend.
+A Volume that is deleted while a Machine has it stays until that Machine lets it go,
+with `Ready=False/InUse` and the Machine's name. After that no grant is left that could
+say who still has it. If the backend has a holder even then, the Volume stays, with the
+same reason and the backend's message, and the volume provider tries again. No Machine
+can use the Volume any more, so core has no order that cuts the holder off: free it at
+the backend.
 
 A Machine that central has not placed yet shows an outage of the storage in
 `VolumesReady=False` instead, naming the volume and the VolumePool:
@@ -717,6 +718,21 @@ A Machine that central has not placed yet shows an outage of the storage in
 The Machine then goes on by itself. A Volume created during the outage is
 placed on no pool until one is Ready: its own `Scheduled=False` says so, and
 the Machine can name no pool.
+
+### A volume that another Machine has
+
+A Volume is one Machine's at a time. `status.holder` names it, and
+`kubectl get volumes` shows it. The Machine keeps the Volume while it is powered off,
+and when it moves. It lets it go once it is deleted, or no longer names the Volume, and
+its host and the backend are done.
+
+Another Machine that names the Volume meanwhile says `VolumesReady=False/VolumeInUse`,
+with the holder's name, and starts by itself once the Volume is free. With "(releasing
+it)" the holder is on its way out; if that takes long, see
+[above](#a-volume-that-its-last-host-did-not-let-go-of).
+
+Two Machines of which each has the disk that the other one wants wait for each other
+until you take one of the disks off its Machine.
 
 ### A plugin that lost its state
 
