@@ -446,11 +446,12 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 	if err != nil {
 		return nil, false, checkFailed(host, fmt.Errorf("reading host %s: %w", host, err))
 	}
+	// NotFound, as for an existing object out of scope: a create by apply must
+	// not tell the host whether the name exists.
+	absent := apierrors.NewNotFound(s.DefaultQualifiedResource, name)
 	guardCreate := func(ctx context.Context, obj runtime.Object) error {
 		if s.kind != KindHost || obj.(*runtimeapi.Host).Name != host {
-			// NotFound, as for an existing object out of scope: a create by
-			// apply must not tell the host whether the name exists.
-			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
+			return absent
 		}
 		return createValidation(ctx, obj)
 	}
@@ -473,10 +474,13 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 		case err != nil:
 			return checkFailed(host, fmt.Errorf("checking %s's binding: %w", name, err))
 		case !vis:
-			return apierrors.NewNotFound(s.DefaultQualifiedResource, name)
+			return absent
 		}
 		return nil
 	}}
+	if s.kind != KindHost || name != host { // a host creates its own Host alone
+		info.absent = absent
+	}
 	return s.Store.Update(ctx, name, info, guardCreate, guardUpdate, forceAllowCreate, opts)
 }
 
@@ -487,10 +491,16 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 // (a JSON patch "test" operation, a Conflict, a UID in a precondition
 // error). So the scope check runs first, in UpdatedObject, and the
 // preconditions are hidden from the store and checked after it.
+//
+// The store also validates an object that an apply would create before it
+// runs the create validation, so an invalid one would tell that the name is
+// free. Where nothing is stored, absent answers before that too.
 type guardedInfo struct {
 	rest.UpdatedObjectInfo
 	key   string
 	check func(ctx context.Context, old runtime.Object) error
+	// absent is the answer where nothing is stored; nil lets the create go on.
+	absent error
 }
 
 // Preconditions hides the request's preconditions from the store, which
@@ -498,14 +508,18 @@ type guardedInfo struct {
 func (g *guardedInfo) Preconditions() *metav1.Preconditions { return nil }
 
 func (g *guardedInfo) UpdatedObject(ctx context.Context, old runtime.Object) (runtime.Object, error) {
-	if fence.ResourceVersion(old) != 0 { // 0: a create by apply or update; guardCreate decides
-		if err := g.check(ctx, old); err != nil {
-			return nil, err
+	if fence.ResourceVersion(old) == 0 { // a create by apply
+		if g.absent != nil {
+			return nil, g.absent
 		}
-		if p := g.UpdatedObjectInfo.Preconditions(); p != nil {
-			if err := (&storage.Preconditions{UID: p.UID, ResourceVersion: p.ResourceVersion}).Check(g.key, old); err != nil {
-				return nil, err
-			}
+		return g.UpdatedObjectInfo.UpdatedObject(ctx, old)
+	}
+	if err := g.check(ctx, old); err != nil {
+		return nil, err
+	}
+	if p := g.UpdatedObjectInfo.Preconditions(); p != nil {
+		if err := (&storage.Preconditions{UID: p.UID, ResourceVersion: p.ResourceVersion}).Check(g.key, old); err != nil {
+			return nil, err
 		}
 	}
 	return g.UpdatedObjectInfo.UpdatedObject(ctx, old)

@@ -425,6 +425,33 @@ var _ = Describe("the resource boundary", func() {
 		Expect(code(apply(theirs.Name))).To(Equal(code(apply("absent.e2"))), "an apply to an existing and to an absent instance")
 	})
 
+	// The store validates an object that an apply would create before it asks whether it may
+	// be created: the answer for a name that is not there must not hang on what was sent.
+	It("answers an apply NotFound for another host's object and for none, however invalid the object", func(ctx SpecContext) {
+		theirs := bindInstance(ctx, ns, "theirs", "b")
+		grant := grantFor(ctx, theirs, "b", "eth0")
+		a := hostClient("a").RuntimeV1alpha1().RESTClient()
+		for _, w := range []struct{ kind, resource, exists, body string }{
+			{"MachineInstance", "machineinstances", theirs.Name, `"spec":{}`},
+			{"MachineInstance", "machineinstances", theirs.Name, `"spec":{"role":"Nobody"}`},
+			{"MachineInstance", "machineinstances", theirs.Name, `"spec":{"power":"Half"}`},
+			{"NetworkAttachment", "networkattachments", grant.Name, `"spec":{}`},
+			{"NetworkAttachment", "networkattachments", grant.Name, `"spec":{"epoch":-1,"mode":"Nobody"}`},
+			{"VolumeAttachment", "volumeattachments", "", `"spec":{}`},
+			{"VolumeAttachment", "volumeattachments", "", `"spec":{"epoch":-1,"mode":"Nobody"}`},
+		} {
+			for _, name := range []string{w.exists, "absent.e2"} {
+				if name == "" {
+					continue
+				}
+				err := a.Patch(types.ApplyPatchType).Namespace(ns).Resource(w.resource).Name(name).Param("fieldManager", "computelet").
+					Body([]byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"` + w.kind + `","metadata":{"name":"` + name + `","namespace":"` + ns + `"},` + w.body + `}`)).
+					Do(ctx).Error()
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s %s with %s: %v", w.resource, name, w.body, err)
+			}
+		}
+	})
+
 	// Found at the checkpoint: the scope check of the new object looked the
 	// instance up in storage, so it judged the stored (old) binding.
 	It("refuses a host's change that moves its own instance or grant out of its scope", func(ctx SpecContext) {

@@ -612,6 +612,11 @@ var _ = Describe("a provider's identity in a cell (M5 contracts, sections 5 to 7
 		for _, epoch := range []string{"8", "9"} { // the right one and a wrong one
 			absent(hdd.Patch(ctx, v.DeepCopy(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/spec/epoch","value":`+epoch+`}]`))), "a JSON patch that tests the epoch")
 		}
+		for _, name := range []string{v.Name, "none"} { // there or not, what could not be created
+			g := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: name}}
+			absent(hdd.Patch(ctx, g, client.RawPatch(types.ApplyPatchType, []byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"VolumeAttachment","metadata":{"name":"`+
+				name+`"},"spec":{}}`)), client.FieldOwner("provider")), "an apply to "+name)
+		}
 
 		By("the copy of a base grant: central's side answers for it")
 		refused(writeStatus(ctx, d, d.pool, d.disk, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Phase = runtimev1alpha1.GrantPhasePending }), "any other is central's")

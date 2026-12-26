@@ -59,14 +59,14 @@ func (s *Store) providerGet(ctx context.Context, p policy.Provider, name string,
 // otherwise tell a provider what another's grant holds.
 func (s *Store) providerUpdate(ctx context.Context, p policy.Provider, name string, info rest.UpdatedObjectInfo,
 	update rest.ValidateObjectUpdateFunc, forceAllowCreate bool, opts *metav1.UpdateOptions) (runtime.Object, bool, error) {
-	absent := func() error { return apierrors.NewNotFound(s.DefaultQualifiedResource, name) }
-	guarded := &guardedInfo{UpdatedObjectInfo: info, key: name, check: func(_ context.Context, old runtime.Object) error {
+	// A create by apply answers as a grant that is not the provider's does.
+	absent := apierrors.NewNotFound(s.DefaultQualifiedResource, name)
+	guarded := &guardedInfo{UpdatedObjectInfo: info, key: name, absent: absent, check: func(_ context.Context, old runtime.Object) error {
 		if !serves(p, old) {
-			return absent()
+			return absent
 		}
 		return nil
 	}}
-	// A create by apply answers as a grant that is not the provider's does.
-	create := func(context.Context, runtime.Object) error { return absent() }
+	create := func(context.Context, runtime.Object) error { return absent }
 	return s.Store.Update(ctx, name, guarded, create, update, forceAllowCreate, opts)
 }
