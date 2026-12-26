@@ -66,7 +66,7 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 		Client: mgr.GetClient(), Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: opts.Plugin,
 		// The copies in a cell carry no provider label.
 		Selector: labels.Everything(), Held: lease.Held, Refuse: cell.CheckAddresses,
-		Assess: assess(opts, backend), Advance: lease.Advance, Resync: opts.ResyncInterval, CallTimeout: opts.CallTimeout,
+		Assess: assess(opts, eps, backend), Advance: lease.Advance, Resync: opts.ResyncInterval, CallTimeout: opts.CallTimeout,
 	}).SetupWithManager(mgr, "networkprovider-reports"); err != nil {
 		return nil, fmt.Errorf("setting up the host reports: %w", err)
 	}

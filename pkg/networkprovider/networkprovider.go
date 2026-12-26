@@ -131,7 +131,7 @@ func newCentral(opts Options) (manager.Manager, error) {
 		UID: func(ctx context.Context) (types.UID, error) {
 			return registration(ctx, mgr.GetAPIReader(), opts.Plugin)
 		},
-		Assess:      assess(opts, backend),
+		Assess:      assess(opts, eps, backend),
 		Advance:     lease.Advance,
 		Resync:      opts.ResyncInterval,
 		CallTimeout: opts.CallTimeout,
@@ -143,11 +143,16 @@ func newCentral(opts Options) (manager.Manager, error) {
 
 // assess asks backend about hosts, with their addresses only if it fences by
 // subject: such a backend holds a Commit's binding against them.
-func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+// Whether it does is the word of the last check of eps that passed: while the backend is
+// away it still says itself that no host is ready, and why.
+func assess(opts Options, eps *endpoint, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 	return func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
-		subjects, err := fencesSubjects(ctx, opts.NetworkRuntime, opts.CallTimeout)
-		if err != nil {
-			return nil, err
+		subjects, known := eps.fencesSubjects()
+		if !known {
+			var err error
+			if subjects, err = fencesSubjects(ctx, opts.NetworkRuntime, opts.CallTimeout); err != nil {
+				return nil, err
+			}
 		}
 		if !subjects {
 			for _, h := range hosts {

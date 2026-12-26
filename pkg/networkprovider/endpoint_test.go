@@ -19,6 +19,9 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // TestDelegatesAfterAFailedCheck: whether the backend delegates is the word of the last
@@ -100,5 +103,45 @@ func TestShowEndpointRegistration(t *testing.T) {
 		if meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionDelegated) == nil && registration == "before" {
 			t.Error("the condition of an earlier registration's grant is taken away")
 		}
+	}
+}
+
+// TestABackendThatIsAwaySaysItselfWhy: whether it fences by subject is known from the last
+// check that passed, so the report on a host carries the backend's own answer while its
+// endpoint is not ready, and not that nobody could ask it.
+func TestABackendThatIsAwaySaysItselfWhy(t *testing.T) {
+	backend := fake.NewNetworkRuntime()
+	opts := Options{NetworkRuntime: fake.Serve(t, backend.Register), CallTimeout: 10 * time.Second}
+	eps := &endpoint{conn: opts.NetworkRuntime}
+	ask := assess(opts, eps, networkruntimev1alpha1.NewNetworkRuntimeClient(opts.NetworkRuntime))
+	hosts := func() []*corev1alpha1.HostTarget {
+		return []*corev1alpha1.HostTarget{{Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: "u"}, Addresses: []string{"10.0.0.1"}}}
+	}
+	answer := func(when string, ready bool, reason string) {
+		t.Helper()
+		got, err := ask(t.Context(), hosts())
+		if err != nil || len(got) != 1 || got[0].GetReady() != ready || got[0].GetReadyReason() != reason {
+			t.Fatalf("%s: %v, %v; want ready %t %q", when, got, err, ready, reason)
+		}
+		if a := backend.Hosts.Assessed("")[0].GetAddresses(); len(a) != 1 {
+			t.Errorf("%s: a backend that fences by subject was not told the host's addresses", when)
+		}
+	}
+	answer("before the first check, which it asks for itself", true, "")
+
+	caps, err := computelet.CheckEndpoint(t.Context(), eps.conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps.caps.Store(&caps)
+	backend.SetAway(true)
+	answer("away", false, runtimev1alpha1.ReasonProviderUnavailable)
+	backend.SetAway(false)
+	answer("back", true, "")
+
+	eps.caps.Store(nil)
+	backend.SetAway(true)
+	if got, err := ask(t.Context(), hosts()); err == nil {
+		t.Errorf("before a check passed nobody knows what it can do: %v", got)
 	}
 }

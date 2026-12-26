@@ -62,6 +62,16 @@ func (e *endpoint) delegates() bool {
 	return caps != nil && (*caps)[capability.Delegation] == "true"
 }
 
+// fencesSubjects is delegates for subject-fencing. known is false before the first check that
+// passed.
+func (e *endpoint) fencesSubjects() (subjects, known bool) {
+	caps := e.caps.Load()
+	if caps == nil {
+		return false, false
+	}
+	return (*caps)[capability.SubjectFencing] == "true", true
+}
+
 // Start checks the endpoint until ctx is done.
 func (e *endpoint) Start(ctx context.Context) error {
 	log := ctrl.Log.WithName("networkprovider-endpoint")
