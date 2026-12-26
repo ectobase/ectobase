@@ -58,14 +58,20 @@ func (w *world) eachHasItsOwn(ctx context.Context, m *computev1alpha1.Machine) e
 		} else if !slices.Contains(have, a.id) {
 			return w.unexpected(fmt.Sprintf("the VM of %s on %s has the interface %s (%s)", m.Name, h.Name(), i.Name, a.id), fmt.Errorf("it has %v", have), 0)
 		}
-		all, err := w.holdings(ctx)
-		if err != nil {
+		// The backend is told where the interface is once the VM is there (NetworkRuntime.Commit),
+		// so it may have it a moment later.
+		var at place
+		var backends, plugins []string
+		if err := w.await(ctx, fmt.Sprintf("the provider of the interface %s of %s has it", i.Name, m.Name), func() error {
+			all, err := w.holdings(ctx)
+			if err != nil {
+				return err
+			}
+			backends, plugins = holders(all, a.id)
+			at = place{backend: len(backends) > 0, host: len(plugins) > 0, answers: w.whoAnswers(all, h, a.provider)}
+			return at.missing()
+		}); err != nil {
 			return err
-		}
-		backends, plugins := holders(all, a.id)
-		at := place{backend: len(backends) > 0, host: len(plugins) > 0, answers: w.whoAnswers(all, h, a.provider)}
-		if err := at.missing(); err != nil {
-			return w.unexpected(fmt.Sprintf("the provider of the interface %s of %s has it", i.Name, m.Name), err, 0)
 		}
 		at.leaveOut(ctx, a)
 		for _, part := range append(backends, plugins...) {
