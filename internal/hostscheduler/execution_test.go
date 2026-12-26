@@ -312,7 +312,8 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 }
 
 // TestUnserved: what an execution says while no provider serves a grant of it in its
-// cell, and that it stops saying so. No other instance says anything new.
+// cell, or one refuses its volume under an integrity incident, and that it stops saying
+// so. No other instance says anything new.
 func TestUnserved(t *testing.T) {
 	mark := func(conditions *[]metav1.Condition, message string) {
 		*conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: message}}
@@ -331,6 +332,10 @@ func TestUnserved(t *testing.T) {
 		mark(&p.disk.Status.Conditions, `nobody serves pool "ssd"`)
 	}
 	pending := func(p *placeable) { p.eth0.Status.Phase = "" }
+	incident := func(p *placeable) {
+		p.disk.Status.Phase = runtimev1alpha1.GrantPhaseConstrained
+		p.disk.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonIntegrityIncident, Message: "incident i-1"}}
+	}
 	for name, tc := range map[string]struct {
 		change []func(*placeable)
 		reason string
@@ -343,10 +348,13 @@ func TestUnserved(t *testing.T) {
 		"served again":           {[]func(*placeable){pending, said(runtimev1alpha1.ReasonNoProvider)}, runtimev1alpha1.ReasonWaitingForGrants, nil},
 		"served again, a pass later": {[]func(*placeable){pending, said(runtimev1alpha1.ReasonWaitingForGrants)},
 			runtimev1alpha1.ReasonWaitingForGrants, nil},
-		"another word stays":     {change: []func(*placeable){pending, said(runtimev1alpha1.ReasonNoFit)}},
-		"a bound execution":      {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h1"} }}},
-		"an undelegated Machine": {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.AssignmentRef, p.x.Spec.Role = nil, runtimev1alpha1.RoleActive }}},
-		"another's grant":        {change: []func(*placeable){network, func(p *placeable) { p.eth0.OwnerReferences = nil }}},
+		"an incident":                             {[]func(*placeable){incident}, runtimev1alpha1.ReasonIntegrityIncident, []string{"volume disk: incident i-1"}},
+		"an incident, and a network not served":   {[]func(*placeable){network, incident}, runtimev1alpha1.ReasonNoProvider, []string{"interface eth0"}},
+		"an incident resolved, a grant to answer": {[]func(*placeable){pending, said(runtimev1alpha1.ReasonIntegrityIncident)}, runtimev1alpha1.ReasonWaitingForGrants, nil},
+		"another word stays":                      {change: []func(*placeable){pending, said(runtimev1alpha1.ReasonNoFit)}},
+		"a bound execution":                       {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h1"} }}},
+		"an undelegated Machine":                  {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.AssignmentRef, p.x.Spec.Role = nil, runtimev1alpha1.RoleActive }}},
+		"another's grant":                         {change: []func(*placeable){network, func(p *placeable) { p.eth0.OwnerReferences = nil }}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPlaceable()

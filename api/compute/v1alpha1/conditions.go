@@ -51,8 +51,9 @@ const (
 	// unchanged. Before it has a cell they are of Scheduled=False: Unschedulable
 	// says how many cells central looked at and what each lacks. In its cell they
 	// are of HostScheduled=False: ProviderIneligible names the provider whose
-	// readiness blocks it, and NoProvider, of a delegated Machine, the one that
-	// does not serve its cell.
+	// readiness blocks it, NoProvider, of a delegated Machine, the one that
+	// does not serve its cell, and IntegrityIncident the volume that its provider
+	// refuses for one.
 	ConditionHostScheduled = "HostScheduled"
 	// ConditionInstanceReady reports, while it is not True, why the machine of
 	// the Machine's current epoch has not reached what it should do; it is

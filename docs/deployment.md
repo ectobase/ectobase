@@ -1478,7 +1478,7 @@ A refused call is reported on the instance as `Ready=False`:
 | `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
 | `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
 | `AuthorityUnavailable` | the cell holds no valid execution authority: expired, never granted, or revoked by central's loss of the cell | wait for the broker to synchronize with central; after a loss, readmit the cell ([Execution authority and a cell's loss](#execution-authority-and-a-cells-loss)) |
-| `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the Machine's `VolumesAuthorized` says why ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
+| `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the message, which the Machine's `InstanceReady` repeats, says why ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
 
 An `Overcommitted` record, or an allocation quarantine whose entry
 matches, still lets a committed live migration complete its promotion on
@@ -1705,6 +1705,7 @@ serves no new grant.
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
 | `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining. For a delegated Machine it names a provider that does not serve the cell |
 | `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider does not serve its cell any more; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
+| `HostScheduled=False`, `IntegrityIncident` | the storage provider refuses a volume under an integrity incident, before the Machine has a host; the message names the volume and gives the provider's answer. The Machine stays in its cell, as another one has the same storage, and starts by itself once the incident is resolved |
 | `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why. A delegated Machine is then given back to central |
 | `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers. A delegated Machine is then given back to central |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |

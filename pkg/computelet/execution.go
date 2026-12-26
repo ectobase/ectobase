@@ -93,7 +93,7 @@ func (r *instanceReconciler) authorizeStart(ctx context.Context, op gatedOp, ins
 		case err != nil:
 			return fmt.Errorf("reading the grant copy of volume %s: %w", v.Name, err)
 		case !volumeReadyFor(live, inst) || readyIsNotTrue(live.Status.Conditions) || !authorizedNow(live, inst, host):
-			return wait("the grant of volume %s carries no authorization for this binding to host %s (%s)", v.Name, r.host, current)
+			return wait("the grant of volume %s carries no authorization for this binding to host %s (%s)%s", v.Name, r.host, current, refusedFor(live))
 		}
 	}
 	if persistent == 0 {

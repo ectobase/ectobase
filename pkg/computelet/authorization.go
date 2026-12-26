@@ -66,10 +66,20 @@ func (r *instanceReconciler) authorizeStage(ctx context.Context, inst *runtimev1
 	case !volumeReadyFor(live, inst) || readyIsNotTrue(live.Status.Conditions) || !bytes.Equal(live.Status.Context, s.grant.Status.Context):
 		return waitForAuthorization(s.name, "its grant is no longer Ready as it was read")
 	case s.req.GetHost().GetUid() != string(current) || !authorized(live, inst, s.req.GetHost()):
-		return waitForAuthorization(s.name, "its grant carries no authorization for host %s (%s)", r.host, current)
+		return waitForAuthorization(s.name, "its grant carries no authorization for host %s (%s)%s", r.host, current, refusedFor(live))
 	}
 	s.req.Connection.Credential = live.Status.Authorization.Credential
 	return nil
+}
+
+// refusedFor is why va's provider refuses its host, to end a message with, or "" if
+// it does not say. A Machine in central shows it only by that message.
+func refusedFor(va *runtimev1alpha1.VolumeAttachment) string {
+	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionAuthorized)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return ""
+	}
+	return fmt.Sprintf(": %s: %s", c.Reason, c.Message)
 }
 
 // readyIsNotTrue reports whether conds hold a Ready condition that is not

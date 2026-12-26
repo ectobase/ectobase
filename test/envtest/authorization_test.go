@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,15 +76,17 @@ var _ = Describe("host authorization", func() {
 		return va
 	}
 
-	// Spec #73: a placement passes, and the provider refuses the new access all the
-	// same, per incident scope, whatever the scheduler decided. It never hears of an
-	// incident of one volume; those of the other scopes open after the bind and before
-	// the attachment.
+	// Spec #73: a placement passes, an incident opens after the bind and before the
+	// attachment, and the provider refuses the new access, per incident scope, whatever
+	// the scheduler decided. The provider gives no answer about the host until the first
+	// one is open: the Machine waits between the two.
 	It("refuses a bound Machine's volume under an incident of any scope, and starts the Machine once it is resolved (#73)", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		By("bound to a host, with an incident on the volume opened before its attachment")
+		By("bound to a host, before its volume is authorized there")
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		closeLast := incident("i-volume", fake.IncidentScopeVolume, string(vol.UID))
+		answer := func() { storage.Backend.FailCall("AuthorizeHost", string(vol.UID), nil) }
+		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), status.Error(codes.Unavailable, "the storage is away"))
+		DeferCleanup(answer)
 		m := machineWith(ns.Name, "guarded", "small", vol, goldenOnly)
 		releaseAtEnd(m, vol, goldenHosts)
 		var inst *runtimev1alpha1.MachineInstance
@@ -95,17 +99,17 @@ var _ = Describe("host authorization", func() {
 		host := hostNamed(hosts, inst.Spec.HostRef.Name)
 		attachment := volumeGrant(Default, m, 1).BackendAttachmentID()
 
+		closeLast := func() {}
 		for _, in := range []struct{ id, scope, target string }{
 			{"i-volume", fake.IncidentScopeVolume, string(vol.UID)},
 			{"i-host", fake.IncidentScopeHost, string(inst.Spec.HostRef.UID)},
 			{"i-provider", fake.IncidentScopeProvider, ""},
 		} {
 			By("refused under an incident of scope " + in.scope)
-			if in.id != "i-volume" {
-				closeEarlier := closeLast
-				closeLast = incident(in.id, in.scope, in.target)
-				closeEarlier()
-			}
+			closeEarlier := closeLast
+			closeLast = incident(in.id, in.scope, in.target)
+			closeEarlier()
+			answer()
 			refused := func(g Gomega) {
 				refusedAs(g, m, in.id)
 				got := &computev1alpha1.Machine{}
@@ -116,6 +120,7 @@ var _ = Describe("host authorization", func() {
 				} {
 					g.Expect(c).NotTo(BeNil())
 					g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForAuthorization))
+					g.Expect(c.Message).To(And(ContainSubstring("volume data"), ContainSubstring("incident "+in.id+" ")))
 				}
 				g.Expect(host.volumePlugin.AttachmentIDs()).NotTo(ContainElement(attachment))
 				g.Expect(machineOn(g, host, m)).To(BeFalse())
@@ -130,6 +135,42 @@ var _ = Describe("host authorization", func() {
 		Expect(m.Status.Host).To(Equal(host.name))
 		Expect(authorizedAgain(m).Status.HostBinding.Revision).To(Equal(int64(1)))
 		Expect(host.volumePlugin.AttachmentIDs()).To(ContainElement(attachment))
+	})
+
+	It("chooses no host while an incident covers the volume, says so on the Machine, and starts it once that is resolved", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+		resolve := incident("i-first", fake.IncidentScopeVolume, string(vol.UID))
+		m := machineWith(ns.Name, "early", "small", vol, goldenOnly)
+		releaseAtEnd(m, vol, goldenHosts)
+
+		hostScheduled := func(g Gomega) *metav1.Condition {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
+			return meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionHostScheduled)
+		}
+		// Another cell has the same storage: the Machine is not given back to central.
+		held := func(g Gomega) {
+			g.Expect(runOf(g, m, 1).Spec.HostRef).To(BeNil())
+			g.Expect(recordOf(g, m).Release).To(BeNil(), "it stays in its cell")
+			for _, c := range []*metav1.Condition{
+				meta.FindStatusCondition(volumeGrant(g, m, 1).Status.Conditions, runtimev1alpha1.ConditionReady),
+				hostScheduled(g),
+			} {
+				g.Expect(c).NotTo(BeNil())
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonIntegrityIncident), c.Message)
+				g.Expect(c.Message).To(ContainSubstring("incident i-first "))
+			}
+			g.Expect(hostScheduled(g).Message).To(HavePrefix("volume data: "))
+		}
+		Eventually(held).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(held).WithTimeout(5 * time.Second).Should(Succeed())
+
+		resolve()
+		m = waitRunning(m, 1)
+		Eventually(func(g Gomega) { g.Expect(hostScheduled(g)).To(BeNil()) }).Should(Succeed())
 	})
 
 	It("leaves a running Machine alone while its authorization is out, and while its computelet restarts meanwhile", func() {

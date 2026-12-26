@@ -281,7 +281,9 @@ const (
 	// readiness for the host (PROVIDER_NOT_READY).
 	ReasonProviderNotReady = "ProviderNotReady"
 	// ReasonIntegrityIncident: an open integrity incident covers the volume,
-	// the host or the provider (INTEGRITY_INCIDENT).
+	// the host or the provider (INTEGRITY_INCIDENT). On Ready, of a
+	// VolumeAttachment that was not Ready before: its provider refuses to
+	// publish it for one. On HostScheduled: an execution waits for such a grant.
 	ReasonIntegrityIncident = "IntegrityIncident"
 	// ReasonStaleBindingRevision: the provider has a newer binding of the
 	// grant on record (STALE_BINDING_REVISION).

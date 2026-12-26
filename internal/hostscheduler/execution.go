@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -89,16 +90,17 @@ func placedExecutions(_ context.Context, obj client.Object) []reconcile.Request 
 }
 
 // unserved is what HostScheduled says of an execution that waits for a grant no
-// provider serves in this cell (ProviderAvailable=False on the grant): the one word
-// about it that reaches the Machine in central. reason is "" if there is nothing to
-// say. Once the provider serves the grant the execution waits for it like any other,
-// but it was said that nobody serves it: central keeps the last word, so it is
-// replaced. For people only: nothing decides by it.
+// provider serves in this cell (ProviderAvailable=False on the grant), or for a volume
+// that its provider refuses under an integrity incident (Ready=False/IntegrityIncident):
+// the one word about it that reaches the Machine in central. reason is "" if there is
+// nothing to say. Once that is over the execution waits for the grant like any other,
+// but central keeps the last word, so it is replaced. For people only: nothing decides
+// by it. The cell gives no Machine back for it: another cell has the same storage.
 func unserved(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (reason, message string) {
 	if inst.Spec.AssignmentRef == nil || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
 		return "", ""
 	}
-	var waits []string
+	var waits, incidents []string
 	note := func(of string, conditions []metav1.Condition) {
 		if c := meta.FindStatusCondition(conditions, runtimev1alpha1.ConditionProviderAvailable); c != nil && c.Status == metav1.ConditionFalse {
 			waits = append(waits, of+": "+c.Message)
@@ -112,15 +114,22 @@ func unserved(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 	for _, v := range inst.Spec.Volumes {
 		if va := vols[v.AttachmentName]; va != nil && grantOf(va, inst) {
 			note("volume "+v.Name, va.Status.Conditions)
+			if c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); c != nil && c.Status == metav1.ConditionFalse &&
+				c.Reason == runtimev1alpha1.ReasonIntegrityIncident {
+				incidents = append(incidents, "volume "+v.Name+": "+c.Message)
+			}
 		}
 	}
 	if len(waits) > 0 {
 		return runtimev1alpha1.ReasonNoProvider, fmt.Sprintf("in cell %s, %s. A delegated Machine needs providers that serve its cell directly: add the cell to the provider's configuration (cells), or start the provider",
 			inst.Spec.CellRef.Name, strings.Join(waits, "; "))
 	}
+	if len(incidents) > 0 {
+		return runtimev1alpha1.ReasonIntegrityIncident, strings.Join(incidents, "; ") + ". It gets a host once the incident is resolved at the storage provider"
+	}
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled); c != nil &&
-		(c.Reason == runtimev1alpha1.ReasonNoProvider || c.Reason == runtimev1alpha1.ReasonWaitingForGrants) {
-		return runtimev1alpha1.ReasonWaitingForGrants, "a provider serves each of its grants again, and not every one is Ready yet"
+		slices.Contains([]string{runtimev1alpha1.ReasonNoProvider, runtimev1alpha1.ReasonIntegrityIncident, runtimev1alpha1.ReasonWaitingForGrants}, c.Reason) {
+		return runtimev1alpha1.ReasonWaitingForGrants, "not every one of its grants is Ready yet"
 	}
 	return "", ""
 }

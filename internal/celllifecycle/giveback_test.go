@@ -44,6 +44,7 @@ func TestWhenACellGivesAMachineBack(t *testing.T) {
 		"no host has room":                       {x: unplaced(runtimev1alpha1.ReasonNoFit), want: true},
 		"those that had it rejected it":          {x: unplaced(runtimev1alpha1.ReasonRejected), want: true},
 		"a provider fails on a host that has it": {x: unplaced(runtimev1alpha1.ReasonProviderIneligible), want: true},
+		"an incident holds its volume":           {x: unplaced(runtimev1alpha1.ReasonIntegrityIncident)},
 		"in the last epoch of the range": {x: unplaced(runtimev1alpha1.ReasonNoFit), want: true,
 			change: func(a *runtimev1alpha1.MachineInstance) { a.Spec.Delegation.UpToEpoch = 6 }},
 		"it waits for its grants":              {x: unplaced(runtimev1alpha1.ReasonWaitingForGrants)},

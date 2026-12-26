@@ -384,7 +384,9 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 //   - an integrity incident covers the volume: asked again after the resync
 //     interval. A backend may refuse to repeat a Publish then, and Promote,
 //     so for a grant bound to a host this is what AuthorizeHost would
-//     answer: Authorized=False/IntegrityIncident, Ready unchanged
+//     answer: Authorized=False/IntegrityIncident. Ready is unchanged once the
+//     grant is Ready, and False/IntegrityIncident before: no host is chosen
+//     until it is
 //   - transient: requeue with backoff, conditions unchanged
 //   - Superseded: Ready=False/Superseded, and no more Publish (recovery is
 //     the next slice's); Unpublish still runs on delete. A grant bound to a
@@ -416,13 +418,17 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if incident && va.Status.HostBinding != nil {
 		facts.authorization = refusal(va, runtimev1alpha1.ReasonIntegrityIncident, err.Error())
 	}
-	if incident || outcome == computelet.Transient {
+	if incident {
+		ctrl.LoggerFrom(ctx).Info("the provider refuses the volume under an integrity incident", "reason", err.Error())
+		result := ctrl.Result{RequeueAfter: r.resync}
+		if phase == runtimev1alpha1.GrantPhaseReady {
+			return result, r.setFacts(ctx, va, facts)
+		}
+		return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(runtimev1alpha1.ReasonIntegrityIncident, err.Error()), facts)
+	}
+	if outcome == computelet.Transient {
 		if serr := r.setFacts(ctx, va, facts); serr != nil {
 			return ctrl.Result{}, errors.Join(err, serr)
-		}
-		if incident {
-			ctrl.LoggerFrom(ctx).Info("the provider refuses the volume under an integrity incident", "reason", err.Error())
-			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 		return ctrl.Result{}, err
 	}

@@ -360,16 +360,16 @@ CAs. Look at:
 ## A volume that is not authorized
 
 A bound instance that stays `Ready=False/WaitingForAuthorization` waits for
-its volume provider to authorize the host. The Machine's
-`VolumesAuthorized=False` names the volume, and its reason is that of the
-central grant's `Authorized` condition. Core repeats the call, so most
+its volume provider to authorize the host. The Machine's `InstanceReady=False` has
+the same reason, and its message names the volume and gives the reason and the message
+of the `Authorized` condition of the grant in the cell. Core repeats the call, so most
 causes clear on their own:
 
 | Reason | What to do |
 |---|---|
 | `ProviderNotReady` | bring the storage provider's backend back |
 | `HostNotAuthorized` | the host is fenced at the storage: release the fence with the provider's own procedure, once nothing of the old epochs runs there |
-| `IntegrityIncident` | resolve the incident at the storage provider |
+| `IntegrityIncident` | resolve the incident at the storage provider. If it was open before the Machine had a host, `HostScheduled=False` has this reason |
 | `PreviousBindingNotRevoked` | wait: the provider still excludes the host the volume was authorized for before. If it stays, look at the provider |
 | `ReleaseRequired`, `ReleaseUnsure` | an earlier holder of the volume has not let go, or not for sure ([below](#a-volume-that-its-last-host-did-not-let-go-of)). If core does not know that holder, recover the waiting Machine: its message names the epoch |
 | `StaleHostIncarnation`, `StaleBindingRevision`, `BindingRevisionConflict` | not repeated: the grant needs another host binding. Recover the Machine by hand (`compute.ectobase.dev/recover=<epoch>`) if none comes |

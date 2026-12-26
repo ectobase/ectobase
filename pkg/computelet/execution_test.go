@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -180,6 +181,27 @@ func (r *nthRead) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 		}
 	}
 	return nil
+}
+
+// TestAnExecutionSaysWhyItsVolumeIsRefused: what the volume's provider says of its
+// refusal is in the message, before the Stage and before the start.
+func TestAnExecutionSaysWhyItsVolumeIsRefused(t *testing.T) {
+	refused := func(va *runtimev1alpha1.VolumeAttachment) {
+		unauthorized(va)
+		meta.SetStatusCondition(&va.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonIntegrityIncident, Message: "incident i-1"})
+	}
+	for name, h := range map[string]*harness{"before the Stage": newExecution(t, refused), "before the start": newExecution(t)} {
+		if name == "before the start" {
+			h.r.reader = &nthRead{Reader: h.r.reader, n: 1, mutate: refused}
+		}
+		h.reconcileOK(t)
+		h.expectCalls(t, map[string]int{createMachine: 0})
+		if reason, message := h.readyReason(), h.readyMessage(); reason != runtimev1alpha1.ReasonWaitingForAuthorization ||
+			!strings.Contains(message, "volume root") || !strings.HasSuffix(message, ": IntegrityIncident: incident i-1") {
+			t.Errorf("%s: Ready is %s, %q", name, reason, message)
+		}
+	}
 }
 
 // TestAnExecutionIsNotCreatedOnceItsAuthorizationIsGone: the grants are read
