@@ -60,6 +60,10 @@ func retry(ctx context.Context, f func(context.Context) error) error {
 		// holds it, and renews on its own).
 		case apierrors.IsForbidden(last) && strings.Contains(last.Error(), "no renewal of the host Lease"):
 			return false, nil
+		// A computelet that just started took the Lease over, with a session of its own,
+		// after the inventory was written. It reports its own.
+		case apierrors.IsForbidden(last) && strings.Contains(last.Error(), "not the current session"):
+			return false, nil
 		}
 		return false, last
 	})
