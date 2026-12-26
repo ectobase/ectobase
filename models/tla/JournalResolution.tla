@@ -13,6 +13,11 @@
 (*     be lost to a crash before the resolution is recorded;               *)
 (*   - central may release the allocation at any time; the computelet then *)
 (*     detaches, which resolves the entry under the same promise only;     *)
+(*   - the runtime's list may show that a call took effect whose answer    *)
+(*     was lost. It resolves the entry, which stays open: a release is     *)
+(*     still to come. Again under the promise only, as a copy of the call  *)
+(*     may still be on its way. The list was asked for after the call was  *)
+(*     given up, and what it says may be old when the journal takes it;    *)
 (*   - the computelet's inventory snapshots the journal and the host (a    *)
 (*     foreign machine may appear or go at any time) and echoes the        *)
 (*     record's nonce; a snapshot may be published late (stale);           *)
@@ -46,6 +51,9 @@
 (*   - the answer of the delete may be lost: that resolves nothing, and it *)
 (*     is made again.                                                      *)
 (*                                                                         *)
+(* The list of a runtime that shows the machine resolves its create too,   *)
+(* whenever it was asked for.                                              *)
+(*                                                                         *)
 (* With MaxRepeats > 0 the computelet also repeats an attach that was      *)
 (* answered, as it does for every running machine at each resync. A repeat *)
 (* may be answered, time out, or lose its caller to a crash; its copy may  *)
@@ -70,6 +78,8 @@
 (* Mutation drops one check:                                               *)
 (*   resolveWithoutGuarantee  a repeat resolves without the promise        *)
 (*   releaseWithoutGuarantee  a detach resolves without the promise        *)
+(*   listedWithoutGuarantee   the list resolves without the promise        *)
+(*   listedCloses             the list closes the entry that it resolves   *)
 (*   exceptionIgnoresAllocation  the exception skips the allocation check  *)
 (*   exceptionIgnoresForeign  the exception skips the foreign evidence     *)
 (*   dropIgnoresNonce         a reason drops on a stale snapshot           *)
@@ -111,12 +121,15 @@ VARIABLES
     freed,      \* the plugin answered the release in the new boot; a runtime, in any
     barred,     \* the runtime's process remembers that the id was deleted
     restarted,  \* the runtime's process restarted
+    seen,       \* the entries that a list resolves which shows the attachment, 0 for the original's;
+                \* the journal has not taken it yet
     unres,      \* the journal holds the attach Uncertain, unresolved
     open,       \* the journal counts the attachment open
     known,      \* with repeats: the original's entry says that it was answered OK
     rep,        \* per repeat, its call, as orig
     ent,        \* per repeat, its entry: "none" | "pending" | "uncertain" | "answered" |
-                \* "hidden" (in the file, not in memory) | "gone" (closed or replaced)
+                \* "hidden" (in the file, not in memory) | "listed" (resolved by a list, open) |
+                \* "gone" (closed or replaced)
     told,       \* an attach is on record as answered OK, and none was released since
     let,        \* a release was answered, and settled every entry
     foreign,    \* a foreign machine runs on the host
@@ -132,15 +145,15 @@ VARIABLES
     badActivation, \* a repeat set the attachment up without a valid allocation
     badRetry    \* a repeat ran under quarantine with a foreign machine reported
 
-runtime == <<barred, restarted>>
+runtime == <<barred, restarted, seen>>
 repeats == <<known, rep, ent, told, let>>
-vars == <<repeats, alloc, device, tomb, orig, booted, freed, barred, restarted, unres, open, foreign, appeared, q, nonce, snap, inv, t,
+vars == <<repeats, alloc, device, tomb, orig, booted, freed, runtime, unres, open, foreign, appeared, q, nonce, snap, inv, t,
           entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 Rs == 1..MaxRepeats
 Sent == orig = "sent" \/ \E r \in Rs : rep[r] = "sent"
 \* What the journal says, of all its entries.
-Open == open \/ \E r \in Rs : ent[r] \in {"pending", "uncertain", "answered"}
+Open == open \/ \E r \in Rs : ent[r] \in {"pending", "uncertain", "answered", "listed"}
 Unres == unres \/ \E r \in Rs : ent[r] = "uncertain"
 
 Init ==
@@ -157,6 +170,7 @@ Init ==
     /\ freed = FALSE
     /\ barred = FALSE
     /\ restarted = FALSE
+    /\ seen = {}
     /\ unres = FALSE
     /\ open = FALSE
     /\ foreign = FALSE
@@ -250,7 +264,7 @@ RuntimeRestart ==
                   f[r] \in CASE rep[r] = "sent" -> {"sent", "kept"} [] rep[r] = "late" -> {"done", "kept"} [] OTHER -> {rep[r]}}
     /\ ent' = [r \in Rs |-> IF rep[r] = "sent" /\ rep'[r] = "kept" /\ ent[r] = "pending" THEN "uncertain" ELSE ent[r]]
     /\ UNCHANGED <<known, told, let>>
-    /\ UNCHANGED <<alloc, device, tomb, booted, freed, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<seen, alloc, device, tomb, booted, freed, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 \* The entries that the next process reads from the file.
 Reloaded == [r \in Rs |-> CASE ent[r] = "pending" -> "uncertain" [] ent[r] = "hidden" -> "answered" [] OTHER -> ent[r]]
@@ -258,7 +272,7 @@ Reloaded == [r \in Rs |-> CASE ent[r] = "pending" -> "uncertain" [] ent[r] = "hi
 \* The host goes down and is up again.
 Reboot ==
     /\ Reboots /\ ~booted /\ booted' = TRUE
-    /\ device' = "absent" /\ barred' = FALSE
+    /\ device' = "absent" /\ barred' = FALSE /\ seen' = {}
     /\ orig' \in IF orig \in {"sent", "late"} THEN {"done", "kept"} ELSE {orig}
     /\ rep' \in {f \in [Rs -> {"none", "sent", "late", "done", "kept"}] : \A r \in Rs :
                   f[r] \in IF rep[r] \in {"sent", "late"} THEN {"done", "kept"} ELSE {rep[r]}}
@@ -300,11 +314,33 @@ Detach ==
              THEN LET settles == Guarantee \/ booted \/ Machine \/ Mutation = "releaseWithoutGuarantee"
                   IN /\ open' = FALSE
                      /\ unres' = IF settles THEN FALSE ELSE unres
-                     /\ ent' = [r \in Rs |-> IF ent[r] = "answered" \/ (ent[r] = "uncertain" /\ settles) THEN "gone" ELSE ent[r]]
+                     /\ ent' = [r \in Rs |-> IF ent[r] \in {"answered", "listed"} \/ (ent[r] = "uncertain" /\ settles) THEN "gone" ELSE ent[r]]
                      /\ known' = FALSE /\ told' = FALSE
                      /\ let' = (MaxRepeats > 0 /\ (settles \/ ~Unres))
              ELSE UNCHANGED <<open, unres, ent, known, told, let>>
-    /\ UNCHANGED <<restarted, alloc, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted>>
+    /\ UNCHANGED <<restarted, seen, alloc, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted>>
+
+-----------------------------------------------------------------------------
+(* The runtime's list *)
+
+\* The runtime answers a list that was asked for once these calls were given up. It
+\* shows the attachment. For a machine, a call that still waits counts too.
+Listed ==
+    /\ seen = {} /\ device = "present"
+    /\ Guarantee \/ Machine \/ Mutation = "listedWithoutGuarantee"
+    /\ seen' = {e \in {0} \cup Rs : IF e = 0 THEN unres \/ (Machine /\ orig = "sent")
+                                   ELSE ent[e] = "uncertain" \/ (Machine /\ ent[e] = "pending")}
+    /\ seen' # {}
+    /\ UNCHANGED <<repeats, barred, restarted, alloc, device, tomb, orig, booted, freed, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+
+\* The journal takes it, at any later time: what is still uncertain is resolved, and
+\* stays open.
+ListTaken ==
+    /\ seen # {} /\ seen' = {}
+    /\ unres' = (unres /\ 0 \notin seen)
+    /\ open' = (open /\ ~(Mutation = "listedCloses" /\ unres /\ 0 \in seen))
+    /\ ent' = [r \in Rs |-> IF r \in seen /\ ent[r] = "uncertain" THEN "listed" ELSE ent[r]]
+    /\ UNCHANGED <<known, rep, told, let, barred, restarted, alloc, device, tomb, orig, booted, freed, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 -----------------------------------------------------------------------------
 (* The repeat of an attach that was answered, or that is not uncertain alone *)
@@ -346,8 +382,8 @@ Crash ==
     /\ MaxRepeats > 0 /\ orig # "sent"
     /\ \E r \in Rs : rep[r] = "sent" \/ ent[r] = "hidden"
     /\ rep' = [r \in Rs |-> IF rep[r] = "sent" THEN "late" ELSE rep[r]]
-    /\ ent' = Reloaded
-    /\ UNCHANGED <<runtime, known, told, let, alloc, device, tomb, orig, booted, freed, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ ent' = Reloaded /\ seen' = {}
+    /\ UNCHANGED <<barred, restarted, known, told, let, alloc, device, tomb, orig, booted, freed, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 \* The copy of a repeat reaches the provider late.
 DelayedRepeat(r) ==
@@ -422,7 +458,7 @@ Next ==
     \/ SendOriginal \/ Answered \/ TimedOut \/ DelayedOriginal
     \/ Retry \/ RetryLost \/ Release \/ Detach \/ Reboot \/ Resumed \/ RuntimeRestart
     \/ \E r \in Rs : SendRepeat(r) \/ RepeatAnswered(r) \/ RepeatTimedOut(r) \/ DelayedRepeat(r)
-    \/ Crash \/ Replaced
+    \/ Listed \/ ListTaken \/ Crash \/ Replaced
     \/ ForeignAppears \/ ForeignRemoved
     \/ Take \/ Publish \/ Schedule
 
@@ -435,7 +471,8 @@ TypeOK ==
     /\ orig \in {"none", "sent", "late", "done", "kept"}
     /\ barred \in BOOLEAN /\ restarted \in BOOLEAN
     /\ rep \in [Rs -> {"none", "sent", "late", "done", "kept"}]
-    /\ ent \in [Rs -> {"none", "pending", "uncertain", "answered", "hidden", "gone"}]
+    /\ ent \in [Rs -> {"none", "pending", "uncertain", "answered", "hidden", "listed", "gone"}]
+    /\ seen \subseteq {0} \cup Rs
     /\ known \in BOOLEAN /\ told \in BOOLEAN /\ let \in BOOLEAN
     /\ q \subseteq Reasons
     /\ nonce \in 0..MaxNonce

@@ -214,7 +214,7 @@ func TestARuntimeStaysOnRecordWhileItMayHaveAMachine(t *testing.T) {
 	if err := j.Verify(""); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.ResolveListed([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "web", Epoch: 1}}}); err != nil {
+	if err := j.ResolveListed([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "web", Epoch: 1}}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	j.ReleaseRuntime(j.Made())

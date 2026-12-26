@@ -171,7 +171,7 @@ func (w *twins) step() error {
 	case p < 96:
 		w.logf("the runtime lists %s", machine.Machine)
 		return w.both(func(_ int, j *Journal) error {
-			return j.ResolveListed([]*machinev1alpha1.Machine{{Ref: ref(machine)}})
+			return j.ResolveListed([]*machinev1alpha1.Machine{{Ref: ref(machine)}}, nil, nil)
 		})
 	case p < 97:
 		w.logf("forget %s", machine.Machine)

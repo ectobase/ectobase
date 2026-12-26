@@ -107,7 +107,7 @@ func (s *Session) pluginConn(sock *pluginSocket, name string) grpc.ClientConnInt
 // runtimeConn is Conn for the machine runtime on sock. While machines are on
 // record (Journal.HoldRuntime) it calls the runtime that has them and no other:
 // another one is not asked, so it cannot answer that they are not there.
-func (s *Session) runtimeConn(sock *pluginSocket) grpc.ClientConnInterface {
+func (s *Session) runtimeConn(sock *pluginSocket) *sessionConn {
 	return &sessionConn{inner: sock, s: s, begin: func(ctx context.Context) (grpc.ClientConnInterface, func(), error) {
 		return sock.admit(ctx, "the machine runtime", func(got string) error {
 			if has := s.journal.Runtime(); has != "" && has != got {

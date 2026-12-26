@@ -879,7 +879,7 @@ func (h *harness) inventoryPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.r.journal.ResolveListed(list.GetMachines()); err != nil {
+	if err := h.r.journal.ResolveListed(list.GetMachines(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }

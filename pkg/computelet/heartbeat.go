@@ -353,6 +353,9 @@ type heartbeat struct {
 	// sequence numbers this session's reports, reported is the last one
 	// written.
 	machines machinev1alpha1.MachineRuntimeClient
+	// promises is the runtime's provider if it promises safe retry of an operation
+	// now, or "" (sessionConn.safeRetry).
+	promises func(context.Context, JournalOp) string
 	sequence int64
 	reported *inventoryReport
 

@@ -101,6 +101,8 @@ func (h *heartbeat) report(ctx context.Context) error {
 	if h.opts.JournalDir != "" {
 		r.journalID, r.journalGen = j.ID()
 	}
+	// Before the list is asked for: it says nothing of a call given up later.
+	given := j.Unresolved()
 	callCtx, cancel := context.WithTimeout(ctx, h.opts.CallTimeout)
 	resp, err := h.machines.ListMachines(callCtx, &machinev1alpha1.ListMachinesRequest{})
 	cancel()
@@ -115,8 +117,10 @@ func (h *heartbeat) report(ctx context.Context) error {
 	default:
 		// An uncertain create whose machine is listed resolves: the
 		// machine exists, and is classified below. So does an uncertain
-		// Migrate or CancelMigration whose attempt a machine reports.
-		if err := j.ResolveListed(resp.GetMachines()); err != nil {
+		// Migrate or CancelMigration whose attempt a machine reports, and an
+		// AttachVolume or a power-on that took effect.
+		promises := func(op JournalOp) string { return h.promises(ctx, op) }
+		if err := j.ResolveListed(resp.GetMachines(), given, promises); err != nil {
 			r.incompleteReason = ReasonJournalUnwritable
 			break
 		}

@@ -274,10 +274,13 @@ lists what keeps its record's inventory quarantine on:
   resolve on their own: a create whose machine the runtime lists, a
   `Migrate` or `CancelMigration` whose attempt a machine of the call's id,
   Machine and epoch reports, in any phase, a `PrepareMigration` whose
-  target reports a receive of its attempt, an attachment released with
-  the same key, and every migration call of a machine once its
-  `DeleteMachine` succeeded. A `Promote` of a committed migration that is
-  left open is never unresolved: it is repeated until it completes.
+  target reports a receive of its attempt, an `AttachVolume` whose volume
+  the runtime lists on that machine and an `UpdatePower` that turned a
+  machine on which it lists as on (both only at a runtime that promises
+  safe retry of the call), an attachment released with the same key, and
+  every migration call of a machine once its `DeleteMachine` succeeded. A
+  `Promote` of a committed migration that is left open is never
+  unresolved: it is repeated until it completes.
 - `foreignMachines`: machines the runtime holds that no copy bound to the
   current incarnation, with an entry, explains. The computelet never stops
   or deletes them. A paused migration target that is the host's own, and

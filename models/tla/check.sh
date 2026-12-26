@@ -354,6 +354,8 @@ mutations=(
   "MCHostLost HostLostRun WorkWaits workFirst"
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice resolveWithoutGuarantee"
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice releaseWithoutGuarantee"
+  "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice listedWithoutGuarantee"
+  "JournalResolution MCJournalResolution NoUnaccountedDevice listedCloses"
   "JournalResolution MCJournalResolution NoUnaccountedDevice noTombstone"
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice rebootResolves"
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice resumesAfterRelease"

@@ -410,7 +410,7 @@ func TestJournalCreateResolution(t *testing.T) {
 	_, _ = j.Begin(JournalCreateMachine, machineKey("i1", 1))
 	_, _ = j.Begin(JournalCreateMachine, machineKey("i2", 1))
 	_ = j.Abandon()
-	if err := j.ResolveListed([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "i1", Epoch: 1}}}); err != nil {
+	if err := j.ResolveListed([]*machinev1alpha1.Machine{{Ref: &machinev1alpha1.MachineRef{Id: "i1", Epoch: 1}}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	un := j.Unresolved()
@@ -832,7 +832,7 @@ func TestJournalAttemptResolution(t *testing.T) {
 			if len(j.Unresolved()) != 2 {
 				t.Fatalf("unresolved %+v, want the Migrate and the CancelMigration", j.Unresolved())
 			}
-			if err := j.ResolveListed(tc.listed); err != nil {
+			if err := j.ResolveListed(tc.listed, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(j.Unresolved()) == 0; got != tc.resolved {

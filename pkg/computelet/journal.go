@@ -315,7 +315,8 @@ const (
 	// is retired, and no call names the attempt again.
 	resolvedRetired = "retired"
 	// resolvedListed: the runtime lists what the call would have done: the
-	// machine a create made, or the attempt a Migrate started (ResolveListed).
+	// machine a create made, the attempt a Migrate started, the volume an
+	// AttachVolume plugged or the machine a power-on started (ResolveListed).
 	resolvedListed = "listed"
 	// resolvedRetried: a repeat of the call with the same key was answered
 	// OK by an endpoint that lists the operation in
@@ -1219,6 +1220,13 @@ func (j *Journal) Abandon() error {
 	return nil
 }
 
+// effect is what the runtime lists of an AttachVolume's or a power-on's key: the
+// machine's volume and attachment, or the machine.
+func (k JournalKey) effect() JournalKey {
+	k.Intent, k.Generation = "", 0
+	return k
+}
+
 // MachineKey names a machine the runtime lists: its ERI id and epoch.
 type MachineKey struct {
 	ID    string
@@ -1242,18 +1250,47 @@ type MachineKey struct {
 //   - a PrepareMigration whose target reports a receive of the call's
 //     attempt, in any state: the machine of the call's ERI id, Machine UID
 //     and epoch is prepared for it, and is accounted as the target it is.
+//   - an AttachVolume whose machine, of the call's ERI id, Machine UID and epoch,
+//     has the volume of the call's name and attachment, and a power-on whose
+//     machine is on. The call took effect and its answer was lost, so no pass
+//     makes it again. A copy of it may still be on its way. So the runtime's
+//     provider must have promised safe retry of the call when it was made, and
+//     still promise it: then no copy undoes a later DetachVolume (models/tla,
+//     JournalResolution) or a power-off, which has a higher generation. given
+//     are the entries that were unresolved before the list was asked for: the
+//     list tells nothing of a call that was given up later.
+//
+// promises is the provider that promises safe retry of an operation now, or "". It is
+// asked only if a call of given needs it.
 //
 // Each holds whatever session, incarnation or boot made the call: the
 // evidence is the provider's, keyed by the machine and the attempt, not by
 // who asked. An entry nothing listed resolves stays unresolved, however
 // old: no reboot resolves it; only an answered call of its attempt, its
 // source's retirement (Forget) or an operator does.
-func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine) error {
+func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine, given []JournalEntry, promises func(JournalOp) string) error {
+	provider, before := map[JournalOp]string{}, map[uint64]bool{}
+	for _, e := range given {
+		if e.Op != JournalAttachVolume && e.Op != JournalUpdatePower {
+			continue
+		}
+		before[e.ID] = true
+		if _, asked := provider[e.Op]; !asked {
+			provider[e.Op] = promises(e.Op)
+		}
+	}
 	created := map[MachineKey]bool{}
+	inEffect := map[JournalKey]bool{}
 	attempts, receives := map[JournalKey]bool{}, map[JournalKey]bool{}
 	for _, m := range machines {
 		ref := m.GetRef()
 		created[MachineKey{ID: ref.GetId(), Epoch: ref.GetEpoch()}] = true
+		key := JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch()}
+		inEffect[key] = m.GetPower() == machinev1alpha1.Power_POWER_ON
+		for _, v := range m.GetVolumes() {
+			key.Name, key.Attachment = v.GetName(), v.GetAttachmentId()
+			inEffect[key] = true
+		}
 		if a := m.GetMigration().GetAttemptId(); a != "" {
 			attempts[JournalKey{Machine: ref.GetId(), MachineUID: ref.GetMachineId(), Epoch: ref.GetEpoch(), Attempt: a,
 				Endpoint: m.GetMigration().GetTargetEndpoint()}] = true
@@ -1273,6 +1310,7 @@ func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine) error {
 		case e.Op == JournalCreateMachine && created[MachineKey{ID: e.Key.Machine, Epoch: e.Key.Epoch}]:
 		case (e.Op == JournalMigrate || e.Op == JournalCancelMigration) && attempts[e.Key]:
 		case e.Op == JournalPrepareMigration && e.Key.Attempt != "" && receives[e.Key]:
+		case before[e.ID] && inEffect[e.Key.effect()] && retriable(e.Op, e.Key) && promisedBy(e, provider[e.Op]):
 		default:
 			continue
 		}
