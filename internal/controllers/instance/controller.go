@@ -54,8 +54,8 @@ const EpochFieldManager = "ectobase-instance-controller-epoch"
 // other controllers (e.g. the scheduler's cellRef) are never touched.
 type Reconciler struct {
 	client.Client
-	// APIReader reads past the cache: the SingleWriter check and the Volume's
-	// epoch counter must see the apiserver's current state. SetupWithManager
+	// APIReader reads past the cache: a Volume's holder and its epoch counter
+	// must be the apiserver's current ones. SetupWithManager
 	// defaults it to the manager's.
 	APIReader client.Reader
 	// LeaseNamespace holds the provider Leases, by which a provider runs.
@@ -67,6 +67,9 @@ type Reconciler struct {
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if err := r.letInstancesGo(ctx, req.NamespacedName); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.releaseVolumes(ctx, req.NamespacedName); err != nil {
 		return ctrl.Result{}, err
 	}
 	m := &computev1alpha1.Machine{}
@@ -267,11 +270,16 @@ func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machin
 
 // SetupWithManager registers the controller. Runtime objects map back to
 // their Machine through the runtime.ectobase.dev/machine label, so deleted
-// or drifted objects are re-converged. A Volume, and every VolumeAttachment
-// of it, also maps to every Machine in its namespace that names the Volume:
+// or drifted objects are re-converged. A Volume also maps to every Machine in its
+// namespace that names it:
 //   - a placement re-labels their attachments
 //   - a Volume created late clears VolumeNotFound
-//   - the holder's attachment being deleted lets a waiting Machine attach
+//   - one without a holder any more lets a waiting Machine attach
+//
+// It maps to its holder too, by name, also if that Machine is gone, and so does an
+// attachment of it: the holder is cleared once the last one has gone (releaseVolumes). A
+// Machine that goes, or whose volumes change, maps to every other one that names a volume
+// of it, as that one says whether the holder releases it.
 //
 // A MachineClass maps to every Machine of it, and a NetworkAttachmentClass to
 // every Machine with an interface of it (a class created late clears
@@ -311,13 +319,45 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	}
+	holderOf := func(vol *storagev1alpha1.Volume) []reconcile.Request {
+		if vol.Status.Holder == nil {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: vol.Namespace, Name: vol.Status.Holder.Name}}}
+	}
 	volumeToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return volumeUsers(ctx, obj.GetNamespace(), obj.GetName())
+		reqs := volumeUsers(ctx, obj.GetNamespace(), obj.GetName())
+		if vol, ok := obj.(*storagev1alpha1.Volume); ok {
+			reqs = append(reqs, holderOf(vol)...)
+		}
+		return reqs
 	})
 	volumeGrantToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		reqs := machineOf(obj)
 		if va, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok {
-			reqs = append(reqs, volumeUsers(ctx, va.Namespace, va.Spec.VolumeRef.Name)...)
+			vol := &storagev1alpha1.Volume{}
+			if found, err := r.lookup(ctx, vol, client.ObjectKey{Namespace: va.Namespace, Name: va.Spec.VolumeRef.Name}); err == nil && found {
+				reqs = append(reqs, holderOf(vol)...)
+			}
+		}
+		return reqs
+	})
+	leaves := builder.WithPredicates(predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			was, ok1 := e.ObjectOld.(*computev1alpha1.Machine)
+			now, ok2 := e.ObjectNew.(*computev1alpha1.Machine)
+			return ok1 && ok2 && (was.DeletionTimestamp.IsZero() != now.DeletionTimestamp.IsZero() || !slices.Equal(was.Spec.Volumes, now.Spec.Volumes))
+		},
+	})
+	toWaiting := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		m, ok := obj.(*computev1alpha1.Machine)
+		if !ok {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for _, v := range m.Spec.Volumes {
+			reqs = append(reqs, volumeUsers(ctx, m.Namespace, v.VolumeRef.Name)...)
 		}
 		return reqs
 	})
@@ -409,9 +449,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return reqs
 	})
 
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &storagev1alpha1.Volume{}, storagev1alpha1.VolumeHolderField, VolumeHolder); err != nil {
+		return fmt.Errorf("indexing the volumes by their holder: %w", err)
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("instance").
 		For(&computev1alpha1.Machine{}).
+		Watches(&computev1alpha1.Machine{}, toWaiting, leaves).
 		Watches(&runtimev1alpha1.MachineInstance{}, toMachine).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toMachine).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, volumeGrantToMachines).

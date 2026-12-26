@@ -14,7 +14,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 )
 
 // errEpochRace ends a reconcile whose Volume changed between the read and
@@ -45,16 +44,14 @@ func (r *Reconciler) storageProviders(ctx context.Context, grants map[string]Vol
 }
 
 // allocate gives m a new attachment of the Volume at key. Past the cache, it
-// checks that the Volume exists, is not being deleted, and is held by no
-// other Machine (SingleWriter, see Holders: an attachment being deleted
-// still holds it, until the host and the backend have let it go). Then it takes the Volume's next attachment
-// epoch by a status apply guarded by the resourceVersion it read.
+// checks that the Volume exists, is not being deleted, and has no other Machine
+// as its holder. Then it takes the Volume's next attachment epoch, and the
+// Volume, by one status apply guarded by the resourceVersion it read (take).
 //
 // A Volume that changed in between returns errEpochRace. An epoch whose
 // attachment is never created stays a gap, which ERI §7.2 allows: the
-// counter only has to be monotonic. The single worker of the instance
-// controller serializes the check and the create within one process. The
-// backend's epoch rules are the net behind it.
+// counter only has to be monotonic. The backend's epoch rules are the net
+// behind it.
 //
 // The epochs after the attachment's own that go to a cell (DelegatedEpochs) are
 // taken by the same write, so none is handed out again.
@@ -80,13 +77,9 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, k
 		return VolumeGrant{}, nil, fmt.Errorf("volume %s: %w", key.Name, errEpochRace)
 	}
 
-	attached := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.APIReader.List(ctx, attached, client.InNamespace(m.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
-		return VolumeGrant{}, nil, fmt.Errorf("listing the attachments of volume %s: %w", key.Name, err)
-	}
-	if holders := Holders(attached.Items, m.UID); len(holders) > 0 {
-		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonVolumeInUse, Message: InUseMessage(key.Name, holders)}, nil
+	if vol.Status.Holder != nil && !holds(m, vol) {
+		issue, err := r.inUse(ctx, vol)
+		return VolumeGrant{}, issue, err
 	}
 
 	next := vol.Status.AttachmentEpoch + 1
@@ -94,14 +87,8 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, k
 	if err != nil {
 		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonEpochsExhausted, Message: err.Error()}, nil
 	}
-	counter := storageac.Volume(vol.Name, vol.Namespace).
-		WithResourceVersion(vol.ResourceVersion).
-		WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(upTo))
-	if err := r.Status().Apply(ctx, counter, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-			return VolumeGrant{}, nil, fmt.Errorf("volume %s: %w", key.Name, errEpochRace)
-		}
-		return VolumeGrant{}, nil, fmt.Errorf("taking the next attachment epoch of volume %s: %w", key.Name, err)
+	if err := r.take(ctx, m, vol, upTo); err != nil {
+		return VolumeGrant{}, nil, err
 	}
 	return VolumeGrant{Epoch: next, VolumeUID: vol.UID, Pool: PlacedPool(vol)}, nil, nil
 }

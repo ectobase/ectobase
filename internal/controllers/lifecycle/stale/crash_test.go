@@ -358,6 +358,16 @@ func (w *world) check(ctx context.Context) {
 		w.phase = phases[is]
 	}
 	over := a == nil || w.phase == runtimev1alpha1.DelegationPhaseRevoked
+	// Whatever is attached, the Volume says whose it is.
+	for _, g := range left {
+		va, ok := g.(*runtimev1alpha1.VolumeAttachment)
+		if !ok {
+			continue
+		}
+		vol := &storagev1alpha1.Volume{}
+		Expect(unlimited.Get(ctx, w.key(va.Spec.VolumeRef.Name), vol)).To(Succeed())
+		Expect(vol.Status.Holder).To(HaveValue(HaveField("UID", BeEquivalentTo(va.Labels[runtimev1alpha1.LabelMachineUID]))), "the holder of %s, which %s is of", vol.Name, va.Name)
+	}
 	if f != nil {
 		Expect(f.Spec.Reason).To(Equal(w.e.fence), "the Fence of the first range")
 		Expect(f.Spec.HostExclusionRequired).To(Equal(w.e.hostLost), "somebody has to vouch for the lost host")
@@ -413,7 +423,9 @@ func (w *world) done(ctx context.Context) bool {
 	}
 	m := w.machine(ctx)
 	if w.e.deleted {
-		return m == nil
+		vols := &storagev1alpha1.VolumeList{}
+		Expect(unlimited.List(ctx, vols, client.InNamespace(w.ns))).To(Succeed())
+		return m == nil && !slices.ContainsFunc(vols.Items, func(v storagev1alpha1.Volume) bool { return v.Status.Holder != nil })
 	}
 	return m.Status.Epoch == w.e.next() && insts[w.e.next()] != nil && !computev1alpha1.MigrationActive(m.Status.Migration)
 }

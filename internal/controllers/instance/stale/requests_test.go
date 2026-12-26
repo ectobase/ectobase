@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -55,7 +56,8 @@ func (c heldBack) List(ctx context.Context, list client.ObjectList, opts ...clie
 // holdBack makes a heldBack of the namespace and of what has none.
 func holdBack(ctx context.Context, namespace string) client.Client {
 	GinkgoHelper()
-	b := fake.NewClientBuilder().WithScheme(k8sClient.Scheme())
+	b := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+		WithIndex(&storagev1alpha1.Volume{}, storagev1alpha1.VolumeHolderField, instance.VolumeHolder)
 	for _, list := range []client.ObjectList{
 		&computev1alpha1.MachineList{}, &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{},
 		&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.FenceList{}, &storagev1alpha1.VolumeList{},
@@ -75,16 +77,18 @@ func holdBack(ctx context.Context, namespace string) client.Client {
 }
 
 // asked is what a pass asked the apiserver for: its reads past the cache, and its writes.
-type asked struct{ reads, writes []string }
+// late are the patches of a status that met a change.
+type asked struct{ reads, writes, late []string }
 
 func kindOf(obj any) string {
 	return strings.TrimSuffix(reflect.TypeOf(obj).Elem().Name(), "ApplyConfiguration")
 }
 
-// during is what goes on meanwhile: before each apply of the pass, and after each of its
-// reads of one object past the cache, the nth of its kind.
+// during is what goes on meanwhile: before each apply of the pass and each patch of a
+// status, and after each of its reads of one object past the cache, the nth of its kind.
 type during struct {
 	apply func(obj runtime.ApplyConfiguration)
+	patch func(obj client.Object)
 	read  func(kind string, n int)
 }
 
@@ -125,7 +129,15 @@ func pass(ctx context.Context, namespace string, cache client.Client, meanwhile 
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			a.writes = append(a.writes, kindOf(obj)+"/"+sub)
-			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			if meanwhile.patch != nil {
+				meanwhile.patch(obj)
+			}
+			kind := kindOf(obj)
+			err := c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			if apierrors.IsConflict(err) {
+				a.late = append(a.late, kind)
+			}
+			return err
 		},
 	})
 	res, err := (&instance.Reconciler{Client: writer, APIReader: reader}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "web"}})
@@ -426,6 +438,55 @@ var _ = Describe("a pass of the instance controller", func() {
 			c := volumesReady()
 			Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
 			Expect(c.Message).To(ContainSubstring("Machine db"))
+		})
+
+		It("does not clear the holder of a Volume that the Machine took again after it was read", func() {
+			activate()
+			namesData()
+			settle()
+			holder := func() *storagev1alpha1.VolumeHolder {
+				vol := &storagev1alpha1.Volume{}
+				Expect(k8sClient.Get(ctx, key("data"), vol)).To(Succeed())
+				return vol.Status.Holder
+			}
+			web := &storagev1alpha1.VolumeHolder{Name: "web", UID: m.UID}
+			Expect(holder()).To(Equal(web))
+			first := counter("data")
+
+			By("the disk taken off, and all of it let go")
+			change(func() { m.Spec.Volumes = m.Spec.Volumes[:1] })
+			left := func() bool {
+				_, err := grantOf("web.e1.data")
+				return err == nil || len(instance.RecordOf(assignment())) != 2
+			}
+			for tries := 0; left(); tries++ {
+				Expect(tries).To(BeNumerically("<", 50))
+				Expect(holder()).To(Equal(web), "it is cleared only after that")
+				settle()
+				time.Sleep(50 * time.Millisecond)
+			}
+
+			By("a deposed controller that read this, and writes after the disk is back and taken by the new one")
+			late := false
+			a, _, err := pass(ctx, ns, k8sClient, during{patch: func(obj client.Object) {
+				if _, ok := obj.(*storagev1alpha1.Volume); !ok || late {
+					return
+				}
+				late = true
+				namesData()
+				settle()
+				Expect(holder()).To(Equal(web))
+				Expect(counter("data")).To(BeNumerically(">", first))
+			}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(late).To(BeTrue(), "the pass cleared no holder")
+			Expect(a.late).To(Equal([]string{"Volume"}), "the late write is refused")
+			Expect(holder()).To(Equal(web))
+			Expect(counter("data")).To(Equal(first+1+w), "and nobody had to take the Volume again")
+			va, err := grantOf("web.e1.data")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(va.DeletionTimestamp).To(BeNil())
+			Expect(va.Spec.Epoch).To(Equal(first + 1))
 		})
 
 		It("takes no range when the Volume changed after it was read", func() {

@@ -359,6 +359,9 @@ type subjectsPass struct {
 	noClass           *ClassNotFoundError
 	// waits is set while a name is held that sends no event.
 	waits bool
+	// foreign are the Volumes that m names and is not the holder of: no attachment is
+	// created for one.
+	foreign map[types.UID]bool
 }
 
 // conditions are the Machine's VolumesReady and NetworkReady.
@@ -396,9 +399,14 @@ func (p *subjectsPass) conditions() (volumes metav1.Condition, network *metav1.C
 // or interface is added to the spec only with its entry. One that cannot be
 // delegated is not added, and does not hold back the next execution.
 //
+// An entry of a Volume that has another holder, or none, is of a pass that ended
+// between the entry and its grant, and went on after others had the Volume. Its epochs
+// are given back, and m starts anew with that Volume. But a grant that the backend has
+// accepted is what m uses: it stays, and if the Volume has no holder, m is it again.
+//
 // The grants of a range that is prepared name those of from that they take over from.
 func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, from *source) (*subjectsPass, error) {
-	p := &subjectsPass{refused: refusals{}, networks: refusals{}}
+	p := &subjectsPass{refused: refusals{}, networks: refusals{}, foreign: map[types.UID]bool{}}
 	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that exist
 	names := map[types.UID]string{}                 // the grant each Volume wants
 	for _, mv := range m.Spec.Volumes {
@@ -409,6 +417,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		}
 		if found {
 			volumes[mv.Name], names[vol.UID] = vol, GrantName(m, a.Spec.Epoch, mv.Name)
+			p.foreign[vol.UID] = !holds(m, vol)
 		}
 	}
 	networks, err := r.networks(ctx, m, a.Spec.Epoch)
@@ -421,7 +430,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		defer func() { going = going || out }()
 		if s.VolumeUID != "" {
 			name, wanted := names[s.VolumeUID]
-			return !wanted || (g != nil && g.GetName() != name)
+			return !wanted || (g != nil && g.GetName() != name) || (p.foreign[s.VolumeUID] && !accepted(g))
 		}
 		res, resolved := networks[s.Interface]
 		if resolved {
@@ -457,8 +466,17 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		}
 		name := names[vol.UID]
 		if entryOf(func(s Subject) bool { return s.VolumeUID == vol.UID }) != nil {
-			if slices.ContainsFunc(p.grants, func(g client.Object) bool { return !g.GetDeletionTimestamp().IsZero() && volumeOf(g) == vol.UID }) {
+			of := func(is func(client.Object) bool) bool {
+				return slices.ContainsFunc(p.grants, func(g client.Object) bool { return volumeOf(g) == vol.UID && is(g) })
+			}
+			switch {
+			case of(func(g client.Object) bool { return !g.GetDeletionTimestamp().IsZero() }), p.foreign[vol.UID] && !of(accepted):
 				issue(computev1alpha1.ReasonVolumeReleasing, "an earlier attachment of Volume %s is being released", vol.Name)
+			case vol.Status.Holder == nil:
+				// A holder comes only with a higher epoch: this one stays a gap.
+				if err := r.take(ctx, m, vol, vol.Status.AttachmentEpoch+1); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
@@ -489,6 +507,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		if g.VolumeUID != vol.UID || g.Pool == "" {
 			return nil, errEpochRace // created anew since it was read
 		}
+		p.foreign[vol.UID] = false
 		record, added = append(record, Subject{VolumeUID: g.VolumeUID, Pool: g.Pool, UpToEpoch: g.Epoch + runtimev1alpha1.DelegatedEpochs}), true
 	}
 	for _, iface := range m.Spec.Interfaces {
@@ -597,7 +616,7 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 			continue
 		}
 		i := slices.IndexFunc(record, func(s Subject) bool { return s.VolumeUID == vol.UID })
-		if i < 0 || !free(record[i], name) {
+		if i < 0 || !free(record[i], name) || p.foreign[vol.UID] && existing[name] == nil {
 			continue
 		}
 		// The volume's grant under another name goes first.

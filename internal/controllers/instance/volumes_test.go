@@ -4,81 +4,14 @@
 package instance
 
 import (
-	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
-
-func attachment(machine string, uid types.UID, deleting bool) runtimev1alpha1.VolumeAttachment {
-	va := runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{
-		Name: machine + ".e1.data",
-		Labels: map[string]string{
-			runtimev1alpha1.LabelMachine:    machine,
-			runtimev1alpha1.LabelMachineUID: string(uid),
-		},
-	}}
-	if deleting {
-		now := metav1.Now()
-		va.DeletionTimestamp = &now
-	}
-	return va
-}
-
-func TestHolders(t *testing.T) {
-	tests := []struct {
-		name     string
-		attached []runtimev1alpha1.VolumeAttachment
-		want     []Holder
-	}{
-		{name: "nobody", want: nil},
-		{name: "another Machine blocks", attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", false)}, want: []Holder{{Machine: "db"}}},
-		{name: "the same Machine passes", attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "web-uid", false)}, want: nil},
-		{name: "the same Machine's terminating attachment passes", attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "web-uid", true)}, want: nil},
-		{
-			name:     "a terminating attachment blocks until it is gone",
-			attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", true)},
-			want:     []Holder{{Machine: "db", Releasing: true}},
-		},
-		{
-			name:     "a holder with a live attachment is not releasing",
-			attached: []runtimev1alpha1.VolumeAttachment{attachment("db", "db-uid", true), attachment("db", "db-uid", false)},
-			want:     []Holder{{Machine: "db"}},
-		},
-		{
-			name:     "an earlier incarnation of the same name blocks",
-			attached: []runtimev1alpha1.VolumeAttachment{attachment("web", "old-web-uid", false)},
-			want:     []Holder{{Machine: "web"}},
-		},
-		{
-			name: "every holder once, sorted",
-			attached: []runtimev1alpha1.VolumeAttachment{
-				attachment("db", "db-uid", false), attachment("api", "api-uid", true), attachment("db", "db-uid", false),
-			},
-			want: []Holder{{Machine: "api", Releasing: true}, {Machine: "db"}},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := Holders(tt.attached, "web-uid"); !slices.Equal(got, tt.want) {
-				t.Fatalf("Holders = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestInUseMessage(t *testing.T) {
-	got := InUseMessage("shared", []Holder{{Machine: "api", Releasing: true}, {Machine: "db"}})
-	const want = "Volume shared is attached to Machine api (releasing it), Machine db"
-	if got != want {
-		t.Fatalf("InUseMessage = %q, want %q", got, want)
-	}
-}
 
 func TestVolumesReady(t *testing.T) {
 	ready := VolumesReady(nil)
@@ -87,13 +20,13 @@ func TestVolumesReady(t *testing.T) {
 	}
 
 	got := VolumesReady([]VolumeIssue{
-		{Volume: "data", Reason: computev1alpha1.ReasonVolumeInUse, Message: "Volume shared is attached to Machine db"},
+		{Volume: "data", Reason: computev1alpha1.ReasonVolumeInUse, Message: "Volume shared is held by Machine db"},
 		{Volume: "logs", Reason: computev1alpha1.ReasonVolumeNotFound, Message: "Volume web-logs does not exist"},
 	})
 	if got.Status != metav1.ConditionFalse || got.Reason != computev1alpha1.ReasonVolumeInUse {
 		t.Fatalf("got %+v, want False with the first issue's reason", got)
 	}
-	const want = "volume data: Volume shared is attached to Machine db; volume logs: Volume web-logs does not exist"
+	const want = "volume data: Volume shared is held by Machine db; volume logs: Volume web-logs does not exist"
 	if got.Message != want {
 		t.Fatalf("message %q, want %q", got.Message, want)
 	}

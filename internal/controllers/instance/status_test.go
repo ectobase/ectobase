@@ -24,7 +24,7 @@ func TestProjectStatus(t *testing.T) {
 		State: runtimev1alpha1.InstanceStateRunning,
 	}}
 	volumesReady := VolumesReady(nil)
-	inUse := VolumesReady([]VolumeIssue{{Volume: "root", Reason: computev1alpha1.ReasonVolumeInUse, Message: "Volume web-0-root is attached to Machine db"}})
+	inUse := VolumesReady([]VolumeIssue{{Volume: "root", Reason: computev1alpha1.ReasonVolumeInUse, Message: "Volume web-0-root is held by Machine db"}})
 	// shows is m as it looks once the projection of a running instance with
 	// ready volumes landed, at transition time earlier.
 	shows := func() *computev1alpha1.Machine {

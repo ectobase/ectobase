@@ -225,6 +225,11 @@ var _ = Describe("instance controller", func() {
 		volumesSay(loser, computev1alpha1.ReasonVolumeInUse, "Machine "+winner.Name)
 		Consistently(hasAttachment).WithArguments(loser.Name, "data").WithTimeout(holdsFor).Should(BeFalse())
 		Expect(f.counter("shared")).To(Equal(1 + w))
+		Expect(f.holder("shared")).To(Equal(winner.Name))
+
+		By("switching the holder off")
+		f.update(winner, func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
+		Consistently(f.holder).WithArguments("shared").WithTimeout(holdsFor).Should(Equal(winner.Name))
 
 		By("deleting the holder, whose attachment its backend still holds")
 		f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
@@ -234,10 +239,171 @@ var _ = Describe("instance controller", func() {
 		volumesSay(loser, computev1alpha1.ReasonVolumeInUse, "Machine "+winner.Name+" (releasing it)")
 		Consistently(hasAttachment).WithArguments(loser.Name, "data").WithTimeout(holdsFor).Should(BeFalse())
 		f.letGo(grant)
+
+		By("ending its delegation, whose record could still get the Volume until then")
+		Consistently(f.holder).WithArguments("shared").WithTimeout(holdsFor).Should(Equal(winner.Name))
+		a1 := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, f.key(winner.Name+".e1"), a1)).To(Succeed())
+		f.remove(a1)
 		Eventually(func(g Gomega) {
 			g.Expect(attached(g, loser.Name, "data").Spec.Epoch).To(Equal(2+w), "the epoch after the range of the one before")
 		}).Should(Succeed())
 		volumesSay(loser, computev1alpha1.ReasonVolumesReady, "")
+	})
+
+	Describe("a Machine that has a range of a Volume on record, but no attachment as the write failed, while another one took the Volume", func() {
+		var a, b *computev1alpha1.Machine
+		BeforeEach(func() {
+			f.newVolume("shared", f.pool)
+			named := func(name string) *computev1alpha1.Machine {
+				return f.machine(func(m *computev1alpha1.Machine) {
+					m.Name, m.Spec.Volumes = name, []computev1alpha1.MachineVolume{ref("data", "shared")}
+				})
+			}
+			writes.refuse(f.key("a.e1.data"))
+			DeferCleanup(writes.refuse, client.ObjectKey{})
+			a = named("a")
+			Eventually(writes.refused).ShouldNot(BeZero())
+			b = named("b")
+			volumesSay(b, computev1alpha1.ReasonVolumeInUse, "Machine a")
+			Expect(hasAttachment("b", "data")).To(BeFalse())
+		})
+
+		It("keeps the Volume, and attaches it with the epochs that it has", func() {
+			writes.refuse(client.ObjectKey{})
+			volumesSay(a, computev1alpha1.ReasonVolumesReady, "")
+			Expect(attached(Default, "a", "data").Spec.Epoch).To(Equal(int64(1)))
+			Expect(f.holder("shared")).To(Equal("a"))
+			Expect(hasAttachment("b", "data")).To(BeFalse())
+			Expect(f.counter("shared")).To(Equal(1+w), "no pass burns an epoch")
+		})
+	})
+
+	// What a late write of a deposed controller leaves, or somebody who writes the holder by hand.
+	Describe("a Machine that has a range of a Volume on record, but no attachment, while another one is the holder", func() {
+		var a, b *computev1alpha1.Machine
+		BeforeEach(func() {
+			f.newVolume("shared", f.pool)
+			named := func(name string) *computev1alpha1.Machine {
+				return f.machine(func(m *computev1alpha1.Machine) {
+					m.Name, m.Spec.Volumes = name, []computev1alpha1.MachineVolume{ref("data", "shared")}
+				})
+			}
+			writes.refuse(f.key("a.e1.data"))
+			DeferCleanup(writes.refuse, client.ObjectKey{})
+			a = named("a")
+			Eventually(writes.refused).ShouldNot(BeZero())
+			b = named("b")
+			volumesSay(b, computev1alpha1.ReasonVolumeInUse, "Machine a")
+			f.setHolder("shared", nil) // a has to give its range back first, so b gets the Volume
+			Eventually(f.holder).WithArguments("shared").Should(Equal("b"))
+			volumesSay(b, computev1alpha1.ReasonVolumesReady, "")
+		})
+
+		It("leaves it to that one", func() {
+			writes.refuse(client.ObjectKey{})
+			volumesSay(a, computev1alpha1.ReasonVolumeInUse, "Machine b")
+			Consistently(hasAttachment).WithArguments("a", "data").WithTimeout(holdsFor).Should(BeFalse())
+			Expect(attached(Default, "b", "data").DeletionTimestamp).To(BeNil())
+			was := f.counter("shared")
+			Consistently(f.counter).WithArguments("shared").WithTimeout(holdsFor).Should(Equal(was), "no pass burns an epoch")
+		})
+
+		It("starts at a new range once that one is gone", func() {
+			grant, assignment := attached(Default, "b", "data"), &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, f.key("b.e1"), assignment)).To(Succeed())
+			f.remove(b)
+			f.remove(grant)
+			f.remove(assignment)
+			writes.refuse(client.ObjectKey{})
+			Eventually(func(g Gomega) {
+				va := attached(g, "a", "data")
+				g.Expect(va.Spec.Epoch).To(BeNumerically(">", grant.Spec.Epoch+w))
+				g.Expect(va.DeletionTimestamp).To(BeNil())
+			}).Should(Succeed())
+			Expect(f.holder("shared")).To(Equal("a"))
+			volumesSay(a, computev1alpha1.ReasonVolumesReady, "")
+			f.shows(a, computev1alpha1.ReasonDelegated, "")
+		})
+	})
+
+	It("gives a range back whose attachment the backend has not accepted, once another Machine is the holder", func() {
+		f.newVolume("shared", f.pool)
+		f.holdStep(testenv.StepDelegate, "a.e1.data")
+		a := f.machine(func(m *computev1alpha1.Machine) {
+			m.Name, m.Spec.Volumes = "a", []computev1alpha1.MachineVolume{ref("data", "shared")}
+		})
+		Eventually(hasAttachment).WithArguments("a", "data").Should(BeTrue())
+		b := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: "b"}, Spec: *a.Spec.DeepCopy()}
+		b.Spec.Power = computev1alpha1.PowerOff
+		Expect(k8sClient.Create(ctx, b)).To(Succeed())
+		volumesSay(b, computev1alpha1.ReasonVolumeInUse, "held by Machine a")
+		was := attached(Default, "a", "data").UID
+		Eventually(func(g Gomega) {
+			if f.holder("shared") == "a" {
+				f.setHolder("shared", nil)
+			}
+			g.Expect(hasAttachment("b", "data")).To(BeTrue())
+		}).Should(Succeed())
+		volumesSay(a, computev1alpha1.ReasonVolumeInUse, "held by Machine b")
+		Eventually(func() error { return k8sClient.Get(ctx, f.key("a.e1.data"), &runtimev1alpha1.VolumeAttachment{}) }).Should(Satisfy(apierrors.IsNotFound))
+		Expect(attached(Default, "b", "data").UID).NotTo(Equal(was))
+	})
+
+	It("makes a Machine the holder again whose attachment stands", func() {
+		f.started()
+		was := attached(Default, "web", "root")
+		f.setHolder("web-root", nil)
+		Eventually(f.holder).WithArguments("web-root").Should(Equal("web"))
+		is := attached(Default, "web", "root")
+		Expect(is.UID).To(Equal(was.UID))
+		Expect(is.DeletionTimestamp).To(BeNil())
+		Expect(is.Spec.Epoch).To(Equal(was.Spec.Epoch))
+	})
+
+	It("clears the holder once a disk is off a Machine that runs, and another Machine gets it then", func() {
+		f.newVolume("data", f.pool)
+		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
+		b := f.machine(func(m *computev1alpha1.Machine) {
+			m.Name, m.Spec.Volumes = "b", []computev1alpha1.MachineVolume{ref("data", "data")}
+		})
+		volumesSay(b, computev1alpha1.ReasonVolumeInUse, "Volume data is held by Machine web")
+		f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = m.Spec.Volumes[:1] })
+		volumesSay(b, computev1alpha1.ReasonVolumeInUse, "held by Machine web (releasing it)")
+		Consistently(f.holder).WithArguments("data").WithTimeout(holdsFor).Should(Equal("web"))
+		f.d.Hold(nil)
+		volumesSay(b, computev1alpha1.ReasonVolumesReady, "")
+		Expect(f.holder("data")).To(Equal("b"))
+		Expect(f.holder("web-root")).To(Equal("web"))
+	})
+
+	It("clears a holder of which nothing else is left", func() {
+		// The Machine went right after it took the epochs.
+		f.newVolume("data", f.pool)
+		f.setHolder("data", &storagev1alpha1.VolumeHolder{Name: "gone", UID: "gone-uid"})
+		Eventually(f.holder).WithArguments("data").Should(BeEmpty())
+		Expect(f.counter("data")).To(Equal(int64(1)), "the epochs stay taken")
+	})
+
+	It("has a new Machine wait for what the one before it under its name has", func() {
+		m := f.started()
+		grant, assignment := attached(Default, "web", "root"), f.instanceAt(Default, 1)
+		f.remove(m)
+		again := f.machine()
+		Consistently(func(g Gomega) {
+			vol := &storagev1alpha1.Volume{}
+			g.Expect(k8sClient.Get(ctx, f.key("web-root"), vol)).To(Succeed())
+			g.Expect(vol.Status.Holder).To(HaveValue(HaveField("UID", m.UID)))
+		}).WithTimeout(holdsFor).Should(Succeed())
+		f.remove(grant)
+		f.remove(assignment)
+		Eventually(func(g Gomega) {
+			vol := &storagev1alpha1.Volume{}
+			g.Expect(k8sClient.Get(ctx, f.key("web-root"), vol)).To(Succeed())
+			g.Expect(vol.Status.Holder).To(HaveValue(HaveField("UID", again.UID)))
+			g.Expect(attached(g, "web", "root").Spec.Epoch).To(Equal(2 + w))
+		}).Should(Succeed())
 	})
 
 	It("reports a Volume that is missing, keeps the rest going, and attaches it once it exists", func() {

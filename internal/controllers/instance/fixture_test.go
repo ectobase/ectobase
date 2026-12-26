@@ -94,6 +94,29 @@ func (f *fixture) counter(volume string) int64 {
 	return vol.Status.AttachmentEpoch
 }
 
+// holder is the Machine that has the Volume, "" for none.
+func (f *fixture) holder(volume string) string {
+	GinkgoHelper()
+	vol := &storagev1alpha1.Volume{}
+	Expect(k8sClient.Get(context.Background(), f.key(volume), vol)).To(Succeed())
+	if vol.Status.Holder == nil {
+		return ""
+	}
+	return vol.Status.Holder.Name
+}
+
+// setHolder writes the holder by hand, nil for none, with one epoch more.
+func (f *fixture) setHolder(volume string, h *storagev1alpha1.VolumeHolder) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		vol := &storagev1alpha1.Volume{}
+		g.Expect(k8sClient.Get(context.Background(), f.key(volume), vol)).To(Succeed())
+		vol.Status.Holder = h
+		vol.Status.AttachmentEpoch++
+		g.Expect(k8sClient.Status().Update(context.Background(), vol)).To(Succeed())
+	}).Should(Succeed())
+}
+
 // place gives a Volume its pool, as the volume scheduler does.
 func (f *fixture) place(volume, pool string) {
 	GinkgoHelper()
