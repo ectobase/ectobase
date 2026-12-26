@@ -174,6 +174,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		storagev1alpha1.VolumeClass{}.OpenAPIModelName():                   schema_ectobase_api_storage_v1alpha1_VolumeClass(ref),
 		storagev1alpha1.VolumeClassList{}.OpenAPIModelName():               schema_ectobase_api_storage_v1alpha1_VolumeClassList(ref),
 		storagev1alpha1.VolumeClassSpec{}.OpenAPIModelName():               schema_ectobase_api_storage_v1alpha1_VolumeClassSpec(ref),
+		storagev1alpha1.VolumeHolder{}.OpenAPIModelName():                  schema_ectobase_api_storage_v1alpha1_VolumeHolder(ref),
 		storagev1alpha1.VolumeList{}.OpenAPIModelName():                    schema_ectobase_api_storage_v1alpha1_VolumeList(ref),
 		storagev1alpha1.VolumePool{}.OpenAPIModelName():                    schema_ectobase_api_storage_v1alpha1_VolumePool(ref),
 		storagev1alpha1.VolumePoolCapacity{}.OpenAPIModelName():            schema_ectobase_api_storage_v1alpha1_VolumePoolCapacity(ref),
@@ -7941,6 +7942,34 @@ func schema_ectobase_api_storage_v1alpha1_VolumeClassSpec(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_storage_v1alpha1_VolumeHolder(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VolumeHolder names a Machine in the Volume's namespace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_storage_v1alpha1_VolumeList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -8321,7 +8350,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VolumeStatus has three writers, on disjoint fields: the volume scheduler (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle, Ready) and the instance controller (attachmentEpoch).",
+				Description: "VolumeStatus has three writers, on disjoint fields: the volume scheduler (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle, Ready) and the instance controller (holder, attachmentEpoch).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"volumePoolRef": {
@@ -8348,6 +8377,12 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 							Description: "Handle is the backend's id of the volume.",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"holder": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Holder is the Machine that has the Volume; empty while none does. No other Machine takes epochs of it, or has an attachment made. It is set together with new epochs, and never replaced: it is cleared once the Machine does not want the Volume any more and the Machine's attachments are gone.",
+							Ref:         ref(storagev1alpha1.VolumeHolder{}.OpenAPIModelName()),
 						},
 					},
 					"attachmentEpoch": {
@@ -8381,7 +8416,7 @@ func schema_ectobase_api_storage_v1alpha1_VolumeStatus(ref common.ReferenceCallb
 			},
 		},
 		Dependencies: []string{
-			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			storagev1alpha1.LocalObjectReference{}.OpenAPIModelName(), storagev1alpha1.VolumeHolder{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

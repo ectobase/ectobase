@@ -456,9 +456,10 @@ func TestVolumeIntegrity(t *testing.T) {
 	})
 }
 
-// TestVolumeEpochs: the epoch counter of a Volume is central's. Its pool's provider
-// leaves it as it is, and nobody creates a Volume with one, or with any other status.
-func TestVolumeEpochs(t *testing.T) {
+// TestVolumeHolder: the holder of a Volume and its epoch counter are central's. Its
+// pool's provider leaves them as they are, and nobody creates a Volume with one of
+// them, or with any other status.
+func TestVolumeHolder(t *testing.T) {
 	p := plugin(newLookup())
 	with := func(epoch int64, phase storage.VolumePhase) *storage.Volume {
 		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"},
@@ -468,7 +469,16 @@ func TestVolumeEpochs(t *testing.T) {
 		return &storage.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "data"}, Status: s}
 	}
 	was := with(3, storage.VolumePhasePending)
+	held := with(3, storage.VolumePhasePending)
+	held.Status.Holder = &storage.VolumeHolder{Name: "web", UID: "web-uid"}
+	ready := held.DeepCopy()
+	ready.Status.Phase = storage.VolumePhaseAvailable
 	check(t, p, []row{
+		{"the pool's provider writes its part of a held one", cephA, admission.Update, "status", ready, held, true},
+		{"the pool's provider sets a holder", cephA, admission.Update, "status", held, was, false},
+		{"the pool's provider clears the holder", cephA, admission.Update, "status", was, held, false},
+		{"the controller manager clears the holder", manager, admission.Update, "status", was, held, true},
+		{"a Volume created with a holder", admin, admission.Create, "", created(storage.VolumeStatus{Holder: held.Status.Holder}), nil, false},
 		{"the pool's provider writes its part", cephA, admission.Update, "status", with(3, storage.VolumePhaseAvailable), was, true},
 		{"the pool's provider raises the counter", cephA, admission.Update, "status", with(4, storage.VolumePhasePending), was, false},
 		{"the pool's provider drops the counter", cephA, admission.Update, "status", with(0, storage.VolumePhasePending), was, false},

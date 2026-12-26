@@ -297,6 +297,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsstoragev1alpha1.VolumeClassApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeClassSpec"):
 		return &applyconfigurationsstoragev1alpha1.VolumeClassSpecApplyConfiguration{}
+	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumeHolder"):
+		return &applyconfigurationsstoragev1alpha1.VolumeHolderApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePool"):
 		return &applyconfigurationsstoragev1alpha1.VolumePoolApplyConfiguration{}
 	case storagev1alpha1.SchemeGroupVersion.WithKind("VolumePoolCapacity"):

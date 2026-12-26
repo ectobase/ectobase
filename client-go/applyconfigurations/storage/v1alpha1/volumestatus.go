@@ -16,7 +16,7 @@ import (
 //
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
 // (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle,
-// Ready) and the instance controller (attachmentEpoch).
+// Ready) and the instance controller (holder, attachmentEpoch).
 type VolumeStatusApplyConfiguration struct {
 	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
 	VolumePoolRef *LocalObjectReferenceApplyConfiguration `json:"volumePoolRef,omitempty"`
@@ -28,6 +28,11 @@ type VolumeStatusApplyConfiguration struct {
 	Capacity *resource.Quantity `json:"capacity,omitempty"`
 	// Handle is the backend's id of the volume.
 	Handle *string `json:"handle,omitempty"`
+	// Holder is the Machine that has the Volume; empty while none does. No other
+	// Machine takes epochs of it, or has an attachment made. It is set together with
+	// new epochs, and never replaced: it is cleared once the Machine does not want the
+	// Volume any more and the Machine's attachments are gone.
+	Holder *VolumeHolderApplyConfiguration `json:"holder,omitempty"`
 	// AttachmentEpoch is the epoch of the last VolumeAttachment allocated for
 	// the Volume: a monotonic counter (ERI spec §7.2).
 	AttachmentEpoch *int64                           `json:"attachmentEpoch,omitempty"`
@@ -69,6 +74,14 @@ func (b *VolumeStatusApplyConfiguration) WithCapacity(value resource.Quantity) *
 // If called multiple times, the Handle field is set to the value of the last call.
 func (b *VolumeStatusApplyConfiguration) WithHandle(value string) *VolumeStatusApplyConfiguration {
 	b.Handle = &value
+	return b
+}
+
+// WithHolder sets the Holder field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Holder field is set to the value of the last call.
+func (b *VolumeStatusApplyConfiguration) WithHolder(value *VolumeHolderApplyConfiguration) *VolumeStatusApplyConfiguration {
+	b.Holder = value
 	return b
 }
 

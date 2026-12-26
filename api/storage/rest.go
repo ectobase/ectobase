@@ -6,6 +6,7 @@ package storage
 import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -17,6 +18,8 @@ var (
 	_ resource.Object                      = &VolumeClass{}
 	_ resource.ObjectWithStatusSubResource = &Volume{}
 	_ resource.ObjectWithStatusSubResource = &VolumePool{}
+
+	_ rest.SelectableFieldsProvider = &Volume{}
 
 	_ rest.GenerationTracker = &Volume{}
 	_ rest.GenerationTracker = &VolumePool{}
@@ -30,6 +33,18 @@ func (o *Volume) GetSingularName() string           { return "volume" }
 func (o *Volume) ShortNames() []string              { return []string{"vol"} }
 func (o *Volume) GetGroupResource() schema.GroupResource {
 	return SchemeGroupVersion.WithResource("volumes").GroupResource()
+}
+
+// VolumeHolderField is the field selector for the Volumes that a Machine has, by its name.
+const VolumeHolderField = "status.holder.name"
+
+// SelectableFields implements apiserver-kit's SelectableFieldsProvider.
+func (o *Volume) SelectableFields() fields.Set {
+	name := ""
+	if h := o.Status.Holder; h != nil {
+		name = h.Name
+	}
+	return fields.Set{VolumeHolderField: name}
 }
 
 // CopyStatusTo preserves status across spec-only updates (enables /status).

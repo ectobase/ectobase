@@ -134,6 +134,33 @@ var _ = Describe("storage", func() {
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
 	})
 
+	It("clears a Volume's holder by a write without it, and gives the Volume to another Machine only after that", func() {
+		vol := newVolume("data")
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		apply := func(status *storageac.VolumeStatusApplyConfiguration) error {
+			return k8sClient.Status().Apply(ctx, storageac.Volume(vol.Name, ns.Name).WithStatus(status), client.FieldOwner("test-instance-controller"), client.ForceOwnership)
+		}
+		holder := func() *storagev1alpha1.VolumeHolder {
+			got := &storagev1alpha1.Volume{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), got)).To(Succeed())
+			return got.Status.Holder
+		}
+		a, b := storageac.VolumeHolder().WithName("a").WithUID("a-uid"), storageac.VolumeHolder().WithName("b").WithUID("b-uid")
+		Expect(apply(storageac.VolumeStatus().WithHolder(a).WithAttachmentEpoch(3))).To(Succeed())
+		Expect(apply(storageac.VolumeStatus().WithHolder(b).WithAttachmentEpoch(6))).To(MatchError(ContainSubstring("a holder is cleared, not replaced")))
+		Expect(holder()).To(Equal(&storagev1alpha1.VolumeHolder{Name: "a", UID: "a-uid"}))
+		of := func(machine string) int {
+			vols := &storagev1alpha1.VolumeList{}
+			Expect(k8sClient.List(ctx, vols, client.InNamespace(ns.Name), client.MatchingFields{storagev1alpha1.VolumeHolderField: machine})).To(Succeed())
+			return len(vols.Items)
+		}
+		Expect(of("a")).To(Equal(1))
+		Expect(of("b")).To(BeZero())
+		Expect(apply(storageac.VolumeStatus().WithAttachmentEpoch(3))).To(Succeed())
+		Expect(holder()).To(BeNil())
+		Expect(apply(storageac.VolumeStatus().WithHolder(b).WithAttachmentEpoch(6))).To(Succeed())
+	})
+
 	It("refuses a Volume that is created with a status", func() {
 		vol := newVolume("data")
 		vol.Status.AttachmentEpoch = 7

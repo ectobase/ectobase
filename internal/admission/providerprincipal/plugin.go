@@ -31,8 +31,8 @@
 // another provider's grants and Volumes: RBAC gives it every one of its kind.
 // It creates and deletes none and writes no spec. Beside the status it
 // changes of a grant and a Volume its own finalizer, and of its VolumePool the
-// labels, its topology. Of a Volume's status it leaves the epoch counter alone, as
-// that is central's. Nothing is created carrying a provider-owned fact, and a Volume
+// labels, its topology. Of a Volume's status it leaves the holder and the epoch
+// counter alone, as they are central's. Nothing is created carrying a provider-owned fact, and a Volume
 // without any status. Who else writes a grant or a Volume (central's controllers, a
 // cell's broker, an operator) is not decided here.
 //
@@ -377,7 +377,7 @@ func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old ru
 	case *storage.Volume:
 		own, finalizer = w.ownVolume(o), storagev1alpha1.FinalizerVolumeProvider
 		if c, ok := cur.(*storage.Volume); ok && own == nil {
-			own = keepsEpochs(o, c)
+			own = keepsHolder(o, c)
 		}
 	case *storage.VolumePool:
 		if c, ok := cur.(*storage.VolumePool); ok && sub == "" {
@@ -395,11 +395,15 @@ func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old ru
 	return fmt.Errorf("a provider identity writes only the status of %s", gr)
 }
 
-// keepsEpochs refuses a provider's change of the epoch counter of a Volume. Central
-// counts with it which attachment is the newest, and nothing ever lowers it.
-func keepsEpochs(old, cur *storage.Volume) error {
+// keepsHolder refuses a provider's change of who has a Volume, and of its epoch counter.
+// Central decides by them which Machine gets an attachment, and nothing ever lowers the
+// counter.
+func keepsHolder(old, cur *storage.Volume) error {
 	if old.Status.AttachmentEpoch != cur.Status.AttachmentEpoch {
 		return errors.New("a provider identity does not write status.attachmentEpoch: central counts the epochs of a Volume")
+	}
+	if !apiequality.Semantic.DeepEqual(old.Status.Holder, cur.Status.Holder) {
+		return errors.New("a provider identity does not write status.holder: central says which Machine has a Volume")
 	}
 	return nil
 }

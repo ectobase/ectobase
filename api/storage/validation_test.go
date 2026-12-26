@@ -97,6 +97,16 @@ func TestValidateVolume(t *testing.T) {
 			wantErr: "status.attachmentEpoch: Invalid value",
 		},
 		{
+			name:    "holder without a UID",
+			mutate:  func(v *Volume) { v.Status.Holder = &VolumeHolder{Name: "a"} },
+			wantErr: "status.holder.uid: Required value",
+		},
+		{
+			name:    "holder without a name",
+			mutate:  func(v *Volume) { v.Status.Holder = &VolumeHolder{UID: "a-uid"} },
+			wantErr: "status.holder.name: Required value",
+		},
+		{
 			name:    "negative capacity",
 			mutate:  func(v *Volume) { v.Status.Capacity = resource.NewQuantity(-1, resource.BinarySI) },
 			wantErr: "status.capacity: Invalid value",
@@ -149,6 +159,34 @@ func TestValidateVolumeUpdate(t *testing.T) {
 			v := validVolume()
 			tt.mutate(v)
 			checkValidation(t, "update", v.ValidateUpdate(context.Background(), validVolume()), tt.wantErr)
+		})
+	}
+}
+
+// TestValidateVolumeHolder: the holder is set with a higher epoch, kept or cleared, and
+// never replaced.
+func TestValidateVolumeHolder(t *testing.T) {
+	a, b := &VolumeHolder{Name: "a", UID: "a-uid"}, &VolumeHolder{Name: "b", UID: "b-uid"}
+	for _, tt := range []struct {
+		name     string
+		was, now *VolumeHolder
+		taken    int64 // epochs, in the same write
+		wantErr  string
+	}{
+		{name: "taken", now: a, taken: 1},
+		{name: "taken without an epoch", now: a, wantErr: "status.holder: Forbidden: is set only together"},
+		{name: "kept", was: a, now: a},
+		{name: "kept, and more epochs", was: a, now: a, taken: 1},
+		{name: "cleared", was: a},
+		{name: "replaced", was: a, now: b, wantErr: "status.holder: Forbidden: Machine a (a-uid) has the Volume"},
+		{name: "replaced with a new epoch", was: a, now: b, taken: 1, wantErr: "status.holder: Forbidden: Machine a (a-uid) has the Volume"},
+		{name: "replaced by the next Machine of the name", was: a, now: &VolumeHolder{Name: "a", UID: "a-2"}, taken: 1, wantErr: "status.holder: Forbidden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			was, now := validVolume(), validVolume()
+			was.Status.Holder, now.Status.Holder = tt.was, tt.now
+			now.Status.AttachmentEpoch += tt.taken
+			checkValidation(t, "update", now.ValidateUpdate(context.Background(), was), tt.wantErr)
 		})
 	}
 }

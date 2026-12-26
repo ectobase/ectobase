@@ -44,6 +44,11 @@ func (in VolumeClassSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VolumeHolder) OpenAPIModelName() string {
+	return "dev.ectobase.storage.v1alpha1.VolumeHolder"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VolumeList) OpenAPIModelName() string {
 	return "dev.ectobase.storage.v1alpha1.VolumeList"
 }

@@ -6,6 +6,7 @@ package v1alpha1
 import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // VolumeSpec is a user's request for a volume.
@@ -32,7 +33,7 @@ type VolumeSpec struct {
 
 // VolumeStatus has three writers, on disjoint fields: the volume scheduler
 // (volumePoolRef, Scheduled), the volumeprovider (phase, capacity, handle,
-// Ready) and the instance controller (attachmentEpoch).
+// Ready) and the instance controller (holder, attachmentEpoch).
 type VolumeStatus struct {
 	// VolumePoolRef is the pool the volume scheduler placed the Volume on. Sticky.
 	// +optional
@@ -48,6 +49,12 @@ type VolumeStatus struct {
 	// Handle is the backend's id of the volume.
 	// +optional
 	Handle string `json:"handle,omitempty"`
+	// Holder is the Machine that has the Volume; empty while none does. No other
+	// Machine takes epochs of it, or has an attachment made. It is set together with
+	// new epochs, and never replaced: it is cleared once the Machine does not want the
+	// Volume any more and the Machine's attachments are gone.
+	// +optional
+	Holder *VolumeHolder `json:"holder,omitempty"`
 	// AttachmentEpoch is the epoch of the last VolumeAttachment allocated for
 	// the Volume: a monotonic counter (ERI spec §7.2).
 	// +optional
@@ -56,6 +63,12 @@ type VolumeStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// VolumeHolder names a Machine in the Volume's namespace.
+type VolumeHolder struct {
+	Name string    `json:"name"`
+	UID  types.UID `json:"uid"`
 }
 
 // +genclient

@@ -56,6 +56,17 @@ func (o *Volume) ValidateUpdate(_ context.Context, old runtime.Object) field.Err
 		errs = append(errs, field.Invalid(field.NewPath("status", "attachmentEpoch"), o.Status.AttachmentEpoch,
 			fmt.Sprintf("may not decrease below %d", prev.Status.AttachmentEpoch)))
 	}
+	// A Volume goes from one Machine to another only through an empty holder, and the new
+	// one takes higher epochs than all before it. So a write that a deposed controller
+	// decided on does not take the Volume from its holder.
+	holder := field.NewPath("status", "holder")
+	switch now, was := o.Status.Holder, prev.Status.Holder; {
+	case now == nil:
+	case was != nil && *now != *was:
+		errs = append(errs, field.Forbidden(holder, fmt.Sprintf("Machine %s (%s) has the Volume: a holder is cleared, not replaced", was.Name, was.UID)))
+	case was == nil && o.Status.AttachmentEpoch <= prev.Status.AttachmentEpoch:
+		errs = append(errs, field.Forbidden(holder, "is set only together with a higher attachmentEpoch"))
+	}
 	return errs
 }
 
@@ -95,6 +106,14 @@ func validateVolume(v *Volume) field.ErrorList {
 	}
 	if v.Status.AttachmentEpoch < 0 {
 		errs = append(errs, field.Invalid(status.Child("attachmentEpoch"), v.Status.AttachmentEpoch, "must not be negative"))
+	}
+	if h := v.Status.Holder; h != nil {
+		if h.Name == "" {
+			errs = append(errs, field.Required(status.Child("holder", "name"), ""))
+		}
+		if h.UID == "" {
+			errs = append(errs, field.Required(status.Child("holder", "uid"), ""))
+		}
 	}
 	if c := v.Status.Capacity; c != nil && c.Sign() < 0 {
 		errs = append(errs, field.Invalid(status.Child("capacity"), c.String(), "must not be negative"))
