@@ -236,6 +236,45 @@ func TestTheGuestStayedUntold(t *testing.T) {
 
 // TestLiveEnd: only the word of the source's host ends a migration whose endpoint may
 // have been handed to it.
+// TestTheCellTakesOver: the Machine is this cell's once the backend promoted its first disk
+// here, and by nothing else. Without a disk nobody takes it over.
+func TestTheCellTakesOver(t *testing.T) {
+	record := func(state runtimeapi.HandoverState) *runtimeapi.MachineInstance {
+		e := at(1)
+		e.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a1", State: state, Endpoint: "tcp:b"}
+		return assignment(e)
+	}
+	disk := func(promoted int64) *runtimeapi.VolumeAttachment {
+		g := volume()
+		g.Status.PromotedEpoch = promoted
+		return g
+	}
+	nic := network()
+	nic.Status.PromotedEpoch = nic.Spec.Epoch
+	for name, tt := range map[string]struct {
+		disk    *runtimeapi.VolumeAttachment
+		without bool // a disk in the assignment
+		refusal string
+	}{
+		"by its first disk":               {disk: disk(volume().Spec.Epoch)},
+		"which is not promoted yet":       {disk: disk(volume().Spec.Epoch - 1), refusal: "web.e6.disk is not promoted"},
+		"whose grant is gone":             {refusal: "web.e6.disk is not promoted"},
+		"by an interface, without a disk": {without: true, refusal: "has no disk"},
+	} {
+		w := runningWorld(nil)
+		w.networks["web.e6.eth0"] = nic
+		delete(w.volumes, "web.e6.disk")
+		if tt.disk != nil {
+			w.volumes["web.e6.disk"] = tt.disk
+		}
+		was, now := record(runtimeapi.HandoverReceiving), record(runtimeapi.HandoverTookOver)
+		if tt.without {
+			was.Spec.Volumes, now.Spec.Volumes = nil, nil
+		}
+		expect(t, name, judge(w, was, now), tt.refusal)
+	}
+}
+
 func TestLiveEnd(t *testing.T) {
 	burned := func() *runtimeapi.InstanceExecution {
 		e := at(1)

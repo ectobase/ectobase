@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -226,6 +227,76 @@ func TestTheTarget(t *testing.T) {
 				t.Fatalf("the grant's mode is %q", g.Spec.Mode)
 			}
 		})
+	}
+}
+
+// Only the first disk says whose the Machine is. Without one, or while the copy of its grant
+// is missing, the cell waits, and takes nothing over by another disk or an interface.
+func TestNothingButTheFirstDiskGivesTheMachine(t *testing.T) {
+	promoted := func(volume string) *runtimev1alpha1.VolumeAttachment {
+		g := letGo(volume, "", "")
+		g.DeletionTimestamp = nil
+		g.Spec.Mode, g.Status.PromotedEpoch = runtimev1alpha1.GrantModeActive, g.Spec.Epoch
+		return g
+	}
+	nic := func(name string, epoch int64) *runtimev1alpha1.NetworkAttachment {
+		return &runtimev1alpha1.NetworkAttachment{ObjectMeta: labelled(name, epoch), Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e5", InstanceUID: "central",
+			Interface: "eth0", Epoch: epoch, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: "n1"}}}
+	}
+	for name, objects := range map[string]func(a, x *runtimev1alpha1.MachineInstance) []client.Object{
+		"the copy of its grant is missing, and the second disk is promoted": func(a, _ *runtimev1alpha1.MachineInstance) []client.Object {
+			return []client.Object{more(a), promoted("v1"), promoted("v2")}
+		},
+		"there is no disk, and the interface is promoted": func(a, x *runtimev1alpha1.MachineInstance) []client.Object {
+			a.Spec.Volumes, x.Spec.Volumes = nil, nil
+			a.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}}
+			x.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}}
+			a.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []string{"eth0"}}}}
+			b, g := nic("web.e5.eth0", 5), nic("web.e6.eth0", 6)
+			b.Spec.Delegation, b.Labels[runtimev1alpha1.LabelCentralUID] = &runtimev1alpha1.EpochDelegation{UpToEpoch: last}, "net-base"
+			g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Mode = "web.e6", "uid-web.e6", runtimev1alpha1.GrantModeActive
+			g.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "central", GrantUID: "net-base"}
+			g.Status.PromotedEpoch = 6
+			return []client.Object{b, g}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, x := expecting(), withGuest()
+			r := reconciler(append(objects(a, x), a, x, host(false))...)
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			if err == nil || !strings.Contains(err.Error(), "nothing says whose the Machine is") {
+				t.Errorf("the pass: %v, want it to wait for the first disk", err)
+			}
+			got := &runtimev1alpha1.MachineInstance{}
+			if err := r.Get(t.Context(), client.ObjectKeyFromObject(a), got); err != nil {
+				t.Fatal(err)
+			}
+			if h := got.Status.Execution.Handover; h.State != runtimev1alpha1.HandoverReceiving {
+				t.Errorf("the cell says %+v, want it to go on waiting", h)
+			}
+		})
+	}
+}
+
+// The first disk is let go of last, also while the copy of its assignment's grant is
+// missing: the other cell has the Machine by it, and needs the others then.
+func TestTheFirstDiskGoesLast(t *testing.T) {
+	for _, copied := range []bool{true, false} {
+		a := moving()
+		left(a)
+		second := letGo("v2", "", "")
+		first := letGo("v1", "", "")
+		objs := []client.Object{a, more(a), first, second, host(false)}
+		if copied {
+			objs = append(objs, base())
+		}
+		s, err := reconciler(objs...).read(t.Context(), client.ObjectKeyFromObject(a))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.letGoLast(s.unreleased()); len(got) != 1 || got[0].GetName() != second.Name {
+			t.Errorf("copy of the grant there: %t: %d grants may go, want the second disk's alone", copied, len(got))
+		}
 	}
 }
 

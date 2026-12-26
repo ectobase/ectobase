@@ -142,7 +142,11 @@ func (p *Plugin) arrived(ctx context.Context, cur *grant) error {
 	}
 	if owns(asg) != nil {
 		// The first disk decides whose the Machine is, once the whole guest is here.
-		if first := decisive(asg); cur.GetName() != first {
+		first, err := decisive(asg)
+		if err != nil {
+			return err
+		}
+		if cur.GetName() != first {
 			return fmt.Errorf("the grant %s decides whose the Machine is: no other one is promoted before it", first)
 		}
 		inst, err := read(ctx, p.o.Instance, "instance", cur.GetNamespace(), cur.instanceName)
@@ -163,18 +167,12 @@ func received(inst *runtimeapi.MachineInstance) bool {
 }
 
 // decisive is the name of the current execution's grant by which a Machine changes hands
-// between cells: of its first disk, or of its first interface if it has none.
-func decisive(asg *runtimeapi.MachineInstance) string {
-	name := ""
-	for _, v := range asg.Spec.Volumes {
-		if name = v.AttachmentName; name != "" {
-			break
-		}
+// between cells: of its first disk, which it boots from. Without one nobody takes it over.
+func decisive(asg *runtimeapi.MachineInstance) (string, error) {
+	if len(asg.Spec.Volumes) == 0 {
+		return "", fmt.Errorf("the assignment %s has no disk, and nothing else decides whose the Machine is", asg.Name)
 	}
-	if name == "" && len(asg.Spec.Interfaces) > 0 {
-		name = asg.Spec.Interfaces[0].AttachmentName
-	}
-	return executionName(asg, asg.Status.Execution.Epoch) + strings.TrimPrefix(name, asg.Name)
+	return executionName(asg, asg.Status.Execution.Epoch) + strings.TrimPrefix(asg.Spec.Volumes[0].AttachmentName, asg.Name), nil
 }
 
 func executionName(asg *runtimeapi.MachineInstance, epoch int64) string {

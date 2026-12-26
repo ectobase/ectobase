@@ -591,8 +591,7 @@ func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Mach
 	return f, nil
 }
 
-// decisionFor is the Fence of decide, of p's first disk, or of its first interface if it has
-// none: the subject by which the Machine changes hands.
+// decisionFor is the Fence of decide, of p's first disk, by which the Machine changes hands.
 func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, cut HostCut, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
 	grants, err := r.records().BaseGrants(ctx, p)
 	if err != nil {
@@ -621,13 +620,8 @@ func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine
 			CellLost: cut.CellLost, HostAddresses: cut.Addresses, HostExclusionRequired: cut.Required,
 		},
 	}
-	if e := record[s]; e.VolumeUID != "" {
-		f.Spec.Enforcers = []string{runtimev1alpha1.VolumePoolEnforcer(e.Pool)}
-		f.Spec.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: e.VolumeUID, Pool: e.Pool, UpToEpoch: e.GrantEpoch(p)}}
-	} else {
-		f.Spec.Enforcers = []string{e.Plugin}
-		f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: p.Spec.Epoch, Interfaces: []string{e.Interface},
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: e.Plugin, Interfaces: []string{e.Interface}}}}
-	}
+	e := record[s]
+	f.Spec.Enforcers = []string{runtimev1alpha1.VolumePoolEnforcer(e.Pool)}
+	f.Spec.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: e.VolumeUID, Pool: e.Pool, UpToEpoch: e.GrantEpoch(p)}}
 	return f, nil
 }

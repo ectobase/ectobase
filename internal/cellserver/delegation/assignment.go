@@ -122,9 +122,13 @@ func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecuti
 	}
 	name := executionName(cur, was.Epoch)
 	if now.Handover.State == runtimeapi.HandoverTookOver {
-		promoted, err := p.promoted(ctx, cur, decisive(cur))
+		first, err := decisive(cur)
+		if err != nil {
+			return err
+		}
+		promoted, err := p.promoted(ctx, cur, first)
 		if err == nil && !promoted {
-			err = fmt.Errorf("the grant %s is not promoted: the Machine is the other cell's", decisive(cur))
+			err = fmt.Errorf("the grant %s is not promoted: the Machine is the other cell's", first)
 		}
 		return err
 	}
@@ -161,20 +165,14 @@ func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecuti
 	return nil
 }
 
-// promoted: the backend promoted the grant called name, of asg's current execution.
+// promoted: the backend promoted the volume grant called name, of asg's current execution.
 func (p *Plugin) promoted(ctx context.Context, asg *runtimeapi.MachineInstance, name string) (bool, error) {
-	mine := func(ref *runtimeapi.GrantAssignmentReference) bool {
-		return ref != nil && string(ref.UID) == asg.Labels[runtimeapi.LabelCentralUID]
-	}
 	va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, name)
-	if err != nil {
+	if va == nil || err != nil {
 		return false, err
 	}
-	if va != nil {
-		return mine(va.Spec.AssignmentRef) && va.Status.PromotedEpoch >= va.Spec.Epoch, nil
-	}
-	na, err := read(ctx, p.o.NetworkAttachment, "network attachment", asg.Namespace, name)
-	return na != nil && mine(na.Spec.AssignmentRef) && na.Status.PromotedEpoch >= na.Spec.Epoch, err
+	ref := va.Spec.AssignmentRef
+	return ref != nil && string(ref.UID) == asg.Labels[runtimeapi.LabelCentralUID] && va.Status.PromotedEpoch >= va.Spec.Epoch, nil
 }
 
 // terminated: inst's host asks for its recovery, as its machine ended.

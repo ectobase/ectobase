@@ -27,17 +27,25 @@ import (
 // is not needed for any of it. What neither cell can settle, central decides, at that
 // backend.
 
-// decisive is the subject of list by which the Machine changes hands: its first disk, or its first
-// interface if it has none. Both cells get the same list from central.
-func (s *state) decisive(list []entry) *entry {
-	for _, name := range s.attachments() { // the disks come first
-		for i, e := range list {
-			if base := s.baseOf(e); base != nil && base.GetName() == name {
-				return &list[i]
-			}
-		}
+// firstDisk is the name of the assignment's grant of the disk by which the Machine changes
+// hands: the first, which it boots from, so it never changes. Both cells get the same
+// volumes from central. It is "" for a Machine without a disk, which no cell takes over.
+func (s *state) firstDisk() string {
+	if len(s.asg.Spec.Volumes) == 0 {
+		return ""
 	}
-	return nil
+	return s.asg.Spec.Volumes[0].AttachmentName
+}
+
+// decisive is the entry of list that is the first disk, nil if there is none, or the copy
+// of its grant is missing: then nothing says whose the Machine is.
+func (s *state) decisive(list []entry) *entry {
+	base := s.base(s.firstDisk())
+	i := slices.IndexFunc(list, func(e entry) bool { return base != nil && s.baseOf(e) == base })
+	if i < 0 {
+		return nil
+	}
+	return &list[i]
 }
 
 // hands is the state of the Machine's last live migration from or to another cell, "" if
@@ -208,7 +216,7 @@ func (r *Reconciler) receive(ctx context.Context, s *state, x *runtimev1alpha1.M
 	list, h := entries(s.record()), s.record().Handover
 	first := s.decisive(list)
 	if first == nil {
-		return waits, fmt.Errorf("the copies of the assignment's grants are missing")
+		return waits, fmt.Errorf("nothing says whose the Machine is: the assignment has no first disk, or the copy of its grant is missing")
 	}
 	g := s.grantOf(*first)
 	if g != nil && g.promoted >= g.epoch {
@@ -289,11 +297,11 @@ func (r *Reconciler) noGuest(ctx context.Context, s *state, x *runtimev1alpha1.M
 // letGoLast orders the release of what the other cell waits for: the first disk goes
 // once nothing else is left, so when that cell has it, all others are free.
 func (s *state) letGoLast(left []*grant) []*grant {
-	first := s.decisive(entries(s.record()))
-	if first == nil || !s.left() || len(left) < 2 {
+	if !s.left() || len(left) < 2 {
 		return left
 	}
-	return slices.DeleteFunc(slices.Clone(left), func(g *grant) bool { return s.is(g, *first) })
+	first := s.rename(s.firstDisk())
+	return slices.DeleteFunc(slices.Clone(left), func(g *grant) bool { return g.GetName() == first })
 }
 
 // settled ends the cell's part in a live migration because the assignment ends: it runs

@@ -298,8 +298,8 @@ type HandoverState string
 
 // The source's cell gives the Machine up before it sends the guest: from Sending on it
 // starts no other run of it, until the source's host says for good that the guest
-// stayed. The target's cell has the Machine once the backend of its first disk (its
-// first interface, if it has none) promoted it there.
+// stayed. The target's cell has the Machine once the backend of its first disk promoted
+// it there.
 const (
 	// HandoverSending: the source's host may have been told to send the guest.
 	HandoverSending HandoverState = "Sending"
