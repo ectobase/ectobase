@@ -48,10 +48,10 @@ func TestMigrationTarget(t *testing.T) {
 	}
 }
 
-// TestKeptTarget pins that a rollback keeps a target it handed an endpoint
-// to off the prune until the lifecycle controller knows the source's
-// outcome (it clears handedOff): the transfer may have succeeded, and the
-// target would then be the only running copy of the Machine.
+// TestKeptTarget pins that a rollback keeps the range prepared at an endpoint that it
+// handed to the source off the prune until the lifecycle controller knows the source's
+// outcome (it clears handedOff): the transfer may have succeeded, and that cell would then
+// have the only running copy of the Machine.
 func TestKeptTarget(t *testing.T) {
 	m := testMachine()
 	m.Status.Epoch = 2

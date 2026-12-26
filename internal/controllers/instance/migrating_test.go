@@ -32,16 +32,25 @@ var _ = Describe("instance controller and a move", func() {
 	type attempt struct {
 		mode      computev1alpha1.MigrationMode
 		phase     computev1alpha1.MigrationPhase
+		target    int64 // held, if it is the first
 		cell      string
 		handedOff string // the endpoint handed to the source
 	}
 	const live, offline = computev1alpha1.MigrationModeLive, computev1alpha1.MigrationModeOffline
-	// migrate writes a; one without a phase is over, and its epochs stay burned.
+	// migrate writes a; one without a phase is over, and its epochs stay burned: that of its
+	// place, and of a live one also the range prepared for the other cell.
 	migrate := func(m *computev1alpha1.Machine, a attempt) {
 		GinkgoHelper()
-		st := computeac.MachineMigrationStatus().WithLastAttemptEpoch(next + w).WithSourceEpoch(1)
+		if a.target == 0 {
+			a.target = held
+		}
+		last := a.target
+		if a.mode == live {
+			last += 1 + w
+		}
+		st := computeac.MachineMigrationStatus().WithLastAttemptEpoch(last).WithSourceEpoch(1)
 		if a.phase != "" {
-			st.WithTargetEpoch(held).WithPhase(a.phase).WithMode(a.mode).WithTrigger(computev1alpha1.MigrationTriggerManual)
+			st.WithTargetEpoch(a.target).WithPhase(a.phase).WithMode(a.mode).WithTrigger(computev1alpha1.MigrationTriggerManual)
 			if a.mode == live {
 				st.WithAttemptID(attemptID)
 			}
@@ -61,19 +70,23 @@ var _ = Describe("instance controller and a move", func() {
 		f.reports(1, runtimeac.MachineInstanceStatus().WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning).
 			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
 	}
-	// holdsAPlace waits for the instance that holds the next place, and checks that
-	// nothing is granted to it.
-	holdsAPlace := func() *runtimev1alpha1.MachineInstance {
+	// placeAt waits for the instance that holds the next place at epoch, and checks that
+	// nothing is granted to it. holdsAPlace is that of the first attempt.
+	placeAt := func(epoch int64) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		var h *runtimev1alpha1.MachineInstance
-		Eventually(func(g Gomega) { h = f.instanceAt(g, held) }).Should(Succeed())
+		Eventually(func(g Gomega) { h = f.instanceAt(g, epoch) }).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, f.key("web.e1002.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
-			g.Expect(k8sClient.Get(ctx, f.key("web.e1002.root"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
+			g.Expect(k8sClient.Get(ctx, f.key(h.Name+".eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+			g.Expect(k8sClient.Get(ctx, f.key(h.Name+".root"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
 		}).WithTimeout(holdsFor).Should(Succeed())
 		Expect(h.Spec.Role).To(Equal(runtimev1alpha1.RoleReservation))
 		Expect(h.Spec.Reservation).NotTo(BeNil())
 		return h
+	}
+	holdsAPlace := func() *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		return placeAt(held)
 	}
 	power := func(epoch int64) func(Gomega) runtimev1alpha1.Power {
 		return func(g Gomega) runtimev1alpha1.Power { return f.instanceAt(g, epoch).Spec.Power }
@@ -83,7 +96,7 @@ var _ = Describe("instance controller and a move", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, f.key("web.e1002"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 	}
 
-	It("holds a place for a live move once the source's group is known, prepares the range after it once that has a host, and keeps both until the source's outcome is known", func() {
+	It("holds a place for a live move once the source's group is known, prepares the range after it once that has a host, and keeps that range until the source's outcome is known", func() {
 		m := f.started()
 		cell, other := f.newCell("cell"), f.newCell("other")
 		f.inCell(1, cell)
@@ -105,19 +118,24 @@ var _ = Describe("instance controller and a move", func() {
 		Expect(p.Spec.Delegation.From.AssignmentUID).To(Equal(f.instanceAt(Default, 1).UID))
 		Expect(f.status(Default, m).Epoch).To(Equal(int64(1)))
 
+		By("its first run having a host, as it has before the source is told to send the guest: that holds the room")
+		f.reports(next, runtimeac.MachineInstanceStatus().WithExecution(runtimeac.InstanceExecution().WithEpoch(next+1).WithHostRef(hostRef("host-2")).
+			WithHandover(runtimeac.ExecutionHandover().WithAttemptID(attemptID).WithState(runtimev1alpha1.HandoverReceiving).WithEndpoint("fake://web"))))
+		placeIsGone()
+
 		By("rolling back after the hand-off: the guest may have arrived there")
 		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseMigrating, handedOff: "fake://web"})
 		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseRollingBack, handedOff: "fake://web"})
-		f.stays(&runtimev1alpha1.MachineInstance{}, "web.e1002")
 		f.stays(&runtimev1alpha1.MachineInstance{}, "web.e1003")
 		f.stays(&runtimev1alpha1.VolumeAttachment{}, "web.e1003.root")
+		f.stays(&runtimev1alpha1.NetworkAttachment{}, "web.e1003.eth0")
 
 		By("the source reporting its outcome: the lifecycle controller clears handedOff")
 		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseRollingBack})
-		placeIsGone()
 		f.goes(&runtimev1alpha1.NetworkAttachment{}, "web.e1003.eth0")
 		f.goes(&runtimev1alpha1.VolumeAttachment{}, "web.e1003.root")
-		f.goes(&runtimev1alpha1.MachineInstance{}, "web.e1003")
+		// The lifecycle controller, which does not run here, ends its delegation and lets it go.
+		Eventually(func(g Gomega) { g.Expect(f.instanceAt(g, next).DeletionTimestamp).NotTo(BeNil()) }).Should(Succeed())
 		f.stays(&runtimev1alpha1.MachineInstance{}, "web.e1")
 		f.stays(&runtimev1alpha1.VolumeAttachment{}, "web.e1.root")
 	})
@@ -146,24 +164,25 @@ var _ = Describe("instance controller and a move", func() {
 		placeIsGone()
 
 		By("a second attempt, to a cell, whose class is gone by then")
+		const again = held + 1 // the epoch after the first attempt's
 		migrate(m, attempt{})
 		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
-		migrate(m, attempt{mode: offline, phase: computev1alpha1.MigrationPhasePreparing, cell: other.Name})
-		h = holdsAPlace()
+		migrate(m, attempt{mode: offline, phase: computev1alpha1.MigrationPhasePreparing, target: again, cell: other.Name})
+		h = placeAt(again)
 		Expect(h.Spec.Class.Name).To(Equal(class.Name))
 		Expect(h.Spec.PreviousCellRef).To(Equal(other), "the hint, by name and UID")
-		f.inCell(held, other)
+		f.inCell(again, other)
 
 		By("going on at the next range")
-		migrate(m, attempt{mode: offline, phase: computev1alpha1.MigrationPhaseSwitchingOver, cell: other.Name})
-		f.advance(m, next)
-		a := f.activeAt(next)
+		migrate(m, attempt{mode: offline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: again, cell: other.Name})
+		f.advance(m, again+1)
+		a := f.activeAt(again + 1)
 		Expect(a.Spec.Power).To(Equal(runtimev1alpha1.PowerOn), "it boots with the Machine's own power")
 		Expect(a.Spec.Class).To(Equal(h.Spec.Class))
 		Expect(a.Spec.PreviousCellRef).To(Equal(other), "where its place is held")
-		f.stays(&runtimev1alpha1.MachineInstance{}, "web.e1002")
-		f.reports(next, runtimeac.MachineInstanceStatus().WithExecution(runtimeac.InstanceExecution().WithEpoch(next+1).WithHostRef(hostRef("host-2"))))
-		placeIsGone()
+		f.stays(&runtimev1alpha1.MachineInstance{}, h.Name)
+		f.reports(again+1, runtimeac.MachineInstanceStatus().WithExecution(runtimeac.InstanceExecution().WithEpoch(again+2).WithHostRef(hostRef("host-2"))))
+		Eventually(k8sClient.Get).WithArguments(ctx, f.key(h.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
 	It("asks for the place what the source's Ready grants say", func() {

@@ -470,12 +470,11 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 //     Machine runs at its target
 //   - above epoch, every epoch an attempt the read shows took (see burned)
 //     but keep: a rolled-back target, or an epoch an
-//     attempt burned; a rollback keeps its target while the source's outcome
-//     for the endpoint it was handed is not known
+//     attempt burned
 //
-// keep is an epoch that stays in any case: that target, or the one that holds a
-// delegated Machine's next place (see placeHeld). So does the range that a live
-// migration prepares, as long as its target may.
+// keep is an epoch that stays in any case: the one that holds the Machine's next place
+// (see placeHeld). So does the range that a live migration prepares, also while it rolls
+// back and the source's outcome is not known (see KeptTarget).
 //
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch, keep int64) error {

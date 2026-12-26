@@ -11,7 +11,7 @@ import (
 // MigrationTarget returns the epoch of the instance that holds a place beside m's current
 // epoch, or 0 (migration spec §3.2, §3.7.3): that of an attempt in progress that is not
 // rolling back, as long as the epoch has not reached it (see expandPlace). Once an attempt
-// rolls back its place is never expanded again; whether it is kept is KeptTarget's to say.
+// rolls back its place is never expanded again, and goes (see placeHeld).
 func MigrationTarget(m *computev1alpha1.Machine) int64 {
 	st := m.Status.Migration
 	if !computev1alpha1.MigrationActive(st) || st.TargetEpoch <= m.Status.Epoch || st.Phase == computev1alpha1.MigrationPhaseRollingBack {
@@ -20,13 +20,16 @@ func MigrationTarget(m *computev1alpha1.Machine) int64 {
 	return st.TargetEpoch
 }
 
-// KeptTarget returns the epoch of the place pruneEpochs keeps for m, and with it the range
-// prepared for the other cell (PreparedEpoch), or 0 (migration spec §3.8): the one that
-// MigrationTarget keeps expanded, and that of a live attempt rolling back after its guest was
+// KeptTarget returns the target epoch of m's attempt while pruneEpochs keeps the range that
+// it prepared for the other cell (PreparedEpoch), or 0 (migration spec §3.8): as long as
+// MigrationTarget is that epoch, and of a live attempt rolling back after its guest was
 // ordered there (status.migration.handedOff), while it is not known whether it left. The
 // other cell may be the only one that has the Machine then, and the lifecycle controller
 // follows it. It clears handedOff once the guest stayed. Before the order a rollback deletes
-// both at once.
+// that range at once.
+//
+// The place itself is not kept for that: the guest is ordered only to an endpoint, which the
+// cell reports together with the host of the range's first run, and that run holds its room.
 func KeptTarget(m *computev1alpha1.Machine) int64 {
 	if target := MigrationTarget(m); target > 0 {
 		return target
