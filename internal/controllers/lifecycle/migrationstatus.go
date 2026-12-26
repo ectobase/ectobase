@@ -213,9 +213,6 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	if st.TargetCell != "" {
 		a.WithTargetCell(st.TargetCell)
 	}
-	if st.TargetHost != "" {
-		a.WithTargetHost(st.TargetHost)
-	}
 	if st.SourceHost != "" {
 		a.WithSourceHost(st.SourceHost)
 	}
@@ -233,12 +230,6 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	}
 	if st.HandedOff != "" {
 		a.WithHandedOff(st.HandedOff)
-	}
-	if st.TargetLost {
-		a.WithTargetLost(true)
-	}
-	if st.DurableWrites {
-		a.WithDurableWrites(true)
 	}
 	if st.LastAttemptEpoch != 0 {
 		a.WithLastAttemptEpoch(st.LastAttemptEpoch)

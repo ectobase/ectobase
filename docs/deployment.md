@@ -720,7 +720,7 @@ cell. The next execution is made first and only holds a place on another host. O
 has one, the VM goes there.
 
 It goes live if its class, its volumes, its networks and its host allow that, by the
-same rules as for a migration that central runs, and while it is running. The next
+same rules as for a move between cells, and while it is running. The next
 execution is then a `MigrationTarget`, on a host of the same migration group, and the
 copy says in `status.execution.migration` how far the move is. The word of the old
 host decides: once it reports that the guest has left, the epoch of the target is the
@@ -1930,18 +1930,17 @@ need no change.
 
 ### Turning on delegation
 
-**Delegation is off by default.** The security review that was to come before it is
-turned on was done on 2026-12-25, and its findings are fixed. This section lists all it
-takes; the details are behind the links.
-
-With delegation a cell recovers and drains its Machines by itself, also while
-central is away. Central gives the cell a range of epochs for each such Machine
-([what the cell does with it](#the-cells-processes)). There is no switch in central
-and none in the cell:
+**Every Machine is delegated to its cell**: the cell runs it, recovers it and moves it
+off a drained host by itself, also while central is away. Central picks the cell and
+gives it a range of epochs for each Machine
+([what the cell does with it](#the-cells-processes)). A Machine starts only if all of its
+providers support that, and their charts still have it switched off by default. This
+section lists all it takes; the details are behind the links.
 
 - **The provider offers it**, with `--enable-delegation`. That counts for its whole
   pool or plugin and says nothing about cells.
-- **The MachineClass asks for it**, with `spec.recovery.delegated`.
+- **The Machine has a persistent volume.** Without one, nothing would keep two runs of
+  it apart.
 - **The provider's certificate** for the cells lets it connect to them. Each cell reports
   which providers serve it (`status.servingProviders`), and central places a delegated
   Machine only where all of its own do.
@@ -2012,7 +2011,7 @@ the providers, or when it is deleted.
      volume-pool.ceph-a network-plugin.evpn.ectobase.dev
    ```
 
-7. **Make a MachineClass that asks for it.** `spec.migration` can stay unset: that
+7. **Make a MachineClass.** `spec.migration` can stay unset: that
    allows `Live` and `Offline`. When a host is drained, its Machine then moves live
    if the volumes, the networks and both hosts allow that, and offline otherwise.
    With `Live` alone it never moves offline. That holds inside the cell and, if the
@@ -2022,20 +2021,13 @@ the providers, or when it is deleted.
    ```yaml
    apiVersion: compute.ectobase.dev/v1alpha1
    kind: MachineClass
-   metadata: {name: small-delegated}
+   metadata: {name: small}
    spec:
      resources: {cpu: "1", memory: 1Gi}
-     recovery: {delegated: true}
    ```
 
 8. **Create a Machine of this class** with at least one persistent volume
-   (`volumeRef`). Without one, nothing would keep two runs of it apart.
-
-**Machines that exist already stay as they are.** The class is asked once, when a
-Machine gets its first epoch. After that neither a change of the class nor a
-recovery changes who recovers the Machine. To change it, delete the Machine and
-create it again with the same Volume, which outlives it. It is a new Machine then
-and may get another MAC and IP address.
+   (`volumeRef`).
 
 **How you see that it works.** A healthy delegated Machine shows:
 
@@ -2054,8 +2046,7 @@ goes up and `status.epoch` stays.
 
 | Forgotten | What you see |
 |---|---|
-| `recovery.delegated` in the class | no `DelegationReady` on the Machine. It runs, and central recovers it |
-| `enableDelegation` of a provider, or a provider that cannot do it | `DelegationReady=False/ProviderDoesNotSupportDelegation`; the message names the pool or plugin. The Machine does not start, and central does not take it over. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
+| `enableDelegation` of a provider, or a provider that cannot do it | `DelegationReady=False/ProviderDoesNotSupportDelegation`; the message names the pool or plugin. The Machine does not start. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
 | a persistent volume | `DelegationReady=False/NoPersistentVolume` |
 | the provider's certificate for the cells, a valid one, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/Unschedulable`, and the message names the provider that does not serve the cell ([Provider readiness and placement](#provider-readiness-and-placement)). It is missing in the ComputeCell's `status.servingProviders`, and the provider's log names the cell and the cause |
 | a host's address in the provider's `hostRanges` | the provider refuses the host: `HostScheduled=False/ProviderIneligible` if no other host takes the Machine; the message names the provider and why |
@@ -2070,22 +2061,16 @@ evpn's own state: it is what keeps a fenced epoch out. After every restore of a 
 etcd, [the procedure for it](operations.md#restoring-a-cells-etcd) comes before anything
 else of that cell runs.
 
-**Turning it off again.** The order matters. A provider whose switch is off refuses
-every call of a cell, and also the end of a delegation. Delegated Machines then run
+**Do not turn it off again** while a Machine uses the provider. One whose switch is off
+refuses every call of a cell, and also the end of a delegation. The Machines then run
 on, but nobody recovers them and none can be deleted. They still show
-`DelegationReady=True`. If that has happened, turn the switch on again.
+`DelegationReady=True`. If that has happened, turn the switch on again. Before you retire
+a provider, delete its Machines and wait until this lists none of them:
 
-1. Take `recovery.delegated` out of the classes. New Machines are then central's.
-2. Delete the delegated Machines, and create them again if you still need them. There
-   is no other way back: every further epoch of a delegated Machine is delegated too.
-3. Wait until this lists nothing:
-
-   ```sh
-   kubectl get machineinstances -A -o json |
-     jq -r '.items[] | select(.spec.role == "Assignment") | "\(.metadata.namespace)/\(.metadata.name)"'
-   ```
-
-4. Set `enableDelegation: false`.
+```sh
+kubectl get machineinstances -A -o json |
+  jq -r '.items[] | select(.spec.role == "Assignment") | "\(.metadata.namespace)/\(.metadata.name)"'
+```
 
 Do not go back to a provider release that does not know delegation. The Ceph
 provider's guide says what happens to volumes that were ever delegated (*Cells and

@@ -440,9 +440,8 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 // host: central may have closed the epoch for it.
 //
 // Like the request, it does replace one of the computelet (Terminated, BindingChanged,
-// MemoryDropped). If central began on that, it goes on: it recorded the epoch's end on
-// the Machine (status.release). It waits for the host to let go, though, which a lost one
-// does not, and only this word tells central that. Then the Fence of an operator's order
+// MemoryDropped). If the epoch's end began by that, it goes on. It waits for the host to
+// let go, though, which a lost one does not, and only this word says that. Then the Fence of an operator's order
 // requires the exclusion of the host. If the host returns, the computelet asks again.
 func (r *Reconciler) report(ctx context.Context, reader client.Reader, host string, status metav1.ConditionStatus, reason string,
 	msg func(*runtimev1alpha1.MachineInstance) string, only func(*runtimev1alpha1.MachineInstance) bool) error {

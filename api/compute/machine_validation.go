@@ -49,7 +49,6 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 		errs = append(errs, validateAttemptStart(o, prev)...)
 		errs = append(errs, validateAttemptIDUpdate(o, prev)...)
 		errs = append(errs, validateInterfaceUpdate(o, prev)...)
-		errs = append(errs, validateReleaseUpdate(o, prev)...)
 	}
 	return errs
 }
@@ -177,7 +176,6 @@ func validateMachine(m *Machine) field.ErrorList {
 
 	errs = append(errs, ValidateMachineAnnotations(m.Annotations, field.NewPath("metadata", "annotations"))...)
 	errs = append(errs, validateMigrationStatus(m)...)
-	errs = append(errs, validateRelease(m)...)
 	errs = append(errs, validateDelegated(m)...)
 	return errs
 }
@@ -222,15 +220,9 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 	if st.LiveAttempts < 0 {
 		errs = append(errs, field.Invalid(p.Child("liveAttempts"), st.LiveAttempts, "must not be negative"))
 	}
-	// The hints name a Host and a ComputeCell: DNS-1123 labels.
-	if st.TargetHost != "" {
-		errs = append(errs, validateLabelName(st.TargetHost, p.Child("targetHost"))...)
-	}
+	// The hint names a ComputeCell: a DNS-1123 label.
 	if st.TargetCell != "" {
 		errs = append(errs, validateLabelName(st.TargetCell, p.Child("targetCell"))...)
-	}
-	if st.DurableWrites && (st.Phase != MigrationPhaseSwitchingOver || st.Mode != MigrationModeLive) {
-		errs = append(errs, field.Invalid(p.Child("durableWrites"), st.DurableWrites, "only a live attempt that switches over has it"))
 	}
 	if st.Phase == "" {
 		if st.TargetEpoch != 0 {
@@ -241,9 +233,6 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		}
 		if st.AttemptID != "" {
 			errs = append(errs, field.Invalid(p.Child("attemptID"), st.AttemptID, "must be empty while no migration is in progress"))
-		}
-		if st.TargetLost {
-			errs = append(errs, field.Invalid(p.Child("targetLost"), st.TargetLost, "must be unset while no migration is in progress"))
 		}
 		if st.OfflineReason != "" {
 			errs = append(errs, field.Invalid(p.Child("offlineReason"), st.OfflineReason, "must be empty while no migration is in progress"))
@@ -284,39 +273,6 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 		errs = append(errs, field.Invalid(p.Child("lastAttemptEpoch"), st.LastAttemptEpoch, fmt.Sprintf("must be at least targetEpoch %d", st.TargetEpoch)))
 	}
 	return errs
-}
-
-// validateRelease checks status.release: it is of the current epoch, so the
-// write that begins the next epoch removes it.
-func validateRelease(m *Machine) field.ErrorList {
-	rel := m.Status.Release
-	if rel == nil {
-		return nil
-	}
-	var errs field.ErrorList
-	p := field.NewPath("status", "release")
-	if rel.Epoch != m.Status.Epoch || rel.Epoch <= 0 {
-		errs = append(errs, field.Invalid(p.Child("epoch"), rel.Epoch, fmt.Sprintf("must be status.epoch %d", m.Status.Epoch)))
-	}
-	reasons := []MachineReleaseReason{ReleaseReasonMigration, ReleaseReasonTerminated, ReleaseReasonBindingChanged, ReleaseReasonMemoryDropped, ReleaseReasonHostLost, ReleaseReasonDeleted}
-	if !slices.Contains(reasons, rel.Reason) {
-		errs = append(errs, field.NotSupported(p.Child("reason"), rel.Reason, reasons))
-	}
-	if rel.Since.IsZero() {
-		errs = append(errs, field.Required(p.Child("since"), "a release has its time"))
-	}
-	return errs
-}
-
-// validateReleaseUpdate keeps a release for as long as its epoch is the
-// Machine's: what runs by the epoch is being deleted, so there is no way back.
-func validateReleaseUpdate(m, old *Machine) field.ErrorList {
-	was, now := old.Status.Release, m.Status.Release
-	if was == nil || m.Status.Epoch != old.Status.Epoch || now != nil && now.Reason == was.Reason && now.Since.Equal(&was.Since) {
-		return nil
-	}
-	return field.ErrorList{field.Forbidden(field.NewPath("status", "release"),
-		fmt.Sprintf("epoch %d is released: only the next epoch removes that", old.Status.Epoch))}
 }
 
 // validateLastAttemptUpdate keeps status.migration.lastAttemptEpoch from

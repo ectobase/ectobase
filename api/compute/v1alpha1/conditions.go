@@ -70,11 +70,9 @@ const (
 )
 
 const (
-	// ConditionDelegationReady reports, on a Machine whose class asks for
-	// local recovery (spec.recovery.delegated), whether its current epoch is
-	// delegated to its cell; it is absent otherwise. While it is False the
-	// Machine does not start, or a delegation is being ended; it never falls
-	// back to recovery by central. The message names the volume or interface
+	// ConditionDelegationReady reports whether the Machine's current epoch is
+	// delegated to its cell. While it is False the Machine does not start, or
+	// a delegation is being ended. The message names the volume or interface
 	// and its provider.
 	//
 	// A volume or interface added later that cannot be delegated is not
@@ -94,8 +92,7 @@ const (
 	ReasonDelegationRevoking = "DelegationRevoking"
 	// ReasonProviderDoesNotSupportDelegation: the provider of a persistent
 	// volume or an interface does not advertise the delegation capability.
-	// No instance is created until it does, or the Machine or its class
-	// changes.
+	// No instance is created until it does, or the Machine changes.
 	ReasonProviderDoesNotSupportDelegation = "ProviderDoesNotSupportDelegation"
 	// ReasonNoPersistentVolume: the Machine has no persistent volume, so
 	// nothing would keep two executions of it apart.

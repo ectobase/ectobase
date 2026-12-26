@@ -132,8 +132,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(central.Create(ctx, &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: pool},
 		Spec: storagev1alpha1.VolumeClassSpec{Provisioner: provisioner}})).To(Succeed())
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: machineClass},
-		Spec: computev1alpha1.MachineClassSpec{Resources: hostResources(),
-			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}})).To(Succeed())
+		Spec: computev1alpha1.MachineClassSpec{Resources: hostResources()}})).To(Succeed())
 	central.startControllers()
 	cellUID = string(testenv.CreateCell(ctx, central, cellName, nil, hostRange).UID)
 

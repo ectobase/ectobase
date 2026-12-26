@@ -84,7 +84,7 @@ func annotateMigrate(m *computev1alpha1.Machine, value string, extra map[string]
 			got.Annotations = map[string]string{}
 		}
 		for _, k := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
-			computev1alpha1.AnnotationMigrateCell, computev1alpha1.AnnotationMigrateHost} {
+			computev1alpha1.AnnotationMigrateCell} {
 			delete(got.Annotations, k)
 		}
 		if value != "" {

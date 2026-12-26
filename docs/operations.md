@@ -378,9 +378,13 @@ A Machine that runs keeps its volumes, whatever the condition says.
 
 ### A planned move
 
-A Machine that central manages moves because its host is drained
-(`spec.drain` of the Host), or because somebody asks for it. Live or offline, the
-course is the same, inside a cell and between cells:
+A Machine moves because its host is drained (`spec.drain` of the Host), or because
+somebody asks for it. Inside its cell the cell moves it by itself. Central moves it to
+another cell: if its own has no place for it, or if you ask with the annotation
+`compute.ectobase.dev/migrate`. `compute.ectobase.dev/migrate-cell` can name the cell. No
+annotation names a host: the cell picks it. To get a VM off a certain host, drain that
+host. (`compute.ectobase.dev/migrate-host` is gone: it is ignored.) Live or offline, the course is the same,
+inside a cell and between cells:
 
 1. The next instance is made first (`<machine>.e<next epoch>`). It only holds a
    place, on a host with room: `spec.reservation` says what its network and
@@ -425,11 +429,10 @@ graceful timeout, so what is left are a host or a backend that does not answer.
 
 If central goes away while an offline move is `Stopping`, the VM stays off for as long
 as that lasts, although the Machine's `spec.power` says `On`. This holds for a
-Machine that central manages and for one that is delegated to its cell and moves to
-another one: the cell cannot tell this stop from the user's. There is nothing to do in
+move to another cell: the old one cannot tell this stop from the user's. There is nothing to do in
 the cell. Bring central back: the move goes on, and the VM starts at its new place, or
-at the old one if the move is given up. A move inside the cell of a delegated Machine
-does not need central.
+at the old one if the move is given up. A move inside the cell does not need
+central.
 
 `Queued` with `waiting to move live` means that the Machine's own cell is not `Connected`,
 or not `Trusted`: then the hosts of other cells may not know the CA of its hosts. The move
@@ -471,19 +474,19 @@ An epoch whose host is alive ends by that host: its VM is stopped, everything th
 host had of it is deleted, and the Machine goes on to its next epoch once the
 host let go of all of it. That is how an offline move, a VM that terminated, a
 host that answered another network binding, and a deleted Machine end their
-epoch. From the moment `status.release` is set on the Machine, the end is
-final: an offline move can be taken back (remove its annotations) until then,
-also while its guest shuts down, which has no time limit.
+epoch. An offline move can be taken back (remove its annotations)
+until its guest is off, also while that shuts down, which has no time limit. After that
+the end is final.
 
 Meanwhile the Machine says which host it waits for, and for what:
 `Recovery=False/Releasing`, or the message of `Migration` for a move. No time
 ends this wait:
 
-- When the host is declared `Lost`, central fences the epoch by itself and goes
+- When the host is declared `Lost`, the epoch is fenced by itself, and the Machine goes
   on.
 - When the host let go of everything but
   [does not know whether every write arrived](#a-host-that-is-not-sure-of-the-last-writes),
-  central fences the epoch by itself as well.
+  the epoch is fenced by itself as well.
 - When the host is alive and does not let go, look at its computelet and at the
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
@@ -496,7 +499,7 @@ guest was told is done has arrived, for example because the last flush failed. I
 when it moves, live or offline, inside a cell and between cells, when its VM ended by
 itself, and when it is deleted:
 
-1. Once the host let go of the rest too, whoever manages the Machine, central or its
+1. Once the host let go of the rest too, the cell, or central for a move to another
    cell, fences the old epoch by itself (a Fence with the reason `ReleaseUnsure`). So no
    late write can come any more. The host stays in service.
 2. The VM starts from its volumes, after a move at the place that it was moving to. If that
@@ -508,10 +511,9 @@ Machine says so:
 
 | What happened | Where it shows |
 |---|---|
-| an offline move, between cells or by central | in the message of `Migration`, which is `Succeeded` or, if the VM got another place, `RolledBack` |
-| a live move, between cells or by central | `Migration=False/RolledBack`, though the VM runs where it moved to |
-| a move or a VM that ended, inside the cell of a delegated Machine | in the message of `Recovery=True/Recovered`, and as `LocalRecovery=True` on the assignment |
-| a VM that ended, of a Machine that central manages | in the message of `Recovery=True/Recovered` |
+| an offline move between cells | in the message of `Migration`, which is `Succeeded` or, if the VM got another place, `RolledBack` |
+| a live move between cells | `Migration=False/RolledBack`, though the VM runs where it moved to |
+| a move or a VM that ended, inside the cell | in the message of `Recovery=True/Recovered`, and as `LocalRecovery=True` on the assignment |
 | a deleted Machine | only in the event. A Volume that is kept does not say it, so look for the event before you use that Volume again |
 
 A Warning event on the Machine, `ReleaseUnsure` or `StartedAnew`, says the same and names
@@ -790,12 +792,11 @@ If the hosts do not come back, choose one:
   kubectl delete host <host>
   ```
 
-  A Machine that its cell runs can wait for your word first. The cell cuts it off itself, and
+  A Machine can wait for your word first. Its cell cuts it off itself, and
   with the Host it lost the host's addresses. A storage that cuts off by address then asks
   for a confirmation: the Machine shows `Recovery=False/Fencing`, with the cell and the
   Fence there. Make sure that the host is off, and
-  [confirm it](#confirming-that-a-lost-host-is-off) on that Fence, in the cell. A
-  Machine that central recovers needs no confirmation because of the deletion.
+  [confirm it](#confirming-that-a-lost-host-is-off) on that Fence, in the cell.
 
   If such a host comes back after all, boot it before it joins again: the cell knows
   nothing of its old VMs any more, so nobody ends them there

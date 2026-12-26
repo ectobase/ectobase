@@ -57,9 +57,8 @@ func TestRequested(t *testing.T) {
 	got := Requested(migratingMachine(map[string]string{
 		computev1alpha1.AnnotationMigrate:     "2",
 		computev1alpha1.AnnotationMigrateCell: "cell-b",
-		computev1alpha1.AnnotationMigrateHost: "host-9",
 	}), nil)
-	want := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b", Host: "host-9"}
+	want := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b"}
 	if got == nil || *got != want {
 		t.Errorf("the annotation at the epoch: %+v, want %+v", got, want)
 	}
@@ -106,11 +105,6 @@ func TestRequestedBlocksInvalidAnnotations(t *testing.T) {
 		{name: "no number", annotations: map[string]string{computev1alpha1.AnnotationMigrate: "two"}, want: computev1alpha1.AnnotationMigrate},
 		{name: "empty", annotations: map[string]string{computev1alpha1.AnnotationMigrate: ""}, want: computev1alpha1.AnnotationMigrate},
 		{
-			name:        "a host hint that is no label",
-			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateHost: "host.example"},
-			want:        computev1alpha1.AnnotationMigrateHost,
-		},
-		{
 			name:        "a cell hint that is no label",
 			annotations: map[string]string{computev1alpha1.AnnotationMigrate: "2", computev1alpha1.AnnotationMigrateCell: "Cell_B"},
 			want:        computev1alpha1.AnnotationMigrateCell,
@@ -137,10 +131,10 @@ func TestRequestedBlocksInvalidAnnotations(t *testing.T) {
 			}
 		})
 	}
-	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateHost: "host.example"}), nil); got != nil {
+	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateCell: "Cell_B"}), nil); got != nil {
 		t.Errorf("an annotation naming an earlier epoch means nothing, its hints included: %+v", got)
 	}
-	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrateHost: "host.example"}), draining); got == nil || got.Trigger != computev1alpha1.MigrationTriggerDrain || got.Blocked != "" {
+	if got := Requested(migratingMachine(map[string]string{computev1alpha1.AnnotationMigrateCell: "Cell_B"}), draining); got == nil || got.Trigger != computev1alpha1.MigrationTriggerDrain || got.Blocked != "" {
 		t.Errorf("a drain takes no hints, so a stray one blocks nothing: %+v", got)
 	}
 }
@@ -364,12 +358,12 @@ func TestStartAndEnd(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 	m := migratingMachine(nil)
 	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true}
-	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b", Host: "host-9"}
+	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b"}
 
 	st := Start(m, req, live, "", "cell-a", "host-1", now)
 	want := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 5, LastAttemptEpoch: 6 + runtimev1alpha1.DelegatedEpochs, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
-		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", TargetHost: "host-9", SourceCell: "cell-a", SourceHost: "host-1",
+		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", SourceCell: "cell-a", SourceHost: "host-1",
 		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
 	}
 	// A live attempt mints its id ([af] §4.22.1): a fresh one each time.

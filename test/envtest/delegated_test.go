@@ -75,7 +75,6 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			ObjectMeta: metav1.ObjectMeta{Name: delegatedClass},
 			Spec: computev1alpha1.MachineClassSpec{
 				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
 			},
 		})).To(Succeed())
 	})

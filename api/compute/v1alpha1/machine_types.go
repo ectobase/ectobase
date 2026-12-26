@@ -168,11 +168,9 @@ type MachineMigrationStatus struct {
 	OfflineReason string `json:"offlineReason,omitempty"`
 	// +optional
 	Trigger MigrationTrigger `json:"trigger,omitempty"`
-	// TargetCell and TargetHost are the attempt's optional hints.
+	// TargetCell is the attempt's optional hint.
 	// +optional
 	TargetCell string `json:"targetCell,omitempty"`
-	// +optional
-	TargetHost string `json:"targetHost,omitempty"`
 	// SourceCell and SourceHost are where the source epoch ran when the attempt
 	// started.
 	// +optional
@@ -198,19 +196,6 @@ type MachineMigrationStatus struct {
 	// Failed before its transfer started.
 	// +optional
 	HandedOff string `json:"handedOff,omitempty"`
-	// TargetLost is set once a live attempt saw its target's host or cell
-	// Lost. Its rollback then releases the target's grants without waiting
-	// for the dead cell, once the source's outcome is known not to be a
-	// success: a target that never received the Machine was never promoted.
-	// +optional
-	TargetLost bool `json:"targetLost,omitempty"`
-	// DurableWrites is what the source's host said of its volumes with the
-	// success of the transfer (its status.migration.durableWrites), recorded
-	// with the phase SwitchingOver. The target gets it with its role: it goes
-	// on with the guest's memory only if its volumes have every write that the
-	// guest was told is done.
-	// +optional
-	DurableWrites bool `json:"durableWrites,omitempty"`
 
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
@@ -248,39 +233,6 @@ type MigrationUnplaced struct {
 	// +optional
 	// +listType=atomic
 	AvoidCells []string `json:"avoidCells,omitempty"`
-}
-
-// MachineReleaseReason is why a Machine lets go of its current epoch without a
-// fence.
-type MachineReleaseReason string
-
-const (
-	// ReleaseReasonMigration: an offline migration moves the Machine.
-	ReleaseReasonMigration MachineReleaseReason = "Migration"
-	// ReleaseReasonTerminated: its machine ended and starts again.
-	ReleaseReasonTerminated MachineReleaseReason = "Terminated"
-	// ReleaseReasonBindingChanged: its machine belongs to an earlier binding of
-	// an interface.
-	ReleaseReasonBindingChanged MachineReleaseReason = "BindingChanged"
-	// ReleaseReasonMemoryDropped: a live migration's target did not get every
-	// write its guest was told is done, and starts from its volumes.
-	ReleaseReasonMemoryDropped MachineReleaseReason = "MemoryDropped"
-	// ReleaseReasonHostLost: its host is lost. Its Fence follows, unless the host is back
-	// and lets go first.
-	ReleaseReasonHostLost MachineReleaseReason = "HostLost"
-	// ReleaseReasonDeleted: the Machine is deleted.
-	ReleaseReasonDeleted MachineReleaseReason = "Deleted"
-)
-
-// MachineRelease is the end of a Machine's current epoch by its own hosts: its
-// instance and grants are deleted. The next epoch begins once no grant of the
-// Machine is left and each of its instances is gone or being deleted: such an
-// instance is granted nothing any more.
-type MachineRelease struct {
-	// Epoch is the epoch that ends: status.epoch.
-	Epoch  int64                `json:"epoch"`
-	Reason MachineReleaseReason `json:"reason"`
-	Since  metav1.Time          `json:"since"`
 }
 
 // MachineRecoveryRecord is when a Machine was last recovered.
@@ -336,12 +288,6 @@ type MachineStatus struct {
 	// migration; nil until the Machine was first asked to migrate.
 	// +optional
 	Migration *MachineMigrationStatus `json:"migration,omitempty"`
-	// Release ends the current epoch. It is the point of no return: once it is
-	// set, the epoch never runs again, and only the next epoch, or the end of
-	// the Machine, removes it. Until then a lost host still ends the epoch by a
-	// Fence.
-	// +optional
-	Release *MachineRelease `json:"release,omitempty"`
 	// LastRecovery is the Machine's last recovery, by which the next one backs
 	// off. A migration is none. That every cell gave a delegated Machine back, as no host
 	// takes it, counts as one.

@@ -46,13 +46,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineClass{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_MachineClass(ref),
 		v1alpha1.MachineClassList{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineClassList(ref),
 		v1alpha1.MachineClassMigration{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineClassMigration(ref),
-		v1alpha1.MachineClassRecovery{}.OpenAPIModelName():                 schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref),
 		v1alpha1.MachineClassSpec{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref),
 		v1alpha1.MachineInterface{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineList(ref),
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
 		v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref),
-		v1alpha1.MachineRelease{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_MachineRelease(ref),
 		v1alpha1.MachineReschedule{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachineReschedule(ref),
 		v1alpha1.MachineResponsibility{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineResponsibility(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
@@ -1446,26 +1444,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassMigration(ref common.Refer
 	}
 }
 
-func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachineClassRecovery is how Machines of the class recover from a lost host or cell.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"delegated": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Delegated asks that a Machine's cell recover and move it among its hosts by itself, with or without central. Every persistent volume and every network of the Machine must support delegation, and at least one volume be persistent; otherwise the Machine does not start and says why (DelegationReady). Such a Machine migrates like any other, inside its cell and between cells.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
 func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1487,12 +1465,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 							},
 						},
 					},
-					"recovery": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Recovery is how Machines of the class recover. Nil means that central recovers them.",
-							Ref:         ref(v1alpha1.MachineClassRecovery{}.OpenAPIModelName()),
-						},
-					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Migration is copied into each instance with the resources. Nil allows Live and Offline.",
@@ -1504,7 +1476,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineClassMigration{}.OpenAPIModelName(), v1alpha1.MachineClassRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
+			v1alpha1.MachineClassMigration{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -1627,15 +1599,9 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 					},
 					"targetCell": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TargetCell and TargetHost are the attempt's optional hints.",
+							Description: "TargetCell is the attempt's optional hint.",
 							Type:        []string{"string"},
 							Format:      "",
-						},
-					},
-					"targetHost": {
-						SchemaProps: spec.SchemaProps{
-							Type:   []string{"string"},
-							Format: "",
 						},
 					},
 					"sourceCell": {
@@ -1673,20 +1639,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 						SchemaProps: spec.SchemaProps{
 							Description: "HandedOff is the target endpoint a live attempt handed to its source, recorded before the source is handed it, with attemptID. While the attempt rolls back with it set, the source's outcome for it is not known: the transfer may have succeeded, so the target is kept. It is cleared only on positive evidence that the attempt never handed the Machine over: the source reports it durably Cancelled, or durably Failed before its transfer started.",
 							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"targetLost": {
-						SchemaProps: spec.SchemaProps{
-							Description: "TargetLost is set once a live attempt saw its target's host or cell Lost. Its rollback then releases the target's grants without waiting for the dead cell, once the source's outcome is known not to be a success: a target that never received the Machine was never promoted.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
-					"durableWrites": {
-						SchemaProps: spec.SchemaProps{
-							Description: "DurableWrites is what the source's host said of its volumes with the success of the transfer (its status.migration.durableWrites), recorded with the phase SwitchingOver. The target gets it with its role: it goes on with the guest's memory only if its volumes have every write that the guest was told is done.",
-							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
@@ -1759,42 +1711,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref common.Refer
 					},
 				},
 				Required: []string{"endedAt", "advancedAt"},
-			},
-		},
-		Dependencies: []string{
-			metav1.Time{}.OpenAPIModelName()},
-	}
-}
-
-func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "MachineRelease is the end of a Machine's current epoch by its own hosts: its instance and grants are deleted. The next epoch begins once no grant of the Machine is left and each of its instances is gone or being deleted: such an instance is granted nothing any more.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"epoch": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is the epoch that ends: status.epoch.",
-							Default:     0,
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"reason": {
-						SchemaProps: spec.SchemaProps{
-							Default: "",
-							Type:    []string{"string"},
-							Format:  "",
-						},
-					},
-					"since": {
-						SchemaProps: spec.SchemaProps{
-							Ref: ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
-				},
-				Required: []string{"epoch", "reason", "since"},
 			},
 		},
 		Dependencies: []string{
@@ -2008,12 +1924,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Ref:         ref(v1alpha1.MachineMigrationStatus{}.OpenAPIModelName()),
 						},
 					},
-					"release": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Release ends the current epoch. It is the point of no return: once it is set, the epoch never runs again, and only the next epoch, or the end of the Machine, removes it. Until then a lost host still ends the epoch by a Fence.",
-							Ref:         ref(v1alpha1.MachineRelease{}.OpenAPIModelName()),
-						},
-					},
 					"lastRecovery": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LastRecovery is the Machine's last recovery, by which the next one backs off. A migration is none. That every cell gave a delegated Machine back, as no host takes it, counts as one.",
@@ -2051,7 +1961,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), v1alpha1.MachineReschedule{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineReschedule{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

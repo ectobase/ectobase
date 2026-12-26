@@ -47,9 +47,6 @@ const (
 	// AnnotationMigrateCell optionally names the ComputeCell to migrate to:
 	// a DNS-1123 label.
 	AnnotationMigrateCell = compute.AnnotationMigrateCell
-	// AnnotationMigrateHost optionally names the Host to migrate to: a
-	// DNS-1123 label.
-	AnnotationMigrateHost = compute.AnnotationMigrateHost
 	// AnnotationMigrateMode is Live, Offline or Auto (the default).
 	AnnotationMigrateMode = compute.AnnotationMigrateMode
 )
@@ -62,7 +59,7 @@ func MigrationActive(st *MachineMigrationStatus) bool {
 
 // InvalidAnnotations returns what the apiserver's validation finds wrong
 // with the lifecycle annotations among annotations (migrate, migrate-mode,
-// migrate-host, migrate-cell and recover), or nil. The apiserver rejects a
+// migrate-cell and recover), or nil. The apiserver rejects a
 // Machine carrying them; a controller that meets one anyway treats it as a
 // refusal, never as no request.
 func InvalidAnnotations(annotations map[string]string) error {

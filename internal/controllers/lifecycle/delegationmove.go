@@ -25,9 +25,6 @@ import (
 // is looked at again without an event.
 const ineligibleRetry = 15 * time.Second
 
-// delegatedHostRefusal is why a move of a delegated Machine takes no host.
-const delegatedHostRefusal = "the Machine is delegated to its cell, which picks the host: ask for a cell instead"
-
 // moveDelegated handles a planned move of the delegated Machine m, whose
 // assignment is a. The operator asks for one, or its cell, which has no place for
 // it on another host (NoPlaceInCell). It takes the same course as
@@ -76,9 +73,6 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 	blocked, mode, offlineReason := req.Blocked, computev1alpha1.MigrationMode(""), ""
 	if blocked == "" && a.Status.State == runtimev1alpha1.InstanceStatePaused && req.Mode != computev1alpha1.MigrationModeOffline {
 		blocked = PausedMessage
-	}
-	if blocked == "" && req.Host != "" {
-		blocked = delegatedHostRefusal
 	}
 	if blocked == "" {
 		refusal, err := r.delegatedLiveRefusal(ctx, m, a)

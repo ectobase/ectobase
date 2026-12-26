@@ -8,18 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// MachineClassRecovery is how Machines of the class recover from a lost host
-// or cell.
-type MachineClassRecovery struct {
-	// Delegated asks that a Machine's cell recover and move it among its
-	// hosts by itself, with or without central. Every persistent volume and
-	// every network of the Machine must support delegation, and at least one
-	// volume be persistent; otherwise the Machine does not start and says
-	// why (DelegationReady). Such a Machine migrates like any other, inside its
-	// cell and between cells.
-	Delegated bool
-}
-
 // MachineClassMigration is how Machines of the class may migrate.
 type MachineClassMigration struct {
 	// Modes are the modes allowed, Live and Offline; none means the class
@@ -31,9 +19,6 @@ type MachineClassMigration struct {
 type MachineClassSpec struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
 	Resources corev1.ResourceList
-	// Recovery is how Machines of the class recover. Nil means that central
-	// recovers them.
-	Recovery *MachineClassRecovery
 	// Migration is copied into each instance with the resources. Nil allows
 	// Live and Offline.
 	Migration *MachineClassMigration

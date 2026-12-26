@@ -28,11 +28,11 @@ type Request struct {
 	// Mode is the mode asked for: Live, Offline or Auto, or an unknown value,
 	// which ChooseMode blocks.
 	Mode computev1alpha1.MigrationMode
-	// Cell and Host are a manual request's optional hints.
-	Cell, Host string
+	// Cell is a manual request's optional hint.
+	Cell string
 	// Blocked, when set, says why the request cannot start: a manual
 	// request whose annotations the apiserver would reject. The Machine is
-	// Blocked with it; Mode, Cell and Host are then unset.
+	// Blocked with it; Mode and Cell are then unset.
 	Blocked string
 }
 
@@ -40,7 +40,7 @@ type Request struct {
 // none), to migrate, or nil (migration spec §2):
 //  1. the annotation compute.ectobase.dev/migrate naming N: Manual, in the
 //     mode compute.ectobase.dev/migrate-mode names (Auto without it), with
-//     the migrate-cell and migrate-host hints
+//     the migrate-cell hint
 //  2. the annotation compute.ectobase.dev/reschedule, as it was recorded for what
 //     runs now (RescheduleAsked): Manual, Auto, without hints
 //  3. inst's MigrationRequested, which its cell sets while its host drains:
@@ -69,7 +69,6 @@ func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance
 			Trigger: computev1alpha1.MigrationTriggerManual,
 			Mode:    mode,
 			Cell:    m.Annotations[computev1alpha1.AnnotationMigrateCell],
-			Host:    m.Annotations[computev1alpha1.AnnotationMigrateHost],
 		}
 	}
 	if RescheduleAsked(m, inst) {
@@ -91,7 +90,7 @@ func blockedRequest(err error) *Request {
 func migrateAnnotations(m *computev1alpha1.Machine) map[string]string {
 	out := map[string]string{}
 	for _, key := range []string{computev1alpha1.AnnotationMigrate, computev1alpha1.AnnotationMigrateMode,
-		computev1alpha1.AnnotationMigrateCell, computev1alpha1.AnnotationMigrateHost} {
+		computev1alpha1.AnnotationMigrateCell} {
 		if v, ok := m.Annotations[key]; ok {
 			out[key] = v
 		}
@@ -324,7 +323,6 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		OfflineReason:    offlineReason,
 		Trigger:          req.Trigger,
 		TargetCell:       req.Cell,
-		TargetHost:       req.Host,
 		SourceCell:       sourceCell,
 		SourceHost:       sourceHost,
 		StartTime:        &now,

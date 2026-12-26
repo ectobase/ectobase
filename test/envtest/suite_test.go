@@ -242,11 +242,10 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 })
 
-// machineClass is a MachineClass of that size whose Machines their cells run.
+// machineClass is a MachineClass of that size.
 func machineClass(name, cpu, memory string) *computev1alpha1.MachineClass {
 	return &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: computev1alpha1.MachineClassSpec{
 		Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
-		Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
 	}}
 }
 

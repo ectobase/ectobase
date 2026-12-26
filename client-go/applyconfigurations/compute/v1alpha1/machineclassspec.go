@@ -16,9 +16,6 @@ import (
 type MachineClassSpecApplyConfiguration struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
 	Resources *v1.ResourceList `json:"resources,omitempty"`
-	// Recovery is how Machines of the class recover. Nil means that central
-	// recovers them.
-	Recovery *MachineClassRecoveryApplyConfiguration `json:"recovery,omitempty"`
 	// Migration is copied into each instance with the resources. Nil allows
 	// Live and Offline.
 	Migration *MachineClassMigrationApplyConfiguration `json:"migration,omitempty"`
@@ -35,14 +32,6 @@ func MachineClassSpec() *MachineClassSpecApplyConfiguration {
 // If called multiple times, the Resources field is set to the value of the last call.
 func (b *MachineClassSpecApplyConfiguration) WithResources(value v1.ResourceList) *MachineClassSpecApplyConfiguration {
 	b.Resources = &value
-	return b
-}
-
-// WithRecovery sets the Recovery field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Recovery field is set to the value of the last call.
-func (b *MachineClassSpecApplyConfiguration) WithRecovery(value *MachineClassRecoveryApplyConfiguration) *MachineClassSpecApplyConfiguration {
-	b.Recovery = value
 	return b
 }
 

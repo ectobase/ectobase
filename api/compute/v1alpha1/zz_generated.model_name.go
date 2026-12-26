@@ -114,11 +114,6 @@ func (in MachineClassMigration) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachineClassRecovery) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachineClassRecovery"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineClassSpec) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineClassSpec"
 }
@@ -141,11 +136,6 @@ func (in MachineMigrationStatus) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineRecoveryRecord) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineRecoveryRecord"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
-func (in MachineRelease) OpenAPIModelName() string {
-	return "dev.ectobase.compute.v1alpha1.MachineRelease"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

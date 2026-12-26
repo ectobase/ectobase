@@ -31,11 +31,6 @@ type MachineStatusApplyConfiguration struct {
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	Migration *MachineMigrationStatusApplyConfiguration `json:"migration,omitempty"`
-	// Release ends the current epoch. It is the point of no return: once it is
-	// set, the epoch never runs again, and only the next epoch, or the end of
-	// the Machine, removes it. Until then a lost host still ends the epoch by a
-	// Fence.
-	Release *MachineReleaseApplyConfiguration `json:"release,omitempty"`
 	// LastRecovery is the Machine's last recovery, by which the next one backs
 	// off. A migration is none. That every cell gave a delegated Machine back, as no host
 	// takes it, counts as one.
@@ -111,14 +106,6 @@ func (b *MachineStatusApplyConfiguration) WithResponsible(value *MachineResponsi
 // If called multiple times, the Migration field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithMigration(value *MachineMigrationStatusApplyConfiguration) *MachineStatusApplyConfiguration {
 	b.Migration = value
-	return b
-}
-
-// WithRelease sets the Release field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Release field is set to the value of the last call.
-func (b *MachineStatusApplyConfiguration) WithRelease(value *MachineReleaseApplyConfiguration) *MachineStatusApplyConfiguration {
-	b.Release = value
 	return b
 }
 

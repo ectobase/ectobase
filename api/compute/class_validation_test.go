@@ -58,7 +58,6 @@ func TestValidateMachineClass(t *testing.T) {
 			mutate:  func(c *MachineClass) { c.Spec.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
 			wantErr: "spec.resources[memory]: Invalid value",
 		},
-		{name: "an empty recovery", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{} }},
 		{
 			name: "live and offline",
 			mutate: func(c *MachineClass) {
@@ -67,15 +66,6 @@ func TestValidateMachineClass(t *testing.T) {
 		},
 		{name: "offline only", mutate: func(c *MachineClass) {
 			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
-		}},
-		{name: "delegated", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Delegated: true} }},
-		{name: "delegated, offline only", mutate: func(c *MachineClass) {
-			c.Spec.Recovery = &MachineClassRecovery{Delegated: true}
-			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
-		}},
-		{name: "delegated and live", mutate: func(c *MachineClass) {
-			c.Spec.Recovery = &MachineClassRecovery{Delegated: true}
-			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline, MigrationModeLive}}
 		}},
 		{name: "never migrates", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{} }},
 		{

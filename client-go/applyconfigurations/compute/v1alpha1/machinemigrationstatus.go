@@ -32,9 +32,8 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// the attempt ends; the Migration condition it ended with names it.
 	OfflineReason *string                           `json:"offlineReason,omitempty"`
 	Trigger       *computev1alpha1.MigrationTrigger `json:"trigger,omitempty"`
-	// TargetCell and TargetHost are the attempt's optional hints.
+	// TargetCell is the attempt's optional hint.
 	TargetCell *string `json:"targetCell,omitempty"`
-	TargetHost *string `json:"targetHost,omitempty"`
 	// SourceCell and SourceHost are where the source epoch ran when the attempt
 	// started.
 	SourceCell *string  `json:"sourceCell,omitempty"`
@@ -54,17 +53,6 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// Machine over: the source reports it durably Cancelled, or durably
 	// Failed before its transfer started.
 	HandedOff *string `json:"handedOff,omitempty"`
-	// TargetLost is set once a live attempt saw its target's host or cell
-	// Lost. Its rollback then releases the target's grants without waiting
-	// for the dead cell, once the source's outcome is known not to be a
-	// success: a target that never received the Machine was never promoted.
-	TargetLost *bool `json:"targetLost,omitempty"`
-	// DurableWrites is what the source's host said of its volumes with the
-	// success of the transfer (its status.migration.durableWrites), recorded
-	// with the phase SwitchingOver. The target gets it with its role: it goes
-	// on with the guest's memory only if its volumes have every write that the
-	// guest was told is done.
-	DurableWrites *bool `json:"durableWrites,omitempty"`
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
 	LastAttemptEpoch *int64 `json:"lastAttemptEpoch,omitempty"`
@@ -138,14 +126,6 @@ func (b *MachineMigrationStatusApplyConfiguration) WithTargetCell(value string) 
 	return b
 }
 
-// WithTargetHost sets the TargetHost field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the TargetHost field is set to the value of the last call.
-func (b *MachineMigrationStatusApplyConfiguration) WithTargetHost(value string) *MachineMigrationStatusApplyConfiguration {
-	b.TargetHost = &value
-	return b
-}
-
 // WithSourceCell sets the SourceCell field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the SourceCell field is set to the value of the last call.
@@ -191,22 +171,6 @@ func (b *MachineMigrationStatusApplyConfiguration) WithAttemptID(value string) *
 // If called multiple times, the HandedOff field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithHandedOff(value string) *MachineMigrationStatusApplyConfiguration {
 	b.HandedOff = &value
-	return b
-}
-
-// WithTargetLost sets the TargetLost field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the TargetLost field is set to the value of the last call.
-func (b *MachineMigrationStatusApplyConfiguration) WithTargetLost(value bool) *MachineMigrationStatusApplyConfiguration {
-	b.TargetLost = &value
-	return b
-}
-
-// WithDurableWrites sets the DurableWrites field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the DurableWrites field is set to the value of the last call.
-func (b *MachineMigrationStatusApplyConfiguration) WithDurableWrites(value bool) *MachineMigrationStatusApplyConfiguration {
-	b.DurableWrites = &value
 	return b
 }
 

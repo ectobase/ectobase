@@ -28,7 +28,7 @@ const (
 	// network. It goes on by itself when hosts come back, and the message names the
 	// operator's ways out.
 	ReasonHostsLost = "HostsLost"
-	// ReasonReleasing: the epoch has ended for good (status.release), and the
+	// ReasonReleasing: the epoch has ended for good, and the
 	// Machine waits until its hosts let go of its volumes and interfaces.
 	ReasonReleasing = "Releasing"
 	// ReasonAdvancing: the epoch is fenced, or released, and the Machine moved

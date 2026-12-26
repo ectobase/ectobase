@@ -8,7 +8,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -156,20 +155,7 @@ var _ = Describe("recovery fields", func() {
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
 	})
 
-	It("carries a class's delegation, and an instance's previous cell", func() {
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "careful-"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
-			},
-		}
-		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, class)
-		got := &computev1alpha1.MachineClass{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), got)).To(Succeed())
-		Expect(got.Spec.Recovery).To(HaveValue(HaveField("Delegated", BeTrue())))
-
+	It("carries an instance's previous cell", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"},
 			Spec: runtimev1alpha1.MachineInstanceSpec{

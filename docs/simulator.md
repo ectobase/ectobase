@@ -49,7 +49,7 @@ spec:
 
 The disk of a Volume of the class `standard` is persistent. A Volume of the class `local-ephemeral` is a disk on the VM's own host: it keeps its content while the VM is powered off and on, and each new run of the VM, on whatever host, begins with a new one. The network class `flat` is of a second provider, which cannot cut off a lost host.
 
-The class `small` sets `spec.recovery.delegated: true`: central picks the cell, and the cell runs the Machine, recovers it and moves it off a drained host, also without central. A Machine of a class of your own needs that too. It needs a Volume, and can migrate live, inside its cell and between cells, unless that is a local ephemeral disk.
+Central picks the cell, and the cell runs the Machine, recovers it and moves it off a drained host, also without central. A Machine needs a Volume, and can migrate live, inside its cell and between cells, unless that is a local ephemeral disk.
 
 ## In a Go test
 
