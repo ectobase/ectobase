@@ -26,6 +26,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -111,7 +112,7 @@ func (r *volumeReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctr
 func (r *volumeReconciler) lostGrant(ctx context.Context, vol *storagev1alpha1.Volume) (*runtimev1alpha1.VolumeAttachment, error) {
 	grants := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, grants, client.InNamespace(vol.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
+		index.VolumeUID.Is(string(vol.UID))); err != nil {
 		return nil, fmt.Errorf("listing the attachments of volume %s: %w", vol.Name, err)
 	}
 	for i := range grants.Items {

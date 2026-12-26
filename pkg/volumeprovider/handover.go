@@ -24,6 +24,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -267,7 +268,7 @@ func endedBy(prev *volumeruntimev1alpha1.PreviousWriter) *runtimev1alpha1.Volume
 func (r *grantReconciler) earlierGrants(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) ([]*runtimev1alpha1.VolumeAttachment, error) {
 	list := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, list, client.InNamespace(va.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: va.Labels[storagev1alpha1.LabelVolumeUID]}); err != nil {
+		index.VolumeUID.Is(va.Labels[storagev1alpha1.LabelVolumeUID])); err != nil {
 		return nil, fmt.Errorf("listing the grants of the volume: %w", err)
 	}
 	var earlier []*runtimev1alpha1.VolumeAttachment

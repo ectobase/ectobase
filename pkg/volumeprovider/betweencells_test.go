@@ -29,6 +29,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -62,6 +63,7 @@ func newBetweenCells(t *testing.T) *betweenCells {
 	pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: testPool}, Status: storagev1alpha1.VolumePoolStatus{Capabilities: capabilities}}
 	b := &betweenCells{t: t, backend: fake.NewVolumeRuntime(), cells: map[string]*grantReconciler{},
 		Client: crfake.NewClientBuilder().WithScheme(scheme).WithObjects(vol, class, pool).
+			WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of).
 			WithStatusSubresource(&runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.Fence{}).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {

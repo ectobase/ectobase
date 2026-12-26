@@ -27,6 +27,7 @@ import (
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -472,8 +473,8 @@ func (r *grantReconciler) awaitedByTarget(ctx context.Context, va *runtimev1alph
 		return false, nil
 	}
 	grants := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, grants, client.InNamespace(va.Namespace), client.MatchingLabels{
-		storagev1alpha1.LabelVolumeUID: va.Labels[storagev1alpha1.LabelVolumeUID], runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+	if err := r.List(ctx, grants, client.InNamespace(va.Namespace), index.VolumeUID.Is(va.Labels[storagev1alpha1.LabelVolumeUID]),
+		client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
 		return false, fmt.Errorf("listing the machine's grants of the volume: %w", err)
 	}
 	return slices.ContainsFunc(grants.Items, func(g runtimev1alpha1.VolumeAttachment) bool {
@@ -565,6 +566,11 @@ func (r *grantReconciler) grantsOfFence(ctx context.Context, fence client.Object
 // VolumeClass maps to the grants of its Volumes, so their liveMigration
 // follows it without waiting for the resync. A cell has none of these kinds.
 func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// The volume reconciler lists by it too. Not with Add, which would keep the cache of a
+	// cell for good that the provider has left.
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of); err != nil {
+		return fmt.Errorf("indexing the attachments by their volume: %w", err)
+	}
 	// The end of a holder is what the grants after it wait for: its host's
 	// statement, or its grant's.
 	endToLater := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -585,7 +591,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	volumeToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		grants := &runtimev1alpha1.VolumeAttachmentList{}
 		if err := r.List(ctx, grants, client.InNamespace(obj.GetNamespace()),
-			client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(obj.GetUID())}); err != nil {
+			index.VolumeUID.Is(string(obj.GetUID()))); err != nil {
 			return nil
 		}
 		reqs := make([]reconcile.Request, 0, len(grants.Items))
@@ -648,7 +654,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *grantReconciler) laterGrants(ctx context.Context, ended *runtimev1alpha1.VolumeAttachment) []reconcile.Request {
 	grants := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, grants, client.InNamespace(ended.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: ended.Labels[storagev1alpha1.LabelVolumeUID]}); err != nil {
+		index.VolumeUID.Is(ended.Labels[storagev1alpha1.LabelVolumeUID])); err != nil {
 		return nil
 	}
 	var reqs []reconcile.Request

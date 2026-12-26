@@ -375,6 +375,11 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	})
+	if r.inCell {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &runtimev1alpha1.NetworkAttachment{}, byBase.Name, byBase.Of); err != nil {
+			return fmt.Errorf("indexing the grants by the assignment's: %w", err)
+		}
+	}
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("networkprovider-grant").
 		For(&runtimev1alpha1.NetworkAttachment{}).

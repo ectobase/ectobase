@@ -33,6 +33,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -162,6 +163,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		return nil
 	}
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of).
 		WithStatusSubresource(&storagev1alpha1.Volume{}, &runtimev1alpha1.VolumeAttachment{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

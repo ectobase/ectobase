@@ -9,13 +9,13 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // delegate drives na, the placed base grant of an assignment: no host ever
@@ -103,22 +103,27 @@ func (r *grantReconciler) contextFromBase(ctx context.Context, na *runtimev1alph
 		notReady(runtimev1alpha1.ReasonPending, "waiting for the assignment's grant to be Ready in the cell"), facts)
 }
 
+// byBase finds the grants made from an assignment's grant by its UID in central.
+var byBase = index.Index{Name: "networkprovider/base", Of: func(obj client.Object) []string {
+	if na, ok := obj.(*runtimev1alpha1.NetworkAttachment); ok && na.Spec.AssignmentRef != nil {
+		return []string{string(na.Spec.AssignmentRef.GrantUID)}
+	}
+	return nil
+}}
+
 // grantsOfBase maps a base grant's copy to the grants made from it.
 func (r *grantReconciler) grantsOfBase(ctx context.Context, obj client.Object) []reconcile.Request {
 	base, ok := obj.(*runtimev1alpha1.NetworkAttachment)
 	if !ok || base.Spec.Delegation == nil {
 		return nil
 	}
-	uid := types.UID(base.Labels[runtimev1alpha1.LabelCentralUID])
 	grants := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, grants, client.InNamespace(base.Namespace)); err != nil {
+	if err := r.List(ctx, grants, client.InNamespace(base.Namespace), byBase.Is(base.Labels[runtimev1alpha1.LabelCentralUID])); err != nil {
 		return nil
 	}
-	var reqs []reconcile.Request
+	reqs := make([]reconcile.Request, 0, len(grants.Items))
 	for i := range grants.Items {
-		if ref := grants.Items[i].Spec.AssignmentRef; ref != nil && ref.GrantUID == uid {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
-		}
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
 	}
 	return reqs
 }
