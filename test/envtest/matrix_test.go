@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -345,6 +346,19 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			g.Expect(meta.IsStatusConditionTrue(p.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)).To(Equal(ready))
 		}).Should(Succeed())
 	}
+	// lapsed waits until no Lease of a stopped provider is live: it is not given back,
+	// and until then central takes the provider for one that runs.
+	lapsed := func(lease string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			l := &coordinationv1.Lease{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Name: lease}, l)).To(Succeed())
+			g.Expect(l.Spec.RenewTime).NotTo(BeNil())
+			g.Expect(l.Spec.LeaseDurationSeconds).NotTo(BeNil())
+			// Central counts from when it saw the renewal, a moment later.
+			g.Expect(time.Since(l.Spec.RenewTime.Time)).To(BeNumerically(">", time.Duration(*l.Spec.LeaseDurationSeconds+2)*time.Second))
+		}).Should(Succeed())
+	}
 	DescribeTable("a provider that serves nobody", func(prefix string, o outage) {
 		var fresh, waiting []*computev1alpha1.Machine
 		By("the fresh Machines' Volumes, created and placed before the outage")
@@ -441,7 +455,10 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			names: func() string { return "volume data: pool " + storage.Pool + " is not ready: " },
 		}),
 		Entry("no volumeprovider", "ceph-dead", outage{
-			down:  func() { storage.Stop() },
+			down: func() {
+				storage.Stop()
+				lapsed(runtimev1alpha1.VolumeProviderLeaseName(storage.Pool))
+			},
 			up:    func() { storage.Restart() },
 			needs: needsStorage, reason: computev1alpha1.ReasonNoProvider,
 			names: func() string { return "volume data: pool " + storage.Pool + " has no running provider: " },
