@@ -107,7 +107,7 @@ func TestClassifyReceivedTargets(t *testing.T) {
 	}
 	copies := []runtimev1alpha1.MachineInstance{copyOf("t", "m-t", 2, "u1")}
 	withEntry := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1", Entries: []runtimev1alpha1.AllocationEntry{
-		{InstanceUID: "copy-t", MachineUID: "m-t", Epoch: 2},
+		{InstanceUID: "t", MachineUID: "m-t", Epoch: 2},
 	}}}
 	noEntry := &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{HostUID: "u1"}}
 	for _, state := range []machinev1alpha1.MigrationReceiveState{
