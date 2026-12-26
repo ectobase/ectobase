@@ -6,6 +6,7 @@ package scheduler_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -236,10 +237,23 @@ var _ = Describe("scheduler", func() {
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
 
-		By("deleting the first Machine and, as the suite runs no lifecycle controller to end its delegation, its instance")
+		By("deleting the first Machine and, as the suite runs no lifecycle controller, ending its delegation as that does")
 		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "one.e1"}}
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		for _, phase := range []runtimev1alpha1.DelegationPhase{runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.DelegationPhaseRevoked} {
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
+				if inst.Status.Delegation == nil {
+					inst.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{}
+				}
+				inst.Status.Delegation.Phase = phase
+				if phase == runtimev1alpha1.DelegationPhaseRevoked {
+					inst.Status.Delegation.Subjects = nil // each was released
+				}
+				g.Expect(k8sClient.Status().Update(ctx, inst)).To(Succeed())
+			}).Should(Succeed())
+		}
 		Eventually(func(g Gomega) {
 			err := k8sClient.Get(ctx, key("one.e1"), inst)
 			if err == nil {
@@ -375,10 +389,11 @@ var _ = Describe("scheduler", func() {
 	// next epoch, an assignment of class "small" restricted to this spec's
 	// cells, with no grants, whose previous epoch ran on the cell previous.
 	newRecovered := func(name, previous string, avoid ...string) {
+		machine := strings.TrimSuffix(name, ".e2")
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef:      runtimev1alpha1.MachineReference{Name: name, UID: "m-" + types.UID(name)},
+				MachineRef:      runtimev1alpha1.MachineReference{Name: machine, UID: "m-" + types.UID(machine)},
 				Epoch:           2,
 				Role:            runtimev1alpha1.RoleAssignment,
 				Delegation:      &runtimev1alpha1.EpochDelegation{UpToEpoch: 2 + runtimev1alpha1.DelegatedEpochs},
