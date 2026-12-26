@@ -82,7 +82,8 @@ func TestControllersMatrix(t *testing.T) {
 		{r(b, "patch", rt, "hosts", "status", "", "h"), deny},
 		{r(b, "update", rt, "hosts", "", "", "h"), deny},
 		{r(b, "create", rt, "hosts", "", "", ""), deny},
-		// The broker: its own election Lease; reads in both namespaces.
+		// The broker: its own election Lease, and the one that says that central answers;
+		// reads in both namespaces.
 		{r(b, "watch", co, "leases", "", "ectobase-election", ""), allow},
 		{r(b, "list", co, "leases", "", "ectobase-system", ""), allow},
 		{r(b, "get", co, "leases", "", "ectobase-election", "ectobase-cell-scheduler-progress"), allow},
@@ -90,6 +91,13 @@ func TestControllersMatrix(t *testing.T) {
 		{r(b, "create", co, "leases", "", "ectobase-election", "ectobase-broker.ectobase.dev"), allow},
 		{r(b, "update", co, "leases", "", "ectobase-election", "ectobase-broker.ectobase.dev"), allow},
 		{r(b, "patch", co, "leases", "", "ectobase-election", "ectobase-broker.ectobase.dev"), allow},
+		{r(b, "create", co, "leases", "", "ectobase-election", "ectobase-broker-central"), allow},
+		{r(b, "update", co, "leases", "", "ectobase-election", "ectobase-broker-central"), allow},
+		{r(b, "update", co, "leases", "", "ectobase-system", "ectobase-broker-central"), deny},
+		{r(b, "delete", co, "leases", "", "ectobase-election", "ectobase-broker-central"), deny},
+		{r(s, "update", co, "leases", "", "ectobase-election", "ectobase-broker-central"), deny},
+		{r(m, "update", co, "leases", "", "ectobase-election", "ectobase-broker-central"), deny},
+		{r(m, "get", co, "leases", "", "ectobase-election", "ectobase-broker-central"), allow},
 		{r(b, "update", co, "leases", "", "ectobase-election", "ectobase-cell-scheduler.ectobase.dev"), deny},
 		{r(b, "create", co, "leases", "", "ectobase-system", ""), deny},
 		{r(b, "update", co, "leases", "", "ectobase-system", "ectobase-broker.ectobase.dev"), deny},

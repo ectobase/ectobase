@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,6 +43,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
 )
 
@@ -63,6 +65,9 @@ type Reconciler struct {
 	// Brake says why no recovery from a lost host starts in the cell now, "" if nothing
 	// holds it back (hostwatch.Reconciler.Brake).
 	Brake func(context.Context) (string, error)
+	// Connected says whether central was reached a short while ago. Only then a Machine is
+	// given back. Nil means by the Lease that the broker renews (reachesCentral).
+	Connected func(context.Context) (bool, error)
 	// Tracker, if set, records every pass for the progress Lease.
 	Tracker *progress.Tracker
 	// AdvanceBackoff and MaxAdvanceBackoff bound the time between two moves
@@ -87,17 +92,22 @@ type Reconciler struct {
 	// lives is what became of the live attempts of a Machine, by the assignment's UID.
 	// If that is lost, a Machine tries once more to move live before it stops.
 	lives map[types.UID]lives
+	// central times the renewals of the broker's Lease by the local clock.
+	central liveness.Observer
 }
 
 // SetupWithManager registers the controller. Whatever happens to an object of
 // an assignment is looked at as the assignment's; a host that is lost or
-// comes and goes, as every assignment's.
+// comes and goes, and central when it can be reached again, as every assignment's.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Brake == nil {
 		return errors.New("no brake on mass loss (Brake)")
 	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+	if r.Connected == nil {
+		r.Connected = r.reachesCentral
 	}
 	var rec reconcile.Reconciler = r
 	if r.Tracker != nil {
@@ -116,6 +126,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&runtimev1alpha1.VolumeAttachment{}, of).
 		Watches(&runtimev1alpha1.Fence{}, of).
 		Watches(&runtimev1alpha1.Host{}, handler.EnqueueRequestsFromMapFunc(r.assignments), builder.WithPredicates(hostLoss)).
+		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.centralIsBack), builder.WithPredicates(contact)).
 		Complete(rec)
 }
 

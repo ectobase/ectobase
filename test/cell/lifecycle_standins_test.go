@@ -399,7 +399,8 @@ func (l *lab) elect(ctx context.Context) {
 		Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
 			return testenv.DefaultCellConfiguration(), nil
 		}}
-	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, Brake: l.watch.Brake, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
+	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, Brake: l.watch.Brake, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond,
+		Connected: func(context.Context) (bool, error) { return true, nil }} // no broker runs here
 	// It holds every recovery until it saw the hosts renew once (hostwatch.Brake). The
 	// hostwatch's specs show that. Here it has seen them already.
 	_, err = l.watch.Brake(ctx)

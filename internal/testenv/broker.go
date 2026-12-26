@@ -65,7 +65,8 @@ func ReconciledCellUser(ctx context.Context, c client.Client, cellName string) s
 // returned func is called; the broker stopping by itself (a registration
 // conflict) fails the spec. Every call builds a new manager, so a spec can
 // stop a cell's broker and start it again. Unset timings are short:
-// registration and the exchange of CAs every 500ms, attachment every 200ms.
+// registration and the exchange of CAs every 500ms, attachment every 200ms, and central is
+// asked every second whether it answers.
 func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop func()) {
 	b := RunBroker(cellEnv, scheme, c)
 	go func() {
@@ -110,6 +111,9 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	}
 	if c.TrustInterval == 0 {
 		c.TrustInterval = 500 * time.Millisecond
+	}
+	if c.ContactDuration == 0 {
+		c.ContactDuration = 3 * time.Second
 	}
 	if c.AttachInterval == 0 {
 		c.AttachInterval = 200 * time.Millisecond

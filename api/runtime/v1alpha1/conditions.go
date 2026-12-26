@@ -396,6 +396,10 @@ const (
 	// and no other host of the cell takes it, for what the message says. Its guest
 	// was not touched and runs on, and the cell tries again.
 	ReasonNoPlaceInCell = "NoPlaceInCell"
+	// ReasonCentralUnavailable (False): the Machine does not run, no healthy host of the
+	// cell has room for it, and the cell cannot reach central, which would look for
+	// another cell. So the cell keeps it, and starts it once one of its hosts has room.
+	ReasonCentralUnavailable = "CentralUnavailable"
 	// ReasonReleasing (False): the epoch has ended for good, and its host has
 	// not let go of everything yet. The message names what is left, and the
 	// operator's way out. (Ready False on an instance: it is gone, or being

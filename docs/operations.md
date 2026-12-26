@@ -559,6 +559,10 @@ wait there: the cell gives it back at once, and central places it in another one
 `HostScheduled=False/Unschedulable` says what ruled each cell out. Make room in any of
 them, or let the Machine's selector allow more cells. It then starts by itself.
 
+While a cell cannot reach central's ectobase API, or its broker is down, it keeps such a
+Machine and says `LocalRecovery=False/CentralUnavailable` on the assignment there. Bring
+central or the broker back, or make room on a host of the cell. Either way it goes on by itself.
+
 If it says `Recovery=False/BackingOff` with `NoRoom` while it is `Pending`, central counts
 room in cells that do not take it, for example because the plugin of its volume fails or
 is missing on the hosts there (look at `VolumePluginsReady` of the cells' `Host`s), or

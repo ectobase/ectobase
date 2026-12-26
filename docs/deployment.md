@@ -658,6 +658,7 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 |---|---|
 | `HostsLost` | more than one host, and more than half of the cell's, are lost or do not renew their Leases. It goes on when hosts come back, or on [an operator's word](operations.md#many-hosts-lost-at-once). Central holds the recovery of its own Machines back for the same reason |
 | `AwaitingOperator` | the Machine is to leave a drained host, and cannot by itself: it may only move live, which is refused, or its guest stands still. The message says which |
+| `CentralUnavailable` | the Machine does not run, no healthy host of the cell has room for it, and the cell cannot reach central. The cell starts it as soon as a host has room, or gives it back once central is reached. The message has the cell scheduler's reasons |
 | `NoPlaceInCell` | no other host of the cell takes the Machine, which is to leave a drained host. Its VM runs on, and the cell tries again. The message has the cell scheduler's reasons, or says that most of the cell's hosts are lost |
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
 | `Releasing` | the host has not let go yet of what the message names |
@@ -697,9 +698,18 @@ the word waits until each host had the time of one Lease to renew it. After a
 [restore of the cell's etcd](operations.md#restoring-a-cells-etcd) it waits until that
 procedure is over: before, the cell does not know that the Machine never ran there.
 
-While central is away, a Machine that was given back waits for central. That is the case
-if a host is lost, and the healthy ones that are left are full, or a provider or plugin
-is out at that moment.
+While the cell cannot reach central, it gives nothing back: nobody else could start the
+Machine then. The execution stays, the cell goes on looking on its own hosts, and starts
+the Machine as soon as a healthy one has room (`LocalRecovery=False/CentralUnavailable`).
+No time ends that. Once central is reached and there is still no room, the cell gives the
+Machine back. A Machine that was given back shortly before central went away waits for
+central.
+
+The broker says in the cell that central is reached: it asks central's ectobase API every
+10 seconds, and after each answer renews the Lease `ectobase-broker-central` in
+`ectobase-election`, which lasts for 30 seconds. Only a renewal that the cell controller
+manager saw itself counts. So after a power loss of the whole cell, and while the broker is
+down, central counts as not reached.
 
 Central goes by the same hosts: what a cell reports as its room, its network plugins and
 its providers (`status.servingProviders`) is that of healthy ones. It cannot see all of
@@ -1344,7 +1354,7 @@ Known limitations:
 - Central has no per-plugin capacity signal. A cell whose profiles fit can
   still have no host with room for the plugin, and the instance then
   waits there with `HostScheduled=False/NoFit`. A delegated Machine is given back,
-  and central tries the next cell.
+  if the cell reaches central, which tries the next cell.
 - Keep plugin attributes shared across a cell's hosts. An attribute that
   is unique per host (a host name, a serial) makes every host a profile of
   its own: the profiles no longer deduplicate and
@@ -1644,8 +1654,8 @@ serves no new grant.
 | `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining. For a delegated Machine it names a provider that does not serve the cell |
 | `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider does not serve its cell any more; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
 | `HostScheduled=False`, `IntegrityIncident` | the storage provider refuses a volume under an integrity incident, before the Machine has a host; the message names the volume and gives the provider's answer. The Machine stays in its cell, as another one has the same storage, and starts by itself once the incident is resolved |
-| `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why. A delegated Machine is then given back to central |
-| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers. A delegated Machine is then given back to central |
+| `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why. A delegated Machine is then given back to central, if the cell reaches it |
+| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers. A delegated Machine is then given back to central, if the cell reaches it |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |
 
 `ProviderUnavailable` shows only on a grant that is not Ready yet. The grants

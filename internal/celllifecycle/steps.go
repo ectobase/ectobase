@@ -73,6 +73,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if next, err := r.ordered(ctx, s, x, l); err != nil || next != waits {
 		return next, err
 	}
+	var kept *metav1.Condition // why the cell keeps a Machine that it has no room for
 	if noRoom(x) && s.phase() == runtimev1alpha1.DelegationPhaseActive {
 		cfg, err := cellconfig.NewReader(r.APIReader).Get(ctx)
 		if err != nil {
@@ -83,7 +84,14 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 			// replaces it, and says no such word before the restore is over.
 			return outcome{after: cellconfig.Retry}, nil
 		}
-		return r.giveBack(ctx, s, x)
+		connected, err := r.Connected(ctx)
+		if err != nil {
+			return waits, err
+		}
+		if connected {
+			return r.giveBack(ctx, s, x)
+		}
+		kept = keeps(x)
 	}
 	if next, err := r.arrive(ctx, s, x); err != nil || next != waits {
 		return next, err
@@ -129,6 +137,9 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 			power = runtimev1alpha1.PowerOff
 		}
 		why, after = m.why, m.after
+	}
+	if why == nil {
+		why = kept
 	}
 	if power != runtimev1alpha1.PowerOff && instance.StaysOff(x) {
 		power = runtimev1alpha1.PowerOff

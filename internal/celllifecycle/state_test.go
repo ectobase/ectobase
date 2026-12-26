@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -92,7 +93,7 @@ func host(lost bool) *runtimev1alpha1.Host {
 
 func reconciler(objs ...client.Object) *Reconciler {
 	scheme := runtime.NewScheme()
-	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+	if err := errors.Join(runtimev1alpha1.AddToScheme(scheme), coordinationv1.AddToScheme(scheme)); err != nil {
 		panic(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}})...).
@@ -101,7 +102,8 @@ func reconciler(objs ...client.Object) *Reconciler {
 			obj.SetCreationTimestamp(metav1.Now()) // as an API server does
 			return c.Create(ctx, obj, o...)
 		}}).Build()
-	return &Reconciler{Client: c, APIReader: c, Brake: func(context.Context) (string, error) { return "", nil }}
+	return &Reconciler{Client: c, APIReader: c, Brake: func(context.Context) (string, error) { return "", nil },
+		Connected: func(context.Context) (bool, error) { return true, nil }}
 }
 
 func pass(t *testing.T, r *Reconciler) (*runtimev1alpha1.MachineInstance, ctrl.Result) {

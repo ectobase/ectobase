@@ -14,6 +14,7 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -21,6 +22,105 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
+
+// cellPowerLoss is the restart of a whole cell without central: the first hosts that are
+// back take no VM yet, or have no room for all of them.
+var cellPowerLoss = withLoss("cell-power-loss",
+	"Central is away, and every host of a full cell loses its power. They are back one after the other. The cell keeps each VM until a host has room for it and all of them run again, before central is back. Then central shows it, and gives no Machine a new epoch.",
+	func(ctx context.Context, w *world) error {
+		c := w.cells[0]
+		// A host has 4 CPUs: each is full with one of each.
+		var all []*computev1alpha1.Machine
+		for _, size := range []struct {
+			name string
+			cpus int64
+		}{{"three", 3}, {"one", 1}} {
+			class, err := w.class(ctx, size.name, corev1.ResourceList{corev1.ResourceCPU: *quantity(size.cpus), corev1.ResourceMemory: *quantity(512 << 20)})
+			if err != nil {
+				return err
+			}
+			for i := range c.Hosts() {
+				name := fmt.Sprintf("%s-%d", size.name, i)
+				m := w.machine(name, []*cell{c}, withVolume(name), ofClass(class))
+				if err := w.create(ctx, m); err != nil {
+					return err
+				}
+				all = append(all, m)
+			}
+		}
+
+		for _, h := range c.Hosts() {
+			w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, h) })
+		}
+		w.atTheEnd(w.env.Central().Start)
+		if err := w.env.Central().Stop(ctx); err != nil {
+			return err
+		}
+		for _, h := range c.Hosts() {
+			if err := h.Kill(ctx); err != nil {
+				return err
+			}
+		}
+		if err := sleep(ctx, 40*time.Second); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "every host of "+c.Name()+" is lost", func() error {
+			for _, h := range c.Hosts() {
+				if err := w.lost(ctx, c, h); err != nil {
+					return fmt.Errorf("%s: %w", h.Name(), err)
+				}
+			}
+			return nil
+		}, w.in(c, "get hosts -o yaml")); err != nil {
+			return err
+		}
+		for i, h := range c.Hosts() {
+			if i > 0 {
+				if err := sleep(ctx, 3*time.Second); err != nil {
+					return err
+				}
+			}
+			if err := h.Reboot(ctx); err != nil {
+				return err
+			}
+		}
+		if err := w.await(ctx, "every VM of "+c.Name()+" runs again, though central is away", func() error {
+			var off []error
+			for _, m := range all {
+				if x, err := w.execution(ctx, c, m); err != nil {
+					off = append(off, fmt.Errorf("%s: %w", m.Name, err))
+				} else if !running(x) || x.Spec.Epoch == w.nth(m, 1) {
+					off = append(off, errors.New(line(x)))
+				}
+			}
+			return errors.Join(off...)
+		}, w.in(c, "get machineinstances,hostallocations -o yaml")); err != nil {
+			return err
+		}
+		if err := w.env.Central().Start(ctx); err != nil {
+			return err
+		}
+		return w.await(ctx, "central shows that every VM runs, at the epoch that it gave it", func() error {
+			for _, m := range all {
+				if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
+					return err
+				}
+				if m.Status.State != computev1alpha1.MachineStateRunning || m.Status.Epoch != 1 || m.Status.ExecutionEpoch == w.nth(m, 1) {
+					return errors.New(machineLine(m))
+				}
+			}
+			return nil
+		}, w.inCentral("get machines,machineinstances -o yaml"))
+	}, TwoHosts)
+
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(d):
+		return nil
+	}
+}
 
 var centralAway = scenario("central-away",
 	"Central is away for longer than a cell may be silent, and no host is lost. The VM runs on, and a computelet that restarts meanwhile adopts it. Central is back before the cell reaches it, and does not take its own absence for the cell's. Then every object is the one from before, no cell or host is lost, and nothing was fenced or blocked. Then the Machine gets a volume with an off and on, and gives it back.",

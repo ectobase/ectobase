@@ -121,7 +121,12 @@ func (r *Renewer) Start(ctx context.Context) error {
 				log.Info("reconciliation progresses again: renewing the progress Lease")
 			}
 			stalled, waiting = false, false
-			if err := r.renew(ctx, holder, now); err != nil {
+			err := func() error {
+				ctx, cancel := context.WithTimeout(ctx, r.interval()) // a stuck renewal holds up no later one
+				defer cancel()
+				return Renew(ctx, r.Client, client.ObjectKey{Namespace: r.Namespace, Name: r.Name}, holder, r.duration(), now)
+			}()
+			if err != nil {
 				log.Error(err, "renewing the progress Lease")
 			} else {
 				r.state.renewed(now)
@@ -138,19 +143,17 @@ func (r *Renewer) Start(ctx context.Context) error {
 // NeedLeaderElection is true: only the leader's progress is reported.
 func (r *Renewer) NeedLeaderElection() bool { return true }
 
-// renew creates or updates the Lease once, bounded by the interval, so a
-// stuck renewal holds up no later one.
-func (r *Renewer) renew(ctx context.Context, holder string, now time.Time) error {
-	ctx, cancel := context.WithTimeout(ctx, r.interval())
-	defer cancel()
+// Renew creates or updates the Lease key once, as holder's, for duration (rounded up to
+// whole seconds) from now on.
+func Renew(ctx context.Context, c client.Client, key client.ObjectKey, holder string, duration time.Duration, now time.Time) error {
 	renewTime := metav1.NewMicroTime(now)
-	seconds := durationSeconds(r.duration())
+	seconds := durationSeconds(duration)
 	lease := &coordinationv1.Lease{}
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: r.Name}, lease)
+	err := c.Get(ctx, key, lease)
 	switch {
 	case apierrors.IsNotFound(err):
 		lease = &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: r.Name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
 			Spec: coordinationv1.LeaseSpec{
 				HolderIdentity:       &holder,
 				LeaseDurationSeconds: &seconds,
@@ -158,7 +161,7 @@ func (r *Renewer) renew(ctx context.Context, holder string, now time.Time) error
 				RenewTime:            &renewTime,
 			},
 		}
-		return r.Client.Create(ctx, lease)
+		return c.Create(ctx, lease)
 	case err != nil:
 		return err
 	}
@@ -168,7 +171,7 @@ func (r *Renewer) renew(ctx context.Context, holder string, now time.Time) error
 	}
 	lease.Spec.LeaseDurationSeconds = &seconds
 	lease.Spec.RenewTime = &renewTime
-	return r.Client.Update(ctx, lease)
+	return c.Update(ctx, lease)
 }
 
 func (r *Renewer) now() time.Time {

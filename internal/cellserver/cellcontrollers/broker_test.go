@@ -201,7 +201,12 @@ func TestBroker(t *testing.T) {
 			c.Spec.ComputeCellRef.Name = "cell-b"
 		}), identity), false},
 
-		// Its election Lease only.
+		// Its election Lease, and the one that says that central answers.
+		{"create the Lease of its contact with central", create(broker, electionLease(policy.LeaseBrokerCentral)), true},
+		{"renew the Lease of its contact with central", update(broker, "", with(electionLease(policy.LeaseBrokerCentral), func(l *coordinationv1.Lease) {
+			l.Spec.RenewTime = ptr.To(metav1.NowMicro())
+		}), electionLease(policy.LeaseBrokerCentral)), true},
+		{"delete the Lease of its contact with central", del(broker, electionLease(policy.LeaseBrokerCentral)), false},
 		{"create its election Lease", create(broker, electionLease(policy.LeaseBroker)), true},
 		{"renew its election Lease", update(broker, "", with(electionLease(policy.LeaseBroker), func(l *coordinationv1.Lease) {
 			l.Spec.HolderIdentity = ptr.To("pod-2")

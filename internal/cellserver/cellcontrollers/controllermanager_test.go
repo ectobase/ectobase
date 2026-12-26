@@ -275,6 +275,7 @@ func TestControllerManager(t *testing.T) {
 		}), electionLease(policy.LeaseControllerManagerProgress)), true},
 		{"create the scheduler's progress Lease", create(controllerManager, electionLease(policy.LeaseSchedulerProgress)), false},
 		{"create the broker's election Lease", create(controllerManager, electionLease(policy.LeaseBroker)), false},
+		{"create the Lease of the broker's contact with central", create(controllerManager, electionLease(policy.LeaseBrokerCentral)), false},
 	})
 }
 

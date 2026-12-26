@@ -119,7 +119,7 @@ func noRoom(x *runtimev1alpha1.MachineInstance) bool {
 }
 
 // giveBack gives the Machine back to central, as the cell has no room for x, its current
-// execution (full cell spec, section 3). There is no way back: from the write of the
+// execution (full cell spec, section 3), and central can be reached (Connected). There is no way back: from the write of the
 // release on this cell never starts the Machine by itself, whatever becomes free, so only
 // central looks for a place.
 //

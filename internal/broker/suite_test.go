@@ -58,6 +58,8 @@ var (
 	// centralCfg and scheme let specs attach their own view of central.
 	centralCfg *rest.Config
 	scheme     *runtime.Scheme
+	// poolBroker is the cell as its broker.
+	poolBroker *rest.Config
 )
 
 func TestBroker(t *testing.T) {
@@ -258,7 +260,8 @@ func endAssignment(ctx context.Context, key client.ObjectKey) {
 func startPool(scheme *runtime.Scheme) *rest.Config {
 	c, cell := testenv.StartCellClient(scheme)
 	pool = c
-	return cell.BrokerConfig()
+	poolBroker = cell.BrokerConfig()
+	return poolBroker
 }
 
 // registeredPrincipal returns a config of central as the principal of

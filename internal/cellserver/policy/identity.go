@@ -43,9 +43,11 @@ var controllerGroups = []string{GroupCellBroker, GroupCellScheduler, GroupCellCo
 // The controllers' Leases in runtimev1alpha1.DefaultElectionNamespace
 // (cell-controllers spec §5.1, §5.3): each identity's election Lease and,
 // for the cell scheduler and the cell controller manager, its progress
-// Lease. An identity writes no other Lease.
+// Lease, and for the broker the one that it renews after each answer of central's
+// ectobase API (broker.Contact). An identity writes no other Lease.
 const (
 	LeaseBroker                    = "ectobase-broker.ectobase.dev"
+	LeaseBrokerCentral             = "ectobase-broker-central"
 	LeaseScheduler                 = "ectobase-cell-scheduler.ectobase.dev"
 	LeaseSchedulerProgress         = "ectobase-cell-scheduler-progress"
 	LeaseControllerManager         = "ectobase-cell-controller-manager.ectobase.dev"
@@ -71,7 +73,7 @@ func ElectionLease(identity string) string {
 func ControllerLeases(identity string) []string {
 	switch identity {
 	case GroupCellBroker:
-		return []string{LeaseBroker}
+		return []string{LeaseBroker, LeaseBrokerCentral}
 	case GroupCellScheduler:
 		return []string{LeaseScheduler, LeaseSchedulerProgress}
 	case GroupCellControllerManager:

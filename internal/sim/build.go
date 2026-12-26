@@ -276,10 +276,10 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 		spec.HostGracePeriod.Duration = 2 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, c.client, spec)
-		bc.HeartbeatDuration, bc.Health = 12*time.Second, broker.Cadence{Interval: 2 * time.Second}
+		bc.HeartbeatDuration, bc.ContactDuration, bc.Health = 12*time.Second, 6*time.Second, broker.Cadence{Interval: 2 * time.Second}
 		bc.TrustPatience = 30 * time.Second
 	} else {
-		bc.HeartbeatDuration = broker.DefaultHeartbeatDuration
+		bc.HeartbeatDuration, bc.ContactDuration = broker.DefaultHeartbeatDuration, broker.DefaultContactDuration
 		bc.Health = broker.Cadence{Interval: broker.DefaultHealthInterval, Jitter: broker.DefaultHealthJitter}
 		bc.RegistrationInterval, bc.AttachInterval = broker.DefaultRegistrationInterval, broker.DefaultAttachInterval
 		bc.TrustInterval = broker.DefaultTrustInterval

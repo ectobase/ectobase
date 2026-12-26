@@ -42,6 +42,8 @@ type Config struct {
 	// LeaseNamespace holds the hosts' Leases, in the cell.
 	LeaseNamespace    string
 	HeartbeatDuration time.Duration
+	// ContactDuration is the Contact's; zero means DefaultContactDuration.
+	ContactDuration time.Duration
 	// Health is the health report's cadence; its Cell is set to Cell.
 	Health Cadence
 	// RegistrationInterval and RevalidationInterval pace the registration
@@ -74,7 +76,7 @@ type Config struct {
 }
 
 // Assemble adds to mgr (the cell's manager) the registration loop, the
-// heartbeat, the health reporter, and — once registration is confirmed —
+// heartbeat, the contact with central, the health reporter, and — once registration is confirmed —
 // the central attacher with delivery, reflection and capacity. The host
 // scheduler and the hostwatch are processes of their own
 // (cmd/ectobase-cell-scheduler, cmd/ectobase-cell-controller-manager;
@@ -127,6 +129,9 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		}
 	}
 	if err := mgr.Add(&Heartbeat{Kube: central, Cell: c.Cell, Duration: c.HeartbeatDuration, Holder: loop.Holder}); err != nil {
+		return nil, err
+	}
+	if err := mgr.Add(&Contact{Central: central, CellName: c.Cell, Cell: local, Duration: c.ContactDuration, Holder: loop.Holder}); err != nil {
 		return nil, err
 	}
 	// The copies whose delivery the cell refuses (B-frozen): reported on the

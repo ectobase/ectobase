@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -189,6 +190,8 @@ type lostInFullCell struct {
 	from        *sim.Host
 	// was is m's status while it runs there.
 	was computev1alpha1.MachineStatus
+	// more is how many times it ran again there.
+	more int64
 	// fillers take the room of the other hosts here, and of all hosts there if full is set.
 	fillersHere, fillersThere []*computev1alpha1.Machine
 }
@@ -274,7 +277,7 @@ func (w *world) wentToTheOther(ctx context.Context, l *lostInFullCell) error {
 	if err := w.startsIn(ctx, l.m, l.there, l.was.DelegatedUpToEpoch+1); err != nil {
 		return err
 	}
-	lastRun := l.was.Epoch + 1
+	lastRun := l.was.Epoch + 1 + l.more
 	for _, h := range l.here.Hosts() {
 		runs, err := h.Runs(ctx)
 		if err != nil {
@@ -321,8 +324,46 @@ var cellFullHostLost = withLoss("cell-full-host-lost",
 		return w.wentToTheOther(ctx, l)
 	}, TwoCells, TwoHosts)
 
+// keptWithoutRoom kills m's host, waits until its cell has cut that off and says that it
+// keeps m, as no host has room and central cannot be reached, and checks that it stays so.
+func (w *world) keptWithoutRoom(ctx context.Context, l *lostInFullCell) error {
+	if err := l.from.Kill(ctx); err != nil {
+		return err
+	}
+	run := l.was.Epoch + 2 + l.more
+	kept := func() error {
+		a, x, f := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.Fence{}
+		if err := errors.Join(l.here.api.Get(ctx, w.key(copyName(l.m.Name, l.was.Epoch)), a), l.here.api.Get(ctx, w.key(copyName(l.m.Name, run)), x),
+			l.here.api.Get(ctx, w.key(copyName(l.m.Name, run-1)), f)); err != nil {
+			return err
+		}
+		c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		if a.Status.Execution.Release != nil || a.Status.Execution.Epoch != run || x.Spec.HostRef != nil || !x.DeletionTimestamp.IsZero() ||
+			!meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete) || c == nil || c.Reason != runtimev1alpha1.ReasonCentralUnavailable {
+			return fmt.Errorf("%s; %s; %s; %s", line(a), conditions(a.Status.Conditions), line(x), line(f))
+		}
+		return nil
+	}
+	look := w.in(l.here, "get machineinstances,fences -o yaml")
+	what := l.here.Name() + " keeps the Machine " + l.m.Name + ", for which no host has room, and says that central cannot be reached"
+	if err := w.await(ctx, what, kept, look); err != nil {
+		return err
+	}
+	return w.stays(ctx, 20*time.Second, what, kept, look)
+}
+
+// startsAgainThere has m's host return, and waits until m runs there, in its own cell.
+func (w *world) startsAgainThere(ctx context.Context, l *lostInFullCell) error {
+	l.more++
+	if err := l.from.Start(ctx); err != nil {
+		return err
+	}
+	return w.copyIn(ctx, l.here, copyName(l.m.Name, l.was.Epoch+1+l.more), "is Running on "+l.from.Name()+", which has room again",
+		func(i *runtimev1alpha1.MachineInstance) bool { return running(i) && i.Status.Host == l.from.Name() })
+}
+
 var cellFullCentralAway = withLoss("cell-full-central-away",
-	"Central is away while a cell cuts off a lost host and has no room for its VM. The cell gives the VM back, and does not start it, also when it has room again. Once central is back, it starts the VM in another cell.",
+	"Central is away while a cell cuts off a lost host and has no room for its VM. The cell keeps the VM and says why, and starts it as soon as the host is back. Then the host is lost again. Once central is back and there is still no room, the cell gives the VM back, and it starts in another cell.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.lostInFullCell(ctx, false)
 		if err != nil {
@@ -332,28 +373,95 @@ var cellFullCentralAway = withLoss("cell-full-central-away",
 		if err := w.env.Central().Stop(ctx); err != nil {
 			return err
 		}
-		if err := w.cutOffAndGivenBack(ctx, l, func() error { return l.from.Start(ctx) }); err != nil {
-			return fmt.Errorf("while central is away:\n%w", err)
-		}
-		if err := w.inService(ctx, l.here, l.from); err != nil {
+		if err := w.keptWithoutRoom(ctx, l); err != nil {
 			return err
 		}
-		if err := w.stays(ctx, 20*time.Second, "the cell starts nothing of "+l.m.Name+", although the host that returned has room", func() error {
-			a := &runtimev1alpha1.MachineInstance{}
-			if err := l.here.api.Get(ctx, w.key(copyName(l.m.Name, l.was.Epoch)), a); err != nil {
-				return err
-			}
-			if !a.Status.Execution.GivenBack() {
-				return errors.New(line(a))
-			}
-			return isGone(ctx, l.here.api, w.key(copyName(l.m.Name, a.Status.Execution.Epoch)), &runtimev1alpha1.MachineInstance{})
-		}, w.in(l.here, "get machineinstances -o yaml")); err != nil {
+		if err := w.startsAgainThere(ctx, l); err != nil {
 			return err
+		}
+		if err := w.keptWithoutRoom(ctx, l); err != nil {
+			return fmt.Errorf("the host %s is lost again:\n%w", l.from.Name(), err)
 		}
 		if err := w.env.Central().Start(ctx); err != nil {
 			return err
 		}
 		return w.wentToTheOther(ctx, l)
+	}, TwoCells, TwoHosts)
+
+// A VM that waits in its cell without a host is the cell's like one that runs: if central
+// ends the cell's right to it, it starts there no more.
+var cellFullCellLost = withLoss("cell-full-cell-lost",
+	"A cell is cut off from central, loses a host, and has no room for its VM, so it keeps the VM. Central declares the cell lost, an operator confirms it, and the VM runs in another cell. Then the host is back, and the lost cell has room: the storage refuses the VM there and the network has cut it off, so it does not start. Once the cell is connected again, it removes what it kept.",
+	func(ctx context.Context, w *world) error {
+		l, err := w.lostInFullCell(ctx, false)
+		if err != nil {
+			return err
+		}
+		w.atTheEnd(func(ctx context.Context) error { return w.readmit(ctx, l.here) })
+		if err := l.here.Disconnect(ctx); err != nil {
+			return err
+		}
+		if err := w.keptWithoutRoom(ctx, l); err != nil {
+			return err
+		}
+		if err := w.confirm(ctx, l.here); err != nil {
+			return err
+		}
+		if err := w.runs(ctx, l.m, l.was.DelegatedUpToEpoch+1); err != nil {
+			return err
+		}
+		if err := w.startsIn(ctx, l.m, l.there, l.was.DelegatedUpToEpoch+1); err != nil {
+			return err
+		}
+		if err := l.from.Start(ctx); err != nil {
+			return err
+		}
+		run := copyName(l.m.Name, l.was.Epoch+2)
+		refused := func() error {
+			x, va, na := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
+			if err := errors.Join(l.here.api.Get(ctx, w.key(run), x), l.here.api.Get(ctx, w.key(run+"."+volumeName), va),
+				l.here.api.Get(ctx, w.key(run+"."+interfaceName), na)); err != nil {
+				return err
+			}
+			// The provider may come to the grant before the host is back, or by the binding to it.
+			// The second is refused in Authorized too.
+			ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+			refused := ready != nil && ready.Status == metav1.ConditionFalse &&
+				(ready.Reason == runtimev1alpha1.ReasonDelegationEnded || ready.Reason == runtimev1alpha1.ReasonDelegatedToAnother)
+			if running(x) || x.Spec.HostRef == nil || x.Spec.HostRef.Name != l.from.Name() || !refused || meta.IsStatusConditionTrue(va.Status.Conditions, runtimev1alpha1.ConditionAuthorized) {
+				return fmt.Errorf("%s; %s", line(x), line(va))
+			}
+			all, err := w.holdings(ctx)
+			if err != nil {
+				return err
+			}
+			// The storage may list the disk's attachment still: a client of it is what could write.
+			disk, nic := volumeAttached(va), networkAttached(na)
+			_, onHosts := holders(all, disk.id)
+			backends, _ := holders(all, nic.id)
+			if len(onHosts)+len(backends) > 0 {
+				return fmt.Errorf("the disk's attachment %s is with %q, and the interface's %s with %q", disk.id, onHosts, nic.id, backends)
+			}
+			return w.oneWriter(ctx)
+		}
+		what := "the lost cell " + l.here.Name() + " has room for " + run + " and gives it the host, the storage refuses that, no host has its disk, and the network has cut its interface off"
+		look := w.in(l.here, "get machineinstances,volumeattachments,networkattachments -o yaml")
+		if err := w.await(ctx, what, refused, look); err != nil {
+			return err
+		}
+		if err := w.stays(ctx, 20*time.Second, what, refused, look); err != nil {
+			return err
+		}
+
+		if err := w.readmit(ctx, l.here); err != nil {
+			return err
+		}
+		for epoch := l.was.Epoch; epoch <= l.was.Epoch+2; epoch++ {
+			if err := w.nothingOf(ctx, copyName(l.m.Name, epoch), l.here); err != nil {
+				return err
+			}
+		}
+		return w.startsIn(ctx, l.m, l.there, l.was.DelegatedUpToEpoch+1)
 	}, TwoCells, TwoHosts)
 
 var noCellHasRoom = withLoss("no-cell-has-room",
