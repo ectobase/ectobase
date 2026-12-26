@@ -382,21 +382,35 @@ func TestTrustAnchorRotation(t *testing.T) {
 	pass([]string{anchorC}, broker.Unregistered, broker.ErrIdentityConflict, []string{anchorB}) // another CA: disjoint
 }
 
-// A cell-apiserver that dropped the status of a create would leave an
-// identity without its registration state: the broker writes it.
-func TestCreateLocalWritesADroppedStatus(t *testing.T) {
+// droppingLocal is a cell without an identity that drops the status of a create, as the
+// cell-apiserver does; while crash is set, every status write to it fails.
+func droppingLocal(crash *atomic.Bool) client.Client {
+	return fake.NewClientBuilder().WithScheme(regScheme()).WithStatusSubresource(&runtimev1alpha1.CellIdentity{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				obj.SetUID("i-new")
+				obj.(*runtimev1alpha1.CellIdentity).Status = runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}
+				return c.Create(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if crash.Load() {
+					return errDown
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		}).Build()
+}
+
+// The cell-apiserver drops the status of a create: the broker writes it afterwards,
+// before it registers with central.
+func TestCreateLocalPinsTheAnchors(t *testing.T) {
 	ctx := context.Background()
 	central := newCentral(nil, nil, interceptor.Funcs{
 		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
 			return apierrors.NewConflict(schema.GroupResource{Resource: "computecells"}, regCell, errors.New("raced"))
 		},
 	})
-	local := fake.NewClientBuilder().WithScheme(regScheme()).WithStatusSubresource(&runtimev1alpha1.CellIdentity{}).
-		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			obj.SetUID("i-new")
-			obj.(*runtimev1alpha1.CellIdentity).Status = runtimev1alpha1.CellIdentityStatus{}
-			return c.Create(ctx, obj, opts...)
-		}}).Build()
+	local := droppingLocal(new(atomic.Bool))
 	if _, err := newRegistration(central, local).Ensure(ctx); !apierrors.IsConflict(err) {
 		t.Fatalf("the CAS conflicts: %v", err)
 	}
@@ -406,6 +420,47 @@ func TestCreateLocalWritesADroppedStatus(t *testing.T) {
 	}
 	if id.Status.Registration != runtimev1alpha1.CellRegistrationPending || !slices.Equal(id.Status.TrustAnchors, regEndpoint.TrustAnchors) {
 		t.Fatalf("status %+v", id.Status)
+	}
+}
+
+// A broker that crashes between the create of the identity and its status leaves it
+// Pending, pinned to the anchors of its spec: another CA is still a conflict, and the
+// next broker with the same one registers it.
+func TestCrashBeforeTheAnchorsArePinned(t *testing.T) {
+	ctx := context.Background()
+	var crash atomic.Bool
+	central, local := newCentral(nil, nil, interceptor.Funcs{}), droppingLocal(&crash)
+	stored := func() (*runtimev1alpha1.CellIdentity, *computev1alpha1.CellRegistration) {
+		t.Helper()
+		id, cc := &runtimev1alpha1.CellIdentity{}, &computev1alpha1.ComputeCell{}
+		if err := errors.Join(local.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id),
+			central.Get(ctx, client.ObjectKey{Name: regCell}, cc)); err != nil {
+			t.Fatal(err)
+		}
+		return id, cc.Status.Registration
+	}
+
+	crash.Store(true)
+	if s, err := newRegistration(central, local).Ensure(ctx); s != broker.Unregistered || err == nil {
+		t.Fatalf("the status is not written: %v, %v", s, err)
+	}
+	if id, reg := stored(); id.Status.Registration != runtimev1alpha1.CellRegistrationPending || len(id.Status.TrustAnchors) != 0 ||
+		!slices.Equal(id.Spec.Central.TrustAnchors, regEndpoint.TrustAnchors) || reg != nil {
+		t.Fatalf("after the crash: %+v, registered as %+v", id, reg)
+	}
+
+	crash.Store(false)
+	other := newRegistration(central, local)
+	other.Endpoint.TrustAnchors = []string{anchorB}
+	if s, err := other.Ensure(ctx); s != broker.Unregistered || !errors.Is(err, broker.ErrIdentityConflict) {
+		t.Fatalf("another CA: %v, %v", s, err)
+	}
+	if s, err := newRegistration(central, local).Ensure(ctx); s != broker.Registered || err != nil {
+		t.Fatalf("the same CA: %v, %v", s, err)
+	}
+	if id, reg := stored(); id.Status.Registration != runtimev1alpha1.CellRegistrationRegistered || !slices.Equal(id.Status.TrustAnchors, regEndpoint.TrustAnchors) ||
+		reg == nil || reg.CellIdentityUID != "i-new" {
+		t.Fatalf("registered: %+v, as %+v", id.Status, reg)
 	}
 }
 

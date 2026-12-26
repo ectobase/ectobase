@@ -4,6 +4,8 @@
 package runtime
 
 import (
+	"context"
+
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -146,6 +148,12 @@ func (o *CellIdentity) NewList() kruntime.Object          { return &CellIdentity
 func (o *CellIdentity) GetSingularName() string           { return "cellidentity" }
 func (o *CellIdentity) GetGroupResource() schema.GroupResource {
 	return SchemeGroupVersion.WithResource("cellidentities").GroupResource()
+}
+
+// PrepareForCreate implements apiserver-kit's PrepareForCreater: a new identity is
+// Pending until its broker says more.
+func (o *CellIdentity) PrepareForCreate(context.Context) {
+	o.Status.Registration = CellRegistrationPending
 }
 
 // CopyStatusTo preserves status across spec-only updates (enables /status).

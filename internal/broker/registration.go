@@ -224,28 +224,24 @@ func (r *Registration) localIdentity(ctx context.Context) (*runtimev1alpha1.Cell
 	return id, nil
 }
 
-// createLocal creates the cell's identity, Pending, for cc and the
-// configured endpoint, its trust anchors pinned. The cell-apiserver keeps
-// the status of a create (validation requires its registration state); if
-// one ever dropped it, the status is written explicitly.
+// createLocal creates the cell's identity for cc and the configured endpoint, and
+// then pins its trust anchors in its status. The cell-apiserver drops the status of
+// a create and makes the identity Pending. One without anchors in its status, as a
+// crash in between leaves it, is pinned to those of its spec (pinnedAnchors), which are the same.
 func (r *Registration) createLocal(ctx context.Context, cc *computev1alpha1.ComputeCell) (*runtimev1alpha1.CellIdentity, error) {
-	status := runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending, TrustAnchors: slices.Clone(r.Endpoint.TrustAnchors)}
 	id := &runtimev1alpha1.CellIdentity{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
 		Spec: runtimev1alpha1.CellIdentitySpec{
 			ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: cc.Name, UID: cc.UID},
 			Central:        *r.Endpoint.DeepCopy(),
 		},
-		Status: *status.DeepCopy(),
 	}
 	if err := r.Local.Create(ctx, id); err != nil {
 		return nil, fmt.Errorf("creating the cell's identity: %w", err)
 	}
-	if id.Status.Registration != status.Registration || !slices.Equal(id.Status.TrustAnchors, status.TrustAnchors) {
-		id.Status = status
-		if err := r.Local.Status().Update(ctx, id); err != nil {
-			return nil, fmt.Errorf("writing the status of the cell's new identity: %w", err)
-		}
+	id.Status = runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending, TrustAnchors: slices.Clone(r.Endpoint.TrustAnchors)}
+	if err := r.Local.Status().Update(ctx, id); err != nil {
+		return nil, fmt.Errorf("writing the status of the cell's new identity: %w", err)
 	}
 	return id, nil
 }
