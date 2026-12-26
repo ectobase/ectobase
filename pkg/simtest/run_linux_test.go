@@ -87,6 +87,11 @@ func fixtures(t *testing.T, env *sim.Env) {
 			}
 		}()
 	}
+	// Every scenario needs delegation first: with it only the host fencing is missing.
+	plugin.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
+	if err := c.Status().Update(t.Context(), plugin); err != nil {
+		t.Fatal(err)
+	}
 	// Not among those of a test that fails: what a FAIL below keeps is of no use.
 	t.Setenv("ECTOBASE_SIM_LOGS", t.TempDir())
 	network := func(class string, err error) scenarios.Fixture {
