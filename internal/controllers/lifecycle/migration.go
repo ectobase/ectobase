@@ -590,8 +590,34 @@ func DrainBusy(machines []computev1alpha1.Machine, cell string, self types.UID) 
 // counted: the cache shows a status write long before.
 const drainStartTTL = time.Minute
 
-// drainStart is a drain attempt the lifecycle controller started: from
-// a host of cell, at at.
+// lookedBefore reports whether another one of machines asks for a turn to leave a
+// draining host of cell too, and looked for a place longer ago than m, or never: its last
+// attempt ended before m's. The order is that of status.migration.endTime, so it outlives
+// the controller, and no two let each other go first. Who asks is not in the objects: a
+// Queued condition stays on a Machine that something else keeps now. asks says it, and
+// what asked more than asksFor ago is dropped.
+func lookedBefore(asks map[types.UID]drainStart, machines []computev1alpha1.Machine, cell string, m *computev1alpha1.Machine, now time.Time) bool {
+	for uid, a := range asks {
+		if now.Sub(a.at) > asksFor {
+			delete(asks, uid)
+		}
+	}
+	return slices.ContainsFunc(machines, func(o computev1alpha1.Machine) bool {
+		a, ok := asks[o.UID]
+		return ok && a.cell == cell && o.DeletionTimestamp.IsZero() && lastLooked(&o).Before(lastLooked(m))
+	})
+}
+
+// lastLooked is when m's last attempt to move ended, the zero time if it made none.
+func lastLooked(m *computev1alpha1.Machine) time.Time {
+	if st := m.Status.Migration; st != nil && st.EndTime != nil {
+		return st.EndTime.Time
+	}
+	return time.Time{}
+}
+
+// drainStart is a drain attempt the lifecycle controller started, or that a Machine
+// asked for: from a host of cell, at at.
 type drainStart struct {
 	cell string
 	at   time.Time

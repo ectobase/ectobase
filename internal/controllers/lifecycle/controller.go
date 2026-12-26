@@ -99,10 +99,12 @@ type Reconciler struct {
 	NoFitTimeout, PrepareTimeout, MigrationTimeout, RetryDelay time.Duration
 	DrainConcurrency                                           int
 
-	// mu guards drainStarts: the drain attempts this controller started that
-	// its cache may not show yet, by Machine UID (see pendingDrains).
-	mu          sync.Mutex
-	drainStarts map[types.UID]drainStart
+	// mu guards what follows, by Machine UID. drainStarts are the drain attempts this
+	// controller started that its cache may not show yet (see pendingDrains), and
+	// drainAsks the Machines that waited for their turn when it last looked at them (see
+	// lookedBefore).
+	mu                     sync.Mutex
+	drainStarts, drainAsks map[types.UID]drainStart
 
 	// ineligible says why a Machine cannot be delegated at an epoch
 	// (instance.Reconciler.Ineligible).
@@ -139,6 +141,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, nil
 	}
+	r.asksNoMore(m.UID) // unless this pass finds that it does
 	if _, err := r.releaseOrphans(ctx, req.NamespacedName, m.UID); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -856,7 +859,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // controllerOptions are the Machine reconciler's controller options: one worker, so
 // two passes never decide about one Machine, or two Machines' Fences, at
 // once (recovery spec §5), and none starts a drain's move while another counts them
-// (drainBusy).
+// (drainTurn).
 func controllerOptions() controller.Options {
 	return controller.Options{MaxConcurrentReconciles: 1}
 }

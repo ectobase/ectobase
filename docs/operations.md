@@ -392,7 +392,9 @@ course is the same, inside a cell and between cells:
 If there is no place, the old instance is not touched. The Machine says so in
 `Migration=False/RolledBack` ("no place for the target", with the reason of the
 last cell that was asked), and it is tried again after a while for as long as the
-drain lasts. In a drain the next Machine gets its turn meanwhile.
+drain lasts. In a drain the other Machines get their turns meanwhile: who looked for a
+place longest ago goes first. While a Machine waits for its next turn it shows `Queued`
+instead.
 
 If the host of the new instance is lost while the old one is being stopped, the
 move is taken back and the old one is powered on again. If the old one is
@@ -436,8 +438,8 @@ starts by itself once both are True. If the cell is cut off while the target is 
 ready in another cell, the guest stays where it is as well, and the message of `Migration`
 says so; the time limit of the attempt still counts. A move within the cell goes on.
 
-`Queued` for a drain says only how many Machines are ahead, as a tenant reads it and the others may
-be another tenant's. To find the one that holds the turn, look for a Machine of the
+`Queued` for a drain says only how many Machines are on their way, or that others go first,
+as a tenant reads it and the others may be another tenant's. To find the one that holds the turn, look for a Machine of the
 cell whose `Migration` is `Stopping`. Its message names the host and what that still
 has. Then go on as in the next section, or take its request back: end the drain of its
 host, which works until its epoch is released.

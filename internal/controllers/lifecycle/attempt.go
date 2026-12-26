@@ -47,12 +47,16 @@ const (
 	// concurrency is looked at again: nothing else enqueues it when a slot
 	// frees.
 	queuedRetry = 2 * time.Second
+	// asksFor is how long a Machine that asked for its turn in a drain counts as
+	// asking. It asks again after queuedRetry, or later if there is much to do.
+	asksFor = 15 * time.Second
 )
 
 // startAttempt starts an attempt to move m away from where inst, the instance of
 // its epoch, is, in mode. A live one waits while no guest may leave its cell live, also
 // where it could stay in the cell: its target would not be placed there either. One for a
-// drain waits while enough others of the same cell are on their way.
+// drain waits while enough others of the same cell are on their way, and lets those that
+// ask too and looked for a place longer ago go first.
 func (r *Reconciler) startAttempt(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, req Request, mode computev1alpha1.MigrationMode, offlineReason string) (ctrl.Result, error) {
 	st, sourceCell := m.Status.Migration, cellName(inst)
 	if mode == computev1alpha1.MigrationModeLive {
@@ -65,12 +69,13 @@ func (r *Reconciler) startAttempt(ctx context.Context, m *computev1alpha1.Machin
 		}
 	}
 	if req.Trigger == computev1alpha1.MigrationTriggerDrain {
-		busy, err := r.drainBusy(ctx, sourceCell, m.UID)
+		wait, err := r.drainTurn(ctx, m, sourceCell)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if limit := r.drainConcurrency(); busy >= limit {
-			res, err := r.setMigration(ctx, m, st, ptr.To(MigrationQueued(sourceCell, busy, limit)))
+		if wait != nil {
+			r.asksForTurn(m.UID, sourceCell)
+			res, err := r.setMigration(ctx, m, st, wait)
 			if err != nil || !res.IsZero() {
 				return res, err
 			}
@@ -532,20 +537,45 @@ func (r *Reconciler) epochLeft(ctx context.Context, m *computev1alpha1.Machine, 
 	return false, nil
 }
 
-// drainBusy counts the Machines other than self that leave a draining host of
-// cell: those the cache shows (see DrainBusy), and those this
-// controller started that the cache does not show yet (see pendingDrains). Between
-// the count and assumeDrain nothing is locked: the limit holds because the controller
-// has one worker (controllerOptions).
-func (r *Reconciler) drainBusy(ctx context.Context, cell string, self types.UID) (int, error) {
+// drainTurn says what m, which is to leave a draining host of cell, waits for, nil if it
+// is its turn. It counts the other Machines that leave one: those the cache shows (see
+// DrainBusy), and those this controller started that the cache does not show yet (see
+// pendingDrains). Between the count and assumeDrain nothing is locked: the limit holds
+// because the controller has one worker (controllerOptions). With a turn free, the order
+// decides (see lookedBefore).
+func (r *Reconciler) drainTurn(ctx context.Context, m *computev1alpha1.Machine, cell string) (*metav1.Condition, error) {
 	machines := &computev1alpha1.MachineList{}
 	if err := r.List(ctx, machines); err != nil {
-		return 0, fmt.Errorf("listing machines: %w", err)
+		return nil, fmt.Errorf("listing machines: %w", err)
 	}
-	busy := DrainBusy(machines.Items, cell, self)
+	busy, limit := DrainBusy(machines.Items, cell, m.UID), r.drainConcurrency()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return busy + pendingDrains(r.drainStarts, machines.Items, cell, self, r.now()), nil
+	busy += pendingDrains(r.drainStarts, machines.Items, cell, m.UID, r.now())
+	if busy >= limit {
+		return ptr.To(MigrationQueued(cell, busy, limit)), nil
+	}
+	if lookedBefore(r.drainAsks, machines.Items, cell, m, r.now()) {
+		return ptr.To(MigrationNotNext(cell)), nil
+	}
+	return nil, nil
+}
+
+// asksForTurn records that the Machine uid waits for its turn to leave a draining host of
+// cell, until the next pass over it (asksNoMore).
+func (r *Reconciler) asksForTurn(uid types.UID, cell string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drainAsks == nil {
+		r.drainAsks = map[types.UID]drainStart{}
+	}
+	r.drainAsks[uid] = drainStart{cell: cell, at: r.now()}
+}
+
+func (r *Reconciler) asksNoMore(uid types.UID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.drainAsks, uid)
 }
 
 // assumeDrain records the drain attempt this controller started on the

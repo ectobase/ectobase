@@ -95,6 +95,13 @@ func MigrationQueued(cell string, busy, limit int) metav1.Condition {
 		Message: fmt.Sprintf("%d Machines of cell %s leave a draining host already, at most %d at once", busy, cell, limit)}
 }
 
+// MigrationNotNext is the Migration condition of a Machine that lets others go first,
+// which wait for their turn too and looked for a place longer ago.
+func MigrationNotNext(cell string) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonQueued,
+		Message: fmt.Sprintf("other Machines of cell %s are to leave a draining host too, and looked for a place longer ago", cell)}
+}
+
 // MigrationHeld is the Migration condition of a Machine that is to move live, but waits
 // before that for why (see SourceNotTrusted).
 func MigrationHeld(why string) metav1.Condition {
