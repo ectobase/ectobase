@@ -481,6 +481,8 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 
 	Describe("in a cell without room", func() {
 		// gaveBack: m was given back at epoch, and is not started again when there is room.
+		// Of that epoch only the grants are left, which their providers released: the cell keeps
+		// them as the proof of it until central ends the range.
 		// What a lost host still holds of an earlier epoch waits for that host.
 		gaveBack := func(ctx context.Context, l *lab, m *labMachine, epoch int64) {
 			GinkgoHelper()
@@ -504,17 +506,21 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 				grants = append(grants, g)
 			}
 			for _, g := range grants {
-				Expect(g.GetLabels()).NotTo(HaveKeyWithValue(runtimev1alpha1.LabelEpoch, strconv.FormatInt(epoch, 10)))
+				if g.GetLabels()[runtimev1alpha1.LabelEpoch] == strconv.FormatInt(epoch, 10) {
+					Expect(g.GetFinalizers()).To(ConsistOf(runtimev1alpha1.FinalizerDelegation), "%s%s", g.GetName(), l.dump(ctx))
+				}
 				Expect(g.GetDeletionTimestamp().IsZero()).To(BeFalse())
 			}
 			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonReleasing))
 		}
-		// ends has central end the range, without a Fence.
+		// ends has central end the range, without a Fence. Nothing of the Machine is left then.
 		ends := func(ctx context.Context, l *lab, m *labMachine) {
 			GinkgoHelper()
 			m.revoke(ctx)
 			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
 			l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+			Expect(m.volumeGrants(ctx)).To(BeEmpty())
+			Expect(m.networkGrants(ctx)).To(BeEmpty())
 		}
 
 		It("gives a Machine back that never started, and cuts nobody off", func(ctx SpecContext) {
