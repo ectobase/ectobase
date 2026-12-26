@@ -30,9 +30,9 @@ var _ = Describe("GrantAssignment", func() {
 
 	grant := func(instance *runtimev1alpha1.MachineInstance) *runtimev1alpha1.NetworkAttachment {
 		return &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance.Name + ".eth0"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance.Name + ".eth0", Labels: map[string]string{runtimev1alpha1.LabelProvider: "evpn"}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: instance.Name, InstanceUID: instance.UID,
-				Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, Delegation: instance.Spec.Delegation},
 		}
 	}
 

@@ -146,6 +146,7 @@ var _ = Describe("migration fields", func() {
 		Expect(gotVC.Spec.LiveMigration).To(BeTrue())
 	})
 
+	// The target of a cell's live migration, whose types central's API shares.
 	It("carries an instance's migration fields and a grant's live migration", func() {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"},
@@ -153,10 +154,11 @@ var _ = Describe("migration fields", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
 				Epoch:      2,
 				Role:       runtimev1alpha1.RoleMigrationTarget,
+				CellRef:    cellA, AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "a-uid"},
+				Migration: &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"},
 				Class: runtimev1alpha1.InstanceClass{Name: "small",
 					Migration: &runtimev1alpha1.InstanceClassMigration{Modes: []runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeLive}}},
 				MigrationGroup: "rack-a",
-				TargetHostRef:  &runtimev1alpha1.LocalObjectReference{Name: "host-2"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
@@ -169,7 +171,7 @@ var _ = Describe("migration fields", func() {
 		gotInst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), gotInst)).To(Succeed())
 		Expect(gotInst.Spec.MigrationGroup).To(Equal("rack-a"))
-		Expect(gotInst.Spec.TargetHostRef.Name).To(Equal("host-2"))
+		Expect(gotInst.Spec.Migration.ReceiveAttemptID).To(Equal("a1"))
 		Expect(gotInst.Spec.Class.Migration.Modes).To(ConsistOf(runtimev1alpha1.MigrationModeLive))
 		Expect(gotInst.Status.Migration.Endpoint).To(Equal("fake://web.e2"))
 		Expect(gotInst.Status.HostCapabilities).To(ConsistOf(runtimev1alpha1.HostCapabilityLiveMigration))
@@ -179,7 +181,8 @@ var _ = Describe("migration fields", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e2", InstanceUID: inst.UID, Interface: "eth0",
-				Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
+				Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget, CellRef: cellA,
+				AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e1", UID: "a-uid", GrantUID: "na-uid"}},
 		}
 		Expect(k8sClient.Create(ctx, na)).To(Succeed())
 		grant := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithStatus(runtimeac.NetworkAttachmentStatus().
@@ -197,7 +200,8 @@ var _ = Describe("migration fields", func() {
 		va := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2.root"},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-root"},
-				InstanceName: "web.e2", InstanceUID: inst.UID, Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget},
+				InstanceName: "web.e2", InstanceUID: inst.UID, Volume: "root", Epoch: 2, Mode: runtimev1alpha1.GrantModeMigrationTarget,
+				CellRef: cellA, AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e1", UID: "a-uid", GrantUID: "va-uid"}},
 		}
 		Expect(k8sClient.Create(ctx, va)).To(Succeed())
 		err = k8sClient.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, ns.Name).WithUID(va.UID).

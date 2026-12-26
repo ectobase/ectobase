@@ -4,6 +4,8 @@
 package main_test
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,6 +14,7 @@ import (
 	"go.opendefense.cloud/kit/envtest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,13 +31,15 @@ var _ = Describe("MachineInstance", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
 	})
 
+	// newInstance is an assignment that has nothing on record yet.
 	newInstance := func(name string) *runtimev1alpha1.MachineInstance {
 		return &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
+				MachineRef: runtimev1alpha1.MachineReference{Name: strings.TrimSuffix(name, ".e1")},
 				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
+				Role:       runtimev1alpha1.RoleAssignment,
+				Delegation: testenv.DelegatedRange(1),
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			},
 		}
@@ -69,7 +74,9 @@ var _ = Describe("MachineInstance", func() {
 		err := k8sClient.Create(ctx, badPower)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got %v", err)
 
+		// A place: no assignment is ever bound, anywhere.
 		bound := newInstance("host.e1")
+		bound.Spec.Role, bound.Spec.Delegation, bound.Spec.Reservation = runtimev1alpha1.RoleReservation, nil, &runtimev1alpha1.InstanceReservation{}
 		bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid", Generation: "x"}
 		err = k8sClient.Create(ctx, bound)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "expected Forbidden, got %v", err)

@@ -6,28 +6,25 @@ package main_test
 import (
 	"context"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/gomega"
 )
 
-// createInstance creates the instance namespace/name of class "small",
-// committed to cell unless cell is nil: a grant names its instance's UID,
-// and is assigned only to the cell its instance is committed to.
-func createInstance(ctx context.Context, namespace, name string, cell *runtimev1alpha1.CellObjectReference) *runtimev1alpha1.MachineInstance {
-	inst := &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: runtimev1alpha1.MachineInstanceSpec{
-			MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
-			Epoch:      1,
-			Role:       runtimev1alpha1.RoleActive,
-			Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-		},
-	}
-	inst.Spec.CellRef = cell
-	Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+// createInstance creates the assignment namespace/name of class "small", committed to cell
+// unless cell is nil: a grant names its instance's UID, and is assigned only to the cell its
+// instance is committed to. On its record are what the grants of the specs are for: the
+// interface eth0 of the plugin evpn, and volumes, of the pool ssd.
+func createInstance(ctx context.Context, namespace, name string, cell *runtimev1alpha1.CellObjectReference, volumes ...runtimev1alpha1.FenceVolume) *runtimev1alpha1.MachineInstance {
+	testenv.NewAssignment(ctx, k8sClient, namespace, name, cell, runtimev1alpha1.DelegatedSubjects{
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+		Volumes: volumes,
+	})
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, inst)).To(Succeed())
 	return inst
 }
 

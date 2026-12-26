@@ -19,6 +19,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -163,7 +164,8 @@ var _ = Describe("recovery fields", func() {
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef:      runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
 				Epoch:           2,
-				Role:            runtimev1alpha1.RoleActive,
+				Role:            runtimev1alpha1.RoleAssignment,
+				Delegation:      testenv.DelegatedRange(2),
 				Class:           runtimev1alpha1.InstanceClass{Name: "careful"},
 				PreviousCellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},

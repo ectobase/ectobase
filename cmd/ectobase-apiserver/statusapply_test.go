@@ -14,6 +14,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -39,7 +40,8 @@ var _ = Describe("status applies", func() {
 			Spec: runtimev1alpha1.MachineInstanceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web"},
 				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
+				Role:       runtimev1alpha1.RoleAssignment,
+				Delegation: testenv.DelegatedRange(1),
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
 			},
 		}

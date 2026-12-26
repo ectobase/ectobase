@@ -17,6 +17,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -214,10 +215,14 @@ var _ = Describe("storage", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a duplicate capability: expected Invalid, got %v", err)
 	})
 
+	// The volume of the grants below, as its assignment has it on record.
+	volumeLabels := map[string]string{storagev1alpha1.LabelVolumeUID: "v-data", storagev1alpha1.LabelVolumePool: "ssd"}
+	onRecord := runtimev1alpha1.FenceVolume{VolumeUID: "v-data", Pool: "ssd", UpToEpoch: testenv.DelegatedRange(4).UpToEpoch}
+
 	It("lets a VolumeAttachment carry conditions and tracks its generation", func() {
-		inst := createInstance(ctx, ns.Name, "web.e1", cellA)
+		inst := createInstance(ctx, ns.Name, "web.e1", cellA, onRecord)
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root", Labels: volumeLabels},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
 				VolumeRef:    runtimev1alpha1.LocalObjectReference{Name: "data"},
 				InstanceName: "web.e1",
@@ -225,6 +230,7 @@ var _ = Describe("storage", func() {
 				Volume:       "root",
 				Epoch:        4,
 				Mode:         runtimev1alpha1.GrantModeActive,
+				Delegation:   testenv.DelegatedRange(4),
 			},
 		}
 		Expect(k8sClient.Create(ctx, va)).To(Succeed())
@@ -246,12 +252,12 @@ var _ = Describe("storage", func() {
 	})
 
 	It("keeps a VolumeAttachment's epoch and Volume immutable, also under apply", func() {
-		inst := createInstance(ctx, ns.Name, "web.e1", nil)
+		inst := createInstance(ctx, ns.Name, "web.e1", nil, onRecord)
 		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.root", Labels: volumeLabels},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{
 				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: "web.e1", InstanceUID: inst.UID,
-				Volume: "root", Epoch: 4, Mode: runtimev1alpha1.GrantModeActive,
+				Volume: "root", Epoch: 4, Mode: runtimev1alpha1.GrantModeActive, Delegation: testenv.DelegatedRange(4),
 			},
 		}
 		Expect(k8sClient.Create(ctx, va)).To(Succeed())
@@ -260,6 +266,7 @@ var _ = Describe("storage", func() {
 		reEpoched.Spec.Epoch = 5
 		err := k8sClient.Update(ctx, reEpoched)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a new epoch: expected Invalid, got %v", err)
+		Expect(err.Error()).To(ContainSubstring("spec.epoch"))
 
 		reVolumed := va.DeepCopy()
 		reVolumed.Spec.VolumeRef.Name = "other"
@@ -268,9 +275,11 @@ var _ = Describe("storage", func() {
 
 		apply := runtimeac.VolumeAttachment(va.Name, ns.Name).WithSpec(runtimeac.VolumeAttachmentSpec().
 			WithVolumeRef(runtimeac.LocalObjectReference().WithName("data")).WithInstanceName("web.e1").WithInstanceUID(inst.UID).
-			WithVolume("root").WithEpoch(6).WithMode(runtimev1alpha1.GrantModeActive))
+			WithVolume("root").WithEpoch(6).WithMode(runtimev1alpha1.GrantModeActive).
+			WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(testenv.DelegatedRange(4).UpToEpoch)))
 		err = k8sClient.Apply(ctx, apply, client.FieldOwner("test-instance-controller"), client.ForceOwnership)
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a new epoch by apply: expected Invalid, got %v", err)
+		Expect(err.Error()).To(ContainSubstring("spec.epoch"))
 
 		got := &runtimev1alpha1.VolumeAttachment{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
