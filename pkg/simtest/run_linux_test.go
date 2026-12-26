@@ -87,11 +87,6 @@ func fixtures(t *testing.T, env *sim.Env) {
 			}
 		}()
 	}
-	// Every scenario needs delegation first: with it only the host fencing is missing.
-	plugin.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityDelegation}
-	if err := c.Status().Update(t.Context(), plugin); err != nil {
-		t.Fatal(err)
-	}
 	// Not among those of a test that fails: what a FAIL below keeps is of no use.
 	t.Setenv("ECTOBASE_SIM_LOGS", t.TempDir())
 	network := func(class string, err error) scenarios.Fixture {
@@ -104,8 +99,9 @@ func fixtures(t *testing.T, env *sim.Env) {
 		want    scenarios.Outcome
 		reason  string
 	}{
-		"a class whose provider lacks host fencing": {network("unfenced", nil), scenarios.Unsupported, "does not declare subject-fencing"},
-		"a server that is missing":                  {network("", scenarios.ErrUnavailable), scenarios.Skipped, "the fixture's network: unavailable"},
+		// Delegation is asked for first, and only the provider may say what it can.
+		"a class whose provider can neither delegate nor cut off a host": {network("unfenced", nil), scenarios.Unsupported, "does not declare delegation"},
+		"a server that is missing":                                       {network("", scenarios.ErrUnavailable), scenarios.Skipped, "the fixture's network: unavailable"},
 		"a fixture that fails": {scenarios.Fixture{Volume: func(context.Context, *sim.Env, string) (string, error) {
 			return "", errors.New("no pool")
 		}}, scenarios.Fail, "the fixture's volume class: no pool"},
