@@ -440,6 +440,8 @@ var _ = Describe("broker", func() {
 			newMachine("web", servedCell)
 			Eventually(func(g Gomega) { // no epoch starts once the assignment is being deleted
 				copied := active("web.e1")
+				copied.Finalizers = append(copied.Finalizers, runtimev1alpha1.FinalizerDelegation) // the cell holds it before its record
+				g.Expect(pool.Update(ctx, copied)).To(Succeed())
 				copied.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2}
 				g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
 			}).Should(Succeed())

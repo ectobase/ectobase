@@ -207,21 +207,37 @@ var _ = Describe("lifecycle controller", func() {
 		gone("web", &computev1alpha1.Machine{})
 	})
 
-	It("releases a fenced grant whose Fence was deleted before it, and lets the Machine go", func() {
+	// The broker's hold goes with the Fence. The delegation's own goes with the assignment:
+	// once the Machine has another epoch, or is deleted.
+	DescribeTable("releases a fenced grant whose Fence was deleted before it", func(then func(m *computev1alpha1.Machine)) {
 		m, grant := fencedAndWaiting(true)
 		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
 
-		By("deleting the Fence, then the grant, then the Machine")
+		By("deleting the Fence, then the grant")
 		Expect(k8sClient.Delete(ctx, fenceOf(Default, "web.e1"))).To(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(fenceOf(g, "web.e1").Finalizers).To(ContainElement(lifecycle.FinalizerRelease))
 		}).WithTimeout(time.Second).Should(Succeed(), "held while it covers a grant the broker holds")
 		Expect(k8sClient.Delete(ctx, grant)).To(Succeed())
-		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{}) // the deleted Fence still stands in for the dead cell's release
+		Eventually(func(g Gomega) { // the deleted Fence still stands in for the dead cell's release
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(grant), grant)).To(Succeed())
+			g.Expect(grant.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerDelegation))
+		}).Should(Succeed())
 		gone("web.e1", &runtimev1alpha1.Fence{})
-		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
-		gone("web", &computev1alpha1.Machine{})
-	})
+
+		then(m)
+		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
+		gone("web.e1", &runtimev1alpha1.MachineInstance{})
+	},
+		Entry("and its Machine then", func(m *computev1alpha1.Machine) {
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			gone("web", &computev1alpha1.Machine{})
+		}),
+		Entry("and its Machine goes on", func(m *computev1alpha1.Machine) {
+			annotate(m, "1")
+			active(1 + w + 1)
+		}),
+	)
 
 	It("releases what a Complete Fence covers when everything goes at once, the Fence first, as in a namespace's deletion", func() {
 		m, grant := fencedAndWaiting(true)
