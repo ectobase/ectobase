@@ -26,8 +26,8 @@ import (
 // checkExecution returns a *placementRefusal unless execution inst, as read
 // past the cache, may be reserved or bound now (M5 contracts, section 5). It
 // is the rule the cell's admission asks again (delegation.Plugin.Evidence),
-// over the same objects, read past the cache too. The cell's own execution
-// authority is not asked: the assignment stands in for central.
+// over the same objects, read past the cache too. The assignment
+// stands in for central.
 func (r *Reconciler) checkExecution(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	// A read that failed is no refusal, whatever the rule makes of it.
 	var failed error

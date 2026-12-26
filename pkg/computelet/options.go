@@ -120,11 +120,6 @@ type Options struct {
 	// the host, which gives it another generation. Default the kernel's (see
 	// BootID); set where several hosts run on one kernel, in tests.
 	BootID string
-	// MaxClockSkew is the clock skew assumed between this host and the
-	// cell's broker: the cell's execution authority counts as expired this
-	// long (plus cellauthority.Margin) before its validUntil. Default
-	// cellauthority.DefaultMaxClockSkew.
-	MaxClockSkew time.Duration
 }
 
 // PluginEndpoint is one plugin endpoint of the host, with its connection.

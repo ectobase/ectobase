@@ -16,12 +16,6 @@ import (
 // DeliveryRefusedCounter is ectobase_broker_delivery_refused_total.
 func DeliveryRefusedCounter() prometheus.Counter { return deliveryRefused }
 
-// Renew renews the heartbeat Lease once, as each tick of Start does.
-func (h *Heartbeat) Renew(ctx context.Context) { h.renew(ctx) }
-
-// Pass runs one pass of the central synchronization check.
-func (s *SyncCheck) Pass(ctx context.Context) { s.pass(ctx) }
-
 // CellLetGo reports whether the cell holds nothing any more of the base grant
 // whose copy is copied.
 func (r *Reconciler) CellLetGo(ctx context.Context, copied client.Object) (bool, error) {

@@ -139,7 +139,7 @@ func TestControllersMatrix(t *testing.T) {
 		{r(s, "get", rt, "cellconfigurations", "", "", "local"), allow},
 		{r(s, "watch", rt, "cellconfigurations", "", "", ""), allow},
 		{r(s, "patch", rt, "cellconfigurations", "", "", "local"), deny},
-		{r(s, "get", rt, "cellidentities", "", "", "local"), allow},
+		{r(s, "get", rt, "cellidentities", "", "", "local"), deny},
 		{r(s, "list", rt, "cellidentities", "", "", ""), deny},
 		{r(s, "update", rt, "cellidentities", "status", "", "local"), deny},
 		{r(s, "list", co, "leases", "", "ectobase-system", ""), allow},

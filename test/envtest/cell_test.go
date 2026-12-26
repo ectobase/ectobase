@@ -136,7 +136,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 		releaseMachine(m, hosts)
 	})
 
-	It("keeps the heartbeat and renews no authority while central's ectobase API is down", func() { // plan C adds the authority half
+	It("keeps the heartbeat while central's ectobase API is down", func() {
 		expectPlaceable()
 		id := &runtimev1alpha1.CellIdentity{}
 		Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())

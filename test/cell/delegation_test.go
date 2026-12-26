@@ -697,7 +697,7 @@ var _ = Describe("a late write of a deposed controller manager", Ordered, func()
 	var cc *testenv.Cell
 	BeforeAll(func() {
 		cc = testenv.StartCell(testenv.WithFaults())
-		cc.GrantAuthority(context.Background())
+		cc.Identify(context.Background())
 	})
 
 	It("adds no subject to, and does not raise, an epoch its successor froze", func(ctx SpecContext) {

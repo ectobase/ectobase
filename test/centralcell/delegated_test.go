@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -383,29 +382,8 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		Expect(now.Spec.Interfaces).To(HaveLen(1))
 	})
 
-	It("comes back with old state: what central revoked meanwhile stops first, then the cell has its authority again", func(ctx SpecContext) {
+	It("comes back with old state: what central revoked meanwhile stops, and the rest runs on", func(ctx SpecContext) {
 		s := serve(ctx)
-		lease := func(change func(map[string]string)) {
-			GinkgoHelper()
-			Eventually(func() error {
-				l := &coordinationv1.Lease{}
-				if err := central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(s.name)}, l); err != nil {
-					return err
-				}
-				if l.Annotations == nil {
-					l.Annotations = map[string]string{}
-				}
-				change(l.Annotations)
-				return central.Update(ctx, l)
-			}).Should(Succeed())
-		}
-		authority := func(g Gomega) *runtimev1alpha1.CellAuthority {
-			id := &runtimev1alpha1.CellIdentity{}
-			g.Expect(s.local.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
-			g.Expect(id.Status.Authority).NotTo(BeNil())
-			return id.Status.Authority
-		}
-		lease(func(a map[string]string) { a[computev1alpha1.AnnotationCellLeaseDurationMax] = "60" })
 		kept, revoked, replaced := delegate(ctx, s), delegate(ctx, s), delegate(ctx, s)
 		uids := map[*machine]types.UID{}
 		for _, m := range []*machine{kept, revoked, replaced} {
@@ -414,12 +392,9 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 				g.Expect(inCell(m, execution(g, m, 1).Name+".disk", &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
 			}).Should(Succeed())
 		}
-		Eventually(func(g Gomega) *metav1.Time { return authority(g).ValidUntil }).WithTimeout(30*time.Second).ShouldNot(BeNil(), "executions do not hold the renewal up")
 
-		By("the cell declared lost, and two of its Machines taken from it while its broker is away")
+		By("two of its Machines taken from the cell while its broker is away")
 		s.stop()
-		const loss = "loss-1"
-		lease(func(a map[string]string) { a[computev1alpha1.AnnotationCellLost] = loss })
 		for _, m := range []*machine{revoked, replaced} {
 			phase(ctx, m, runtimev1alpha1.DelegationPhaseRevoking)
 			phase(ctx, m, runtimev1alpha1.DelegationPhaseRevoked)
@@ -445,11 +420,6 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 			return g.GetName() == fmt.Sprintf("%s.e6.disk", replaced.asg.Spec.MachineRef.Name)
 		})
 		start(s)
-		Eventually(func(g Gomega) string { return authority(g).RevokedLoss }).WithTimeout(30 * time.Second).Should(Equal(loss))
-		lease(func(a map[string]string) {
-			delete(a, computev1alpha1.AnnotationCellLost)
-			a[computev1alpha1.AnnotationCellReadmitted] = loss
-		})
 		Eventually(func(g Gomega) {
 			g.Expect(copyOf(g, revoked).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoked))
 			g.Expect(gone(s.local, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: revoked.asg.Spec.MachineRef.Name + ".e6"}})()).To(BeTrue())
@@ -457,12 +427,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		Eventually(func(g Gomega) { g.Expect(copyOf(g, replaced).DeletionTimestamp).NotTo(BeNil()) }).Should(Succeed())
 		Expect(inCell(replaced, replaced.disk.Name, &runtimev1alpha1.VolumeAttachment{})).To(Succeed(), "its base grant stays while the cell holds the disk")
 
-		By("the authority: back once what central took is on its way out, for the one that stayed")
-		Eventually(func(g Gomega) {
-			a := authority(g)
-			g.Expect(a.RevokedLoss).To(BeEmpty())
-			g.Expect(a.ValidUntil).NotTo(BeNil())
-		}).WithTimeout(30 * time.Second).Should(Succeed())
+		By("the one that stayed")
 		x := execution(Default, kept, 1)
 		Expect(x.UID).To(Equal(uids[kept]), "nothing is adopted, and nothing started again")
 		Expect(x.DeletionTimestamp).To(BeNil())

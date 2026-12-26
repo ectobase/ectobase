@@ -418,7 +418,7 @@ var hostLoss = withLoss("host-loss",
 	}, TwoHosts)
 
 var centralDisconnection = withLoss("central-disconnection",
-	"Central is away, and nothing waits for it. A cell recovers the VM of a lost host by itself. Its authority of central runs out, which ends nothing. A host reboots, and the cell starts its VMs afresh there, each at a new epoch. Once central is back, it shows what the cell did and gives no Machine a new epoch, and the cell takes new Machines.",
+	"Central is away, and nothing waits for it. A cell recovers the VM of a lost host by itself. A host reboots, and the cell starts its VMs afresh there, each at a new epoch. Once central is back, it shows what the cell did and gives no Machine a new epoch, and the cell takes new Machines.",
 	func(ctx context.Context, w *world) error {
 		if err := w.volume(ctx, "disk"); err != nil {
 			return err
@@ -479,11 +479,6 @@ var centralDisconnection = withLoss("central-disconnection",
 			return fmt.Errorf("the host %s is lost:\n%w", lost.Name(), err)
 		}
 		if err := w.fencedFirst(ctx, order, loss); err != nil {
-			return err
-		}
-		if err := w.authority(ctx, c, "without central, the authority of "+c.Name()+" for what central runs is over", func(a *runtimev1alpha1.CellAuthority) bool {
-			return a.ValidUntil != nil && !a.ValidUntil.After(time.Now())
-		}); err != nil {
 			return err
 		}
 		if err := errors.Join(runsOn(), w.copyIn(ctx, c, w.run(steady, 1), "is Running", running)); err != nil {
@@ -622,9 +617,16 @@ var cellLoss = withLoss("cell-loss",
 		if err := c.Connect(ctx); err != nil {
 			return err
 		}
-		if err := w.authority(ctx, c, "the authority of "+c.Name()+" is revoked for the loss "+loss, func(a *runtimev1alpha1.CellAuthority) bool {
-			return a.RevokedLoss == loss
-		}); err != nil {
+		if err := w.await(ctx, "central hears of "+c.Name()+" again, which stays Lost", func() error {
+			cc := &computev1alpha1.ComputeCell{}
+			if err := w.central.Get(ctx, client.ObjectKey{Name: c.Name()}, cc); err != nil {
+				return err
+			}
+			if !meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionConnected) || computev1alpha1.LossID(cc) != loss {
+				return errors.New(conditions(cc.Status.Conditions))
+			}
+			return nil
+		}, w.inCentral("get computecell "+c.Name()+" -o yaml")); err != nil {
 			return err
 		}
 		if err := w.power(ctx, stays, computev1alpha1.PowerOff); err != nil {

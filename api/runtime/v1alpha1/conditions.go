@@ -137,13 +137,6 @@ const (
 	// and the cell does not give its Machine back, until the restore of the
 	// cell's etcd is over.)
 	ReasonAllocationQuarantined = "AllocationQuarantined"
-	// ReasonAuthorityUnavailable (Ready False on an instance copy,
-	// HostScheduled False): a gated operation, or a reservation or binding,
-	// is not made because the cell holds no valid execution authority
-	// (CellIdentity status.authority: expired, never granted, or revoked
-	// by central's loss of the cell). Nothing is rejected or released; it
-	// is tried again.
-	ReasonAuthorityUnavailable = "AuthorityUnavailable"
 	// (Ready False for a gated operation that would add consumption on an
 	// Overcommitted record is ReasonOvercommitted.)
 
@@ -409,7 +402,8 @@ const (
 	ReasonNoPlaceInCell = "NoPlaceInCell"
 	// ReasonReleasing (False): the epoch has ended for good, and its host has
 	// not let go of everything yet. The message names what is left, and the
-	// operator's way out.
+	// operator's way out. (Ready False on an instance: it is gone, or being
+	// deleted, and nothing is started for it any more.)
 	ReasonReleasing = "Releasing"
 	// ReasonWaitingForGrants (above, False): a volume or an interface the
 	// Machine had has no Ready grant of the assignment. The message names it.

@@ -740,7 +740,7 @@ func TargetUnplaced(target *runtimev1alpha1.MachineInstance) string {
 
 // TargetNoFit is why nothing takes the target, or "": central's scheduler
 // found no cell for it, or its cell's scheduler no host. What only holds a
-// placement up, such as a cell without execution authority, is none.
+// placement up, such as the restore of a cell, is none.
 func TargetNoFit(target *runtimev1alpha1.MachineInstance) string {
 	if target == nil || target.Status.Host != "" {
 		return ""

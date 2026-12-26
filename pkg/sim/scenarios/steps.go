@@ -250,21 +250,6 @@ func running(i *runtimev1alpha1.MachineInstance) bool {
 	return i.Status.State == runtimev1alpha1.InstanceStateRunning
 }
 
-// authority waits until the CellIdentity of c shows the authority to start
-// Machines that check wants.
-func (w *world) authority(ctx context.Context, c *cell, expected string, check func(*runtimev1alpha1.CellAuthority) bool) error {
-	return w.await(ctx, expected, func() error {
-		id := &runtimev1alpha1.CellIdentity{}
-		if err := c.api.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id); err != nil {
-			return err
-		}
-		if a := id.Status.Authority; a == nil || !check(a) {
-			return fmt.Errorf("status.authority of the CellIdentity: %+v", a)
-		}
-		return nil
-	}, w.in(c, "get cellidentity -o yaml"))
-}
-
 // missing waits until no cell takes the provider for ready on any of its hosts.
 func (w *world) missing(ctx context.Context, provider string) error {
 	for _, c := range w.cells {
@@ -421,7 +406,7 @@ func (w *world) readmit(ctx context.Context, c *cell) error {
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}
-	if err := w.await(ctx, "the cell "+c.Name()+" is readmitted", func() error {
+	return w.await(ctx, "the cell "+c.Name()+" is readmitted", func() error {
 		cc := &computev1alpha1.ComputeCell{}
 		if err := w.central.Get(ctx, client.ObjectKey{Name: c.Name()}, cc); err != nil {
 			return err
@@ -439,12 +424,7 @@ func (w *world) readmit(ctx context.Context, c *cell) error {
 			return errors.New(condition(cc.Status.Conditions, computev1alpha1.ConditionLost))
 		}
 		return nil
-	}, w.inCentral("get computecell "+c.Name()+" -o yaml")); err != nil {
-		return err
-	}
-	return w.authority(ctx, c, "the cell "+c.Name()+" may start Machines again", func(a *runtimev1alpha1.CellAuthority) bool {
-		return a.ValidUntil != nil && a.ValidUntil.After(time.Now())
-	})
+	}, w.inCentral("get computecell "+c.Name()+" -o yaml"))
 }
 
 // isHeard is nil if central has a fresh heartbeat of the cell c.

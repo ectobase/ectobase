@@ -40,7 +40,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	var cc *testenv.Cell
 	BeforeAll(func() {
 		cc = testenv.StartCell(testenv.WithFaults())
-		cc.GrantAuthority(context.Background())
+		cc.Identify(context.Background())
 	})
 
 	It("starts the first execution once the delegation is Active and every grant Ready", func(ctx SpecContext) {
@@ -743,7 +743,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 
 	// The same with the controller manager as it runs, and the real scheduler
 	// and computelets. The network library is still played.
-	It("runs in the cell controller manager, in a cell whose authority has run out", func(ctx SpecContext) {
+	It("runs in the cell controller manager, beside the real scheduler and computelets", func(ctx SpecContext) {
 		l, m, hosts, comesTo := realCell(ctx, nil)
 		runsAt := func(epoch int64) (at, other *executionHost) {
 			GinkgoHelper()
@@ -1337,15 +1337,13 @@ func everyWrite(run func(dies func(write int) bool) int) {
 	run(func(int) bool { return true })
 }
 
-// realCell is a cell, its authority run out, with its real scheduler and
-// controller manager, a delegated Machine, and two hosts whose real computelets run
+// realCell is a cell with its real scheduler and controller manager, a delegated Machine, and two hosts whose real computelets run
 // on fake providers. comesTo has the volume library do its passes, and plays the
 // network's, until done. change, if not nil, is called before the computelets start.
 func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (l *lab, m *labMachine, hosts []*executionHost, comesTo func(what string, done func() bool)) {
 	GinkgoHelper()
 	own := testenv.StartCell()
-	testenv.SetCellAuthority(ctx, clientFor(own.BrokerConfig()),
-		&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
+	own.Identify(ctx)
 	config := testenv.DefaultCellConfiguration()
 	config.HostGracePeriod.Duration = 5 * time.Second
 	testenv.SetCellConfiguration(ctx, cellAdmin(own), config)

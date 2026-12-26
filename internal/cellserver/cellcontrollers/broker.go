@@ -43,8 +43,8 @@ var (
 var copyResources = []string{"machineinstances", "networkattachments", "volumeattachments"}
 
 // broker admits the broker's writes (spec §5.4, plan B D-B3): it creates
-// instance copies unbound and grant copies without the host label, changes
-// a copy's spec, labels, annotations, owner references and a grant copy's
+// copies of assignments and of the places held for a move, unbound, and grant
+// copies without the host label, changes a copy's spec, labels, annotations, owner references and a grant copy's
 // delivered status, deletes copies, creates the CellIdentity and writes its
 // status, and renews its election Lease. The binding (spec.hostRef, the
 // host label, the rejected-hosts annotation), a volume grant copy's
@@ -109,6 +109,10 @@ func notTheCells(obj runtime.Object) error {
 func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) error {
 	old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
 	if old == nil {
+		// Everything that runs in a cell is an execution, which the cell makes itself.
+		if r := cur.Spec.Role; r != runtimeapi.RoleAssignment && r != runtimeapi.RoleReservation {
+			return fmt.Errorf("the broker creates only assignments and places (spec.role %s and %s), nothing that runs", runtimeapi.RoleAssignment, runtimeapi.RoleReservation)
+		}
 		if _, rejected := cur.Annotations[runtimev1alpha1.AnnotationRejectedHosts]; cur.Spec.HostRef != nil || cur.Labels[runtimev1alpha1.LabelHost] != "" || rejected {
 			return fmt.Errorf("the broker creates instance copies unbound: without spec.hostRef, the %s label and the %s annotation",
 				runtimev1alpha1.LabelHost, runtimev1alpha1.AnnotationRejectedHosts)

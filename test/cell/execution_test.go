@@ -228,10 +228,9 @@ func gone(ctx context.Context, d *delegated, x *runtimev1alpha1.MachineInstance)
 	}).WithTimeout(time.Minute).Should(MatchError(ContainSubstring("not found")))
 }
 
-// The cell's authority has run out: central has been away for long. The real
-// scheduler and the real computelets run the executions of a delegated
-// Machine, and nothing else.
-var _ = Describe("a delegated Machine in a cell without execution authority", Ordered, func() {
+// The real scheduler and the real computelets run the executions of a delegated
+// Machine. Central has no part in it.
+var _ = Describe("a delegated Machine with the real scheduler and computelets", Ordered, func() {
 	var (
 		disks  *backend
 		cc     *testenv.Cell
@@ -244,8 +243,7 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		testenv.SetCellAuthority(context.Background(), clientFor(cc.BrokerConfig()),
-			&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
+		cc.Identify(context.Background())
 		s = testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
 		DeferCleanup(func() { s.Stop() })
 		disks = newBackend()
@@ -255,18 +253,17 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		}
 	})
 
-	It("places and starts an execution on its evidence, and no ordinary instance", func(ctx SpecContext) {
+	It("places and starts an execution on its evidence, and the broker makes nothing that runs", func(ctx SpecContext) {
 		adm := cellAdmin(cc)
 		h1.start(ctx, adm)
 		d = deliverToScheduler(ctx, cc)
 
-		By("an ordinary instance beside it")
+		By("the broker making an instance that would run beside it")
 		plain := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "plain.e1", Labels: map[string]string{
 			runtimev1alpha1.LabelCentralUID: "c-plain", runtimev1alpha1.LabelMachineUID: "m-plain"}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "plain", UID: "m-plain"}, Epoch: 1,
 				Role: runtimev1alpha1.RoleActive, Class: d.asg.Spec.Class, CellRef: d.asg.Spec.CellRef}}
-		Expect(d.broker.Create(ctx, plain)).To(Succeed())
-		d.condition(ctx, plain, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable)
+		Expect(d.broker.Create(ctx, plain)).To(MatchError(ContainSubstring("only assignments and places")))
 
 		By("the execution: bound, and no permission for its disk before the binding is recorded on it")
 		d.accepted(ctx)
@@ -320,13 +317,6 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(h1.Calls()).To(ContainElements("Attach c-eth0.6", "Stage c-disk.8", "CreateMachine "+string(x.UID)))
 		Expect(h1.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8"))
 		Expect(h1.machines(ctx)).To(ConsistOf(string(x.UID)))
-
-		By("the ordinary instance has waited all along")
-		c := d.condition(ctx, plain, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable)
-		Expect(c.Status).To(Equal(metav1.ConditionFalse))
-		Expect(plain.Spec.HostRef).To(BeNil())
-		// The next specs count what the hosts have.
-		Expect(d.broker.Delete(ctx, plain)).To(Succeed())
 	})
 
 	It("adopts the running execution after the computelet restarts, whatever its authorization is by then", func(ctx SpecContext) {

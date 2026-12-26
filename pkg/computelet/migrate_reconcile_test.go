@@ -57,6 +57,7 @@ var (
 	prepareMethod   = machinev1alpha1.MachineRuntime_PrepareMigration_FullMethodName
 	promoteMachine  = machinev1alpha1.MachineRuntime_Promote_FullMethodName
 	createMachine   = machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName
+	deleteMethod    = machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName
 	migrationPhases = map[fake.MigrationOutcome]machinev1alpha1.MigrationPhase{
 		fake.MigrationSucceeds:           machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED,
 		fake.MigrationFails:              machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED,

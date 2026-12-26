@@ -152,8 +152,7 @@ const (
 	// its deletion waits for lifecycle Retired and an empty cell.
 	ReasonDeletionWaits = "DeletionWaits"
 	// ReasonHeartbeatLost: a ComputeCell is Lost because its heartbeat
-	// Lease stayed expired for the cell grace (plan A interim,
-	// replaced by execution authority).
+	// Lease stayed expired for the cell grace.
 	ReasonHeartbeatLost = "HeartbeatLost"
 	// Reasons of Trusted: ReasonTrusted (True); ReasonNoEndpoint (False), the cell
 	// published no address and CA; ReasonTrustPending (False), other cells do not

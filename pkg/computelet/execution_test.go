@@ -65,13 +65,11 @@ func itsVolume(va *runtimev1alpha1.VolumeAttachment) {
 		HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}, Credential: []byte("credential-of-web-" + va.Spec.Volume)}
 }
 
-// newExecution is a harness with the execution and its grants, in a cell
-// without execution authority: central has been away for long.
+// newExecution is a harness with the execution and its grants.
 func newExecution(t *testing.T, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *harness {
 	t.Helper()
 	h := newHarness(t, boundInstance(anExecution, withVolumes("root")), boundGrant(withFinalizer, ofExecution),
 		volumeGrant("root", append([]func(*runtimev1alpha1.VolumeAttachment){itsVolume}, mutate...)...))
-	h.setAuthority(nil)
 	return h
 }
 
@@ -102,9 +100,8 @@ func (h *harness) expectCalls(t *testing.T, want map[string]int) {
 	}
 }
 
-// TestAnExecutionRunsOnItsGrants: a cell without execution authority runs an
-// execution, under the ids its providers know: its own UID, and each grant's
-// base with the grant's epoch.
+// TestAnExecutionRunsOnItsGrants: an execution runs under the ids its providers
+// know: its own UID, and each grant's base with the grant's epoch.
 func TestAnExecutionRunsOnItsGrants(t *testing.T) {
 	h := newExecution(t)
 	h.reconcileOK(t)
@@ -378,6 +375,9 @@ func TestADeletedExecutionIsNeverStarted(t *testing.T) {
 	h.apiserver(t, boundInstance(anExecution, withVolumes("root"), deleting), boundGrant(withFinalizer, ofExecution), volumeGrant("root", itsVolume))
 	h.reconcileOK(t)
 	h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0})
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonReleasing {
+		t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonReleasing)
+	}
 }
 
 // TestAnExecutionIsReleasedUnderItsIDs: whatever its grants carry by then.
@@ -386,7 +386,6 @@ func TestAnExecutionIsReleasedUnderItsIDs(t *testing.T) {
 	h.reconcileOK(t)
 	h.expectReady(t)
 	gone := newHarness(t, boundInstance(anExecution, withVolumes("root"), deleting), boundGrant(withFinalizer, ofExecution), volumeGrant("root", itsVolume, unauthorized))
-	gone.setAuthority(nil)
 	// The same host, after the computelet was started again.
 	h.r.Client, h.r.reader = gone.r.Client, gone.r.reader
 	h.reconcileOK(t)
@@ -485,7 +484,6 @@ func TestAnAddedVolumeIsNotTakenForARemovedOne(t *testing.T) {
 		t.Run(map[bool]string{true: "added", false: "removed"}[added], func(t *testing.T) {
 			h := newHarness(t, boundInstance(anExecution, withVolumes("root")), boundGrant(withFinalizer, ofExecution),
 				volumeGrant("root", itsVolume), volumeGrant("data", itsVolume))
-			h.setAuthority(nil)
 			h.signs()
 			now := []string{"root"}
 			if added {

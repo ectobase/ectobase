@@ -23,7 +23,7 @@ import (
 )
 
 var centralAway = scenario("central-away",
-	"Central is away for longer than a cell's authority lasts, and no host is lost. The VM runs on, and a computelet that restarts meanwhile adopts it. Central is back before the cell reaches it, and does not take its own absence for the cell's. Then every object is the one from before, no cell or host is lost, and nothing was fenced or blocked. Then the Machine gets a volume with an off and on, and gives it back.",
+	"Central is away for longer than a cell may be silent, and no host is lost. The VM runs on, and a computelet that restarts meanwhile adopts it. Central is back before the cell reaches it, and does not take its own absence for the cell's. Then every object is the one from before, no cell or host is lost, and nothing was fenced or blocked. Then the Machine gets a volume with an off and on, and gives it back.",
 	func(ctx context.Context, w *world) error {
 		const more = "more"
 		for _, name := range []string{"disk", more} {
@@ -67,11 +67,6 @@ var centralAway = scenario("central-away",
 			return err
 		}
 		stopped := time.Now()
-		if err := w.authority(ctx, c, "without central, the authority of "+c.Name()+" to start Machines runs out", func(a *runtimev1alpha1.CellAuthority) bool {
-			return a.ValidUntil != nil && !a.ValidUntil.After(time.Now())
-		}); err != nil {
-			return err
-		}
 		// Its host had no loss: a computelet starts within its Lease.
 		restarted := time.Now()
 		if err := errors.Join(h.Kill(ctx), h.Start(ctx)); err != nil {
@@ -111,11 +106,6 @@ var centralAway = scenario("central-away",
 		}
 		if err := w.whole(ctx); err != nil {
 			return fmt.Errorf("central is back:\n%w", err)
-		}
-		if err := w.authority(ctx, c, "the cell "+c.Name()+" may start Machines again", func(a *runtimev1alpha1.CellAuthority) bool {
-			return a.ValidUntil != nil && a.ValidUntil.After(time.Now())
-		}); err != nil {
-			return err
 		}
 		if err := w.runsAt(ctx, m, 1); err != nil {
 			return err

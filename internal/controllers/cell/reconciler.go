@@ -5,7 +5,6 @@ package cell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -129,8 +128,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		lease = nil
 	}
-	// Its error comes last: a cell whose Lease has no room for it can be Lost all the same.
-	published := r.publishLeaseDurationMax(ctx, lease)
 	lease = CapLeaseDuration(lease, r.leaseDurationMax())
 
 	now := r.now()
@@ -165,12 +162,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Last too: it reads what was just written, and nothing above waits for it.
 	if err := r.updateTrust(ctx); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{RequeueAfter: time.Second}, published
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
-		return ctrl.Result{}, errors.Join(published, err)
-	}
-	if published != nil {
-		return ctrl.Result{}, published
+		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, loss.next, trustPoll)}, nil
 }

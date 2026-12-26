@@ -65,7 +65,6 @@ func newSite(name, prefix string) *site {
 	s.publish(s)
 	s.admin, s.broker = as(s.env.AdminConfig()), as(s.env.BrokerConfig())
 	testenv.IdentifyCell(ctx, s.broker, runtimev1alpha1.CellObjectReference{Name: name, UID: types.UID(s.uid)})
-	s.env.GrantAuthority(ctx)
 	s.scheduler = as(s.env.Fenced(ctx, s.env.SchedulerConfig(), policy.GroupCellScheduler))
 	s.manager = as(s.env.Fenced(ctx, s.env.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	return s

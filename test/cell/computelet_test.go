@@ -39,7 +39,7 @@ var _ = Describe("a computelet the contended specs run", Ordered, func() {
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
+		cc.Identify(context.Background()) // no broker does it
 		var err error
 		c, err = client.New(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())

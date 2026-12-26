@@ -40,7 +40,7 @@ var _ = Describe("the restore barrier", Ordered, func() {
 	var radmin client.Client
 	BeforeAll(func() {
 		rc = testenv.StartCell()
-		rc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
+		rc.Identify(context.Background()) // no broker does it
 		var err error
 		radmin, err = client.New(rc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
@@ -190,7 +190,7 @@ var _ = Describe("an etcd restore", Ordered, func() {
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
+		cc.Identify(context.Background()) // no broker does it
 		var err error
 		c, err = client.New(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())

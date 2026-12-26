@@ -17,8 +17,8 @@ import (
 
 // An execution is the cell's own instance of a Machine that central delegated
 // to it (M5 contracts, section 5). The host runs it as it runs an Active one,
-// but on other evidence: not on the cell's execution authority, but on its
-// grants, each read past the cache right before the call it permits. The host
+// but on the evidence of its grants, each read past the cache right before the
+// call it permits. The host
 // never sees the assignment and learns of no revocation: what stops a machine
 // that runs is its epoch's Fence, at the backends.
 

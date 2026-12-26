@@ -26,7 +26,7 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 	var cc *testenv.Cell
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		cc.GrantAuthority(context.Background())
+		cc.Identify(context.Background())
 	})
 
 	// moved: m runs at epoch, the host it left has nothing of it any more, and

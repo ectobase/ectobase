@@ -243,10 +243,9 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "watch", resource: "cellconfigurations"},
 				{verb: "list", resource: "hostproviderstatuses"},
 				{verb: "get", resource: "hostproviderstatuses", name: "x"},
-				// M2: the execution authority, before each reservation and binding.
-				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 			},
 			[]request{
+				{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 				// B7.4b.15: a cell admin's alone.
 				{verb: "list", resource: "revokedhostcredentials"},
 				{verb: "get", resource: "revokedhostcredentials", name: "x"},

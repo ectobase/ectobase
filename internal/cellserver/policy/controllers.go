@@ -63,9 +63,6 @@ var matrix = func() map[string][]rule {
 			rtRule("hostallocations", "", readVerbs, writeVerbs, []string{"create", "delete"}),
 			rtRule("cellconfigurations", "", readVerbs),
 			// Placement needs every provider it uses Ready (design §4.26).
-			// The cell's execution authority, read before every reservation
-			// and binding (M2).
-			rtRule("cellidentities", "", []string{"get"}),
 			rtRule("hostproviderstatuses", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
 			{group: coordinationv1.GroupName, resource: "leases", verbs: []string{"create", "update", "patch"}, leases: ControllerLeases(GroupCellScheduler)},

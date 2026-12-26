@@ -22,9 +22,9 @@ is the PoC's acceptance test (milestones M1 to M4). Its scenarios run in order o
 | SameHostRecovery | The VMM of a Machine is killed, and the only host that fits is the one it ran on: its epoch is fenced and it recovers there with its data, never with two writers on the volume. |
 | TwoNetworks | A Machine with an interface on each of two evpn Networks gets the address of each and reaches a peer over each. |
 | ProviderIndependence | An outage of the Ceph or the evpn provider blocks exactly the new Machines that need it, and each says what it waits for. Running VMs notice nothing, and every blocked Machine starts once the provider is back, without an operator. |
-| CentralLoss | Central as a whole is down for five minutes (its endpoint, apiserver and controller manager). The VMs keep running, a cell's broker and a computelet restart meanwhile, every cell's execution authority runs out and comes back on its own afterwards, reconciliation resumes, nothing moves, and a power cycle completes. |
+| CentralLoss | Central as a whole is down for five minutes (its endpoint, apiserver and controller manager). The VMs keep running, a cell's broker and a computelet restart meanwhile, reconciliation resumes, nothing moves, and a power cycle completes. |
 | HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
-| CellDisconnect | An offline move across cells to cell-b, after which the moved instance and its grants are cell-b's alone and the retired ones are gone for cell-a; then cell-b is partitioned from central past its grace: it is Lost, its VM runs on, nothing recovers until an operator confirms the loss, and a readmission gives cell-b its authority back. |
+| CellDisconnect | An offline move across cells to cell-b, after which the moved instance and its grants are cell-b's alone and the retired ones are gone for cell-a; then cell-b is partitioned from central past its grace: it is Lost, its VM runs on, nothing recovers until an operator confirms the loss, and after a readmission central places Machines on cell-b again. |
 | Cleanup | No leaked holders in central, the cells' allocation records, Ceph or the hosts. |
 
 Placement is direct (M1.5): central selects a `ComputeCell` by its labels,
@@ -41,8 +41,8 @@ Central alone commits it, and nobody changes it: a move is a new instance
 at the next epoch. The instance's grants follow it to the same cell. A cell
 reaches in central exactly what is committed to it, reads its instances
 and writes only their status, and a cell recreated under a name inherits
-nothing. An assignment starts nothing by itself: the cell also needs its
-execution authority, the instance's epoch and role, and Ready grants.
+nothing. An assignment starts nothing by itself: the cell also needs an
+execution of it at one of its epochs, bound to a host, and Ready grants.
 What the broker delivers to a cell and reflects back is the table in
 [Section 4.2](architecture.md#delivery-boundary). There is no separate
 assignment resource.
@@ -184,17 +184,11 @@ down for 4.1 s.
   one host satisfies every capability an instance asks for at once. Such
   an instance is placed on the cell and then waits there unbound
   (`HostScheduled=False`).
-- **Disconnected operation is minimal (M2).** Without central, running
-  VMs keep running, and a cell's broker and computelets restart without
-  disturbing them. A cell starts new execution only under the execution
-  authority its broker renews with the heartbeat while it is synchronized
-  with central; it runs out within the heartbeat's duration of losing
-  either ([Execution authority and a cell's
-  loss](deployment.md#execution-authority-and-a-cells-loss)). Nothing
+- **A cell's loss needs an operator.** Without central a cell runs, starts
+  and recovers what is assigned to it ([A cell's
+  loss](deployment.md#a-cells-loss)), and takes nothing new. Nothing
   recovers across a cell's loss on its own: an operator confirms the
   cell's exclusion for that loss, and later readmits it ([A Lost
   cell](operations.md#a-lost-cell-confirming-exclusion-and-readmitting)).
-  The confirmation is the operator's claim; the clock skew between a cell
-  and central is an assumption (`--max-clock-skew`), not measured; and a
-  readmitted cell's hosts may stay blocklisted at Ceph after a `CellLost`
-  Fence. Central still owns every epoch advance.
+  The confirmation is the operator's claim, and a readmitted cell's hosts
+  may stay blocklisted at Ceph after a `CellLost` Fence.

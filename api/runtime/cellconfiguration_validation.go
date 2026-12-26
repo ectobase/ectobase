@@ -38,9 +38,6 @@ func validateCellConfiguration(c *CellConfiguration) field.ErrorList {
 	if d := c.Spec.MaxClockSkew.Duration; d <= 0 || d > MaxCellClockSkew {
 		errs = append(errs, field.Invalid(spec.Child("maxClockSkew"), d.String(), "must be positive and at most "+MaxCellClockSkew.String()))
 	}
-	if d := c.Spec.ActivationMargin.Duration; d < 0 {
-		errs = append(errs, field.Invalid(spec.Child("activationMargin"), d.String(), "must not be negative"))
-	}
 	if r := c.Spec.Restore; r != nil {
 		if phases := []CellRestorePhase{CellRestoreEstablishing, CellRestoreEstablished}; !slices.Contains(phases, r.Phase) {
 			errs = append(errs, field.NotSupported(spec.Child("restore", "phase"), r.Phase, phases))

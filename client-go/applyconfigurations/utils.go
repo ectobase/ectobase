@@ -125,8 +125,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.AllocationResourcesApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("AssignmentReference"):
 		return &applyconfigurationsruntimev1alpha1.AssignmentReferenceApplyConfiguration{}
-	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellAuthority"):
-		return &applyconfigurationsruntimev1alpha1.CellAuthorityApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfiguration"):
 		return &applyconfigurationsruntimev1alpha1.CellConfigurationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfigurationSpec"):

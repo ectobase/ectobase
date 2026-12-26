@@ -156,7 +156,7 @@ as "$tmp/admin" apply -f - >/dev/null <<YAML
 apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
 metadata: {name: local}
-spec: {hostGracePeriod: 2m, maxClockSkew: 2s, activationMargin: 10s}
+spec: {hostGracePeriod: 2m, maxClockSkew: 2s}
 YAML
 k delete certificate/ectobase-cell-admin secret/ectobase-cell-admin >/dev/null
 rolled() { # every process has the present pod template, and is ready

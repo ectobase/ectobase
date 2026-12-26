@@ -20,9 +20,6 @@ type CellConfigurationSpecApplyConfiguration struct {
 	// MaxClockSkew is the pairwise bound between the clocks of the cell's
 	// processes, at most a minute.
 	MaxClockSkew *v1.Duration `json:"maxClockSkew,omitempty"`
-	// ActivationMargin is the least remaining authority an activating
-	// operation needs.
-	ActivationMargin *v1.Duration `json:"activationMargin,omitempty"`
 	// Restore, while present, marks a restore of the cell's etcd in
 	// progress (cell allocation and fencing design §4.17): every
 	// HostAllocation created meanwhile carries restorePending.
@@ -48,14 +45,6 @@ func (b *CellConfigurationSpecApplyConfiguration) WithHostGracePeriod(value v1.D
 // If called multiple times, the MaxClockSkew field is set to the value of the last call.
 func (b *CellConfigurationSpecApplyConfiguration) WithMaxClockSkew(value v1.Duration) *CellConfigurationSpecApplyConfiguration {
 	b.MaxClockSkew = &value
-	return b
-}
-
-// WithActivationMargin sets the ActivationMargin field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the ActivationMargin field is set to the value of the last call.
-func (b *CellConfigurationSpecApplyConfiguration) WithActivationMargin(value v1.Duration) *CellConfigurationSpecApplyConfiguration {
-	b.ActivationMargin = &value
 	return b
 }
 

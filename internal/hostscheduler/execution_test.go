@@ -122,12 +122,7 @@ func TestCheckExecution(t *testing.T) {
 				return errors.New("read from the cache: " + key.Name)
 			})
 			tc.change(p)
-			live := p.stored(t, func(_ client.ObjectKey, obj client.Object) error {
-				if _, ok := obj.(*runtimev1alpha1.CellIdentity); ok {
-					t.Error("the cell's execution authority was read for an execution")
-				}
-				return nil
-			})
+			live := p.stored(t, func(client.ObjectKey, client.Object) error { return nil })
 			err := (&Reconciler{Client: cached, APIReader: live}).checkExecution(t.Context(), p.x)
 			refusal, refused := errors.AsType[*placementRefusal](err)
 			switch {
@@ -136,8 +131,8 @@ func TestCheckExecution(t *testing.T) {
 			case tc.why == "":
 			case !refused || !strings.Contains(refusal.why, tc.why):
 				t.Fatalf("answer %v, want a refusal with %q", err, tc.why)
-			case refusal.reason != runtimev1alpha1.ReasonPending || refusal.retry != 0:
-				t.Fatalf("refused for %s, again after %v; want %s, on an event", refusal.reason, refusal.retry, runtimev1alpha1.ReasonPending)
+			case refusal.reason != runtimev1alpha1.ReasonPending:
+				t.Fatalf("refused for %s, want %s", refusal.reason, runtimev1alpha1.ReasonPending)
 			}
 		})
 	}

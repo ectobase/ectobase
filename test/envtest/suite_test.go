@@ -73,11 +73,9 @@ const goldenName = "cell-a"
 
 // Recovery timings, short so the recovery specs run in seconds: a host is
 // Lost hostGrace after its Lease (hostLease long) expired, a cell cellGrace
-// after its heartbeat Lease (cellLease long) did. The Lease is also the cell's
-// execution authority, of which consumers leave 3s for skew and margin
-// (cellauthority): it is renewed every quarter, and long enough that a late
-// renewal on a busy machine leaves no gap, in which a migration target
-// refuses its attempt.
+// after its heartbeat Lease (cellLease long) did. The Lease is
+// renewed every quarter, and long enough that a late renewal on a busy machine
+// leaves no gap.
 const (
 	hostLease = 8 * time.Second
 	hostGrace = 2 * time.Second

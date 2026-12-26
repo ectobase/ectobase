@@ -92,8 +92,8 @@ never clears the quarantine of a `restorePending` record (see
 ## A Lost cell: confirming exclusion and readmitting
 
 Central declares a cell lost when its heartbeat stayed expired for
-`--cell-grace` ([Execution authority and a cell's
-loss](deployment.md#execution-authority-and-a-cells-loss)). Nothing
+`--cell-grace` ([A cell's
+loss](deployment.md#a-cells-loss)). Nothing
 recovers on its own across a cell's loss: an operator decides, for that
 loss, with two annotations on the `ComputeCell`. Both name the **loss
 ID**, a UUID; an annotation naming an earlier loss does nothing.
@@ -110,23 +110,21 @@ What you see:
 
 - the `ComputeCell` is `Lost=True/HeartbeatLost`, its message starting
   `loss <ID>:`;
-- each Machine placed on it reports `Recovery=False/AwaitingExclusion`;
-- once the cell reaches central again, its `CellIdentity` shows the
-  revocation, and gated operations there report
-  `Ready=False/AuthorityUnavailable`. Running guests keep running.
+- each Machine placed on it reports `Recovery=False/AwaitingExclusion`.
+
+The cell itself notices nothing: it goes on running, starting and recovering
+its Machines.
 
 Read the loss ID from the condition or from the Lease that decides it:
 
 ```sh
 kubectl get computecell C -o jsonpath='{.status.conditions[?(@.type=="Lost")].message}'
 kubectl -n ectobase-cells get lease cell-C -o jsonpath='{.metadata.annotations.compute\.ectobase\.dev/lost}'
-# in the cell:
-kubectl get cellidentity local -o jsonpath='{.status.authority}'
 ```
 
 Never remove the Lease's `compute.ectobase.dev/lost` marker by hand, and do not delete
 a Lease that has it: both take the loss back without a readmission. The readmission
-below removes the marker, after its checks, and records what the broker needs to see.
+below removes the marker, after its checks.
 
 ### The cell is healthy again: readmit it
 
@@ -142,13 +140,11 @@ it without recovering anything:
    kubectl annotate computecell C compute.ectobase.dev/readmit=<ID>
    ```
 
-3. `Lost` clears. At its next heartbeat renewal after a central
-   synchronization, the broker records `validUntil` again, and the
-   refused operations go on.
+3. `Lost` clears, and central places Machines on the cell again.
 
 The readmission waits, and `Lost`'s message says why, while a Machine
-whose current epoch is on the cell has a Fence in progress: that epoch's
-copy could otherwise run again beside its recovery.
+whose current epoch is on the cell has a Fence in progress: its recovery
+from this loss is not over.
 
 ### The cell failed: confirm its exclusion, recover, then readmit
 
@@ -190,9 +186,10 @@ copy could otherwise run again beside its recovery.
    ```
 
    Central tries again within 30 seconds.
-4. When the cell comes back, its broker reconnects with its authority
-   still revoked and deletes the copies central retired. Check in the
-   cell that none of the recovered epochs remains:
+4. When the cell comes back, its broker reconnects and deletes the copies
+   central retired, and the cell stops what still runs of them. Until then it
+   runs without its disks and its network. Check in the cell that none of the
+   recovered epochs remains:
 
    ```sh
    kubectl get machineinstances -A
@@ -201,8 +198,7 @@ copy could otherwise run again beside its recovery.
 5. Readmit it (`compute.ectobase.dev/readmit=<ID>`, as above). It waits
    for the Machines whose current epoch is still on the cell with a Fence
    in progress: recover or delete them first. Readmission never brings an
-   obsolete copy back: a recovered epoch's copy is gone before the cell
-   regains its authority.
+   obsolete copy back: its epochs stay fenced at the providers.
 6. With Ceph and evpn the hosts can take new work at once. What cut off the old runs stays
    on Ceph's blocklist for a while, and blocks no host and no new disk. The provider removes
    it by itself once no old client can write any more, after about 3 to 4 hours (from
@@ -383,8 +379,8 @@ somebody asks for it. Inside its cell the cell moves it by itself. Central moves
 another cell: if its own has no place for it, or if you ask with the annotation
 `compute.ectobase.dev/migrate`. `compute.ectobase.dev/migrate-cell` can name the cell. No
 annotation names a host: the cell picks it. To get a VM off a certain host, drain that
-host. (`compute.ectobase.dev/migrate-host` is gone: it is ignored.) Live or offline, the course is the same,
-inside a cell and between cells:
+host. (`compute.ectobase.dev/migrate-host` is gone: it is ignored.) Live or offline, the
+course is the same, inside a cell and between cells:
 
 1. The next instance is made first (`<machine>.e<next epoch>`). It only holds a
    place, on a host with room: `spec.reservation` says what its network and
@@ -864,8 +860,7 @@ reboot it once its other Machines have left. Then confirm.
 
 This takes the verbs `recover` on the Machine and `confirm-exclusion` on the Fence, also for a
 Machine that its cell recovers by itself. If its whole cell is lost, the
-[confirmation for the cell](deployment.md#execution-authority-and-a-cells-loss)
-is enough.
+[confirmation for the cell](deployment.md#a-cells-loss) is enough.
 
 A provider that never said whether it can cut off a host has the Machine wait too, and
 the message says so.

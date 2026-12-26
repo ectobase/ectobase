@@ -35,9 +35,8 @@ func TestCell(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	cell = testenv.StartCell()
-	// The suite runs no broker: the cell holds execution authority
-	// throughout (M2).
-	cell.GrantAuthority(context.Background())
+	// The suite runs no broker, which would name the cell.
+	cell.Identify(context.Background())
 	var err error
 	// Unthrottled (client-go's default is 5 requests per second): the
 	// latency specs measure the server, not the client's rate limiter.

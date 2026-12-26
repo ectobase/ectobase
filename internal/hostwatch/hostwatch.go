@@ -18,10 +18,10 @@
 //     instance bound to it, then the computelet's finalizers of its executions and their
 //     grants are released, since their computelet can never release them
 //   - a draining Host (spec.drain) asks for the move of every execution bound to it
-//     (MigrationRequested=True/Drain), which the cell moves, or gives back to central if
-//     it has no place for it (package celllifecycle). The Host reports Drained: False with
-//     how many instances are still bound, True once none is. Both are taken back once the
-//     drain is unset.
+//     (MigrationRequested=True/Drain), which the cell moves. One it has no other place for
+//     runs on, and the cell asks central for a place (package celllifecycle). The Host
+//     reports Drained: False with how many instances are still bound, True once none is.
+//     Both are taken back once the drain is unset.
 //
 // Only declaring a host Lost needs the cell's CellConfiguration; without
 // one the rest goes on.

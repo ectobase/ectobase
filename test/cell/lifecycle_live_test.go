@@ -181,7 +181,7 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 	var cc *testenv.Cell
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		cc.GrantAuthority(context.Background())
+		cc.Identify(context.Background())
 	})
 
 	// running is a cell of hosts in one group and a Machine there that can go live, with

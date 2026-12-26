@@ -787,7 +787,6 @@ spec:
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
             - "--max-advance-backoff=5m"
-            - "--max-clock-skew=2s"
             - "--metrics-bind-address=:8080"
             - "--migration-prepare-timeout=5m"
             - "--migration-timeout=30m"
@@ -1011,10 +1010,9 @@ spec:
 ---
 # Source: ectobase/templates/cells.yaml
 # A cell renews its heartbeat Lease, and changes nothing else of it. Central
-# keeps its own word on that Lease as annotations: that the cell is lost, that
-# it was readmitted, and how long a renewal counts. RBAC lets a cell update
-# the whole object, so without this rule a cell that somebody has taken over
-# could take back that it is lost.
+# keeps its own word on that Lease as annotations: that the cell is lost, and
+# since when. RBAC lets a cell update the whole object, so without this rule a
+# cell that somebody has taken over could take back that it is lost.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

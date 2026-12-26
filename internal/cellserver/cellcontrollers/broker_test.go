@@ -22,13 +22,18 @@ import (
 // fields (cell-controllers spec §5.4, plan B D-B3).
 func TestBroker(t *testing.T) {
 	p := testPlugin(hosts{"lost": lostHost("lost")})
-	inst := instance()
+	inst := with(instance(), func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleReservation })
 	b := bound("a")
 	identity := &runtimeapi.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: "local", UID: "ci"},
 		Spec: runtimeapi.CellIdentitySpec{ComputeCellRef: runtimeapi.CellObjectReference{Name: "cell-a"}}}
 	check(t, p, []row{
-		// Creates: unbound instance copies, grant copies without the host label.
-		{"create an unbound instance copy", create(broker, inst), true},
+		// Creates: assignments and unbound places, grant copies without the host label.
+		{"create a place", create(broker, inst), true},
+		{"create an assignment", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleAssignment })), true},
+		{"create an execution", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleExecution })), false},
+		{"create the target of a live migration", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleMigrationTarget })), false},
+		{"create an instance that runs", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleActive })), false},
+		{"create an instance without a role", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Spec.Role = "" })), false},
 		{"create with spec.hostRef", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
 			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "host-uid", Generation: "x"}
 		})), false},

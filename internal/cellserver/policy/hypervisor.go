@@ -48,8 +48,7 @@ func runtimeRule(host string, a authorizer.Attributes) bool {
 			return fieldallow.FieldSelects(a, "metadata.name", host)
 		}
 	case "cellidentities":
-		// The cell's execution authority, read before every gated
-		// operation (M2). Never written.
+		// The CAs its live migrations go by, and which cell it is of. Never written.
 		return sub == "" && verb == "get" && name == runtimev1alpha1.CellIdentityName
 	case "hostallocations":
 		// Its own record, by name: the activation check and the inventory

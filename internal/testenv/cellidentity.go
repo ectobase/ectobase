@@ -21,30 +21,8 @@ import (
 )
 
 // CellUID is the UID of the ComputeCell that a cell is of whose identity
-// SetCellAuthority made.
+// Identify makes.
 const CellUID types.UID = "cell-uid"
-
-// GrantCellAuthority gives the cell of broker (a client of the cell as its
-// broker) execution authority valid until until, as a broker does after a
-// renewal: for suites that run the cell's consumers (computelets, the host
-// scheduler) without a broker. It creates the cell's CellIdentity first if
-// there is none.
-func GrantCellAuthority(ctx context.Context, broker client.Client, until time.Time) {
-	SetCellAuthority(ctx, broker, &runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: until.Truncate(time.Second)}, Message: "test"})
-}
-
-// SetCellAuthority sets the CellIdentity's status.authority to a (nil
-// removes it), creating the CellIdentity first if there is none.
-func SetCellAuthority(ctx context.Context, broker client.Client, a *runtimev1alpha1.CellAuthority) {
-	gomega.Eventually(func() error {
-		id, err := cellIdentity(ctx, broker, runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: CellUID})
-		if err != nil {
-			return err
-		}
-		id.Status.Authority = a
-		return broker.Status().Update(ctx, id)
-	}).Should(gomega.Succeed())
-}
 
 // IdentifyCell creates the cell's CellIdentity as that of the ComputeCell ref,
 // if it has none.
@@ -117,10 +95,10 @@ func AnnotateCell(ctx context.Context, c client.Client, cell *computev1alpha1.Co
 	}).Should(gomega.Succeed())
 }
 
-// GrantAuthority gives the cell execution authority for a century, as its
-// broker would: for suites that run its consumers without a broker.
-func (c *Cell) GrantAuthority(ctx context.Context) {
+// Identify creates the cell's CellIdentity, if it has none, as its broker would:
+// for suites that run the cell's processes without a broker.
+func (c *Cell) Identify(ctx context.Context) {
 	broker, err := client.New(c.BrokerConfig(), client.Options{Scheme: CellScheme()})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	GrantCellAuthority(ctx, broker, time.Now().Add(100*365*24*time.Hour))
+	IdentifyCell(ctx, broker, runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: CellUID})
 }

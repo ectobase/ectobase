@@ -6,7 +6,6 @@ package main
 import (
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
@@ -34,7 +32,6 @@ type config struct {
 	migrationPrepareTimeout time.Duration
 	migrationTimeout        time.Duration
 	drainConcurrency        int
-	maxClockSkew            time.Duration
 	providerCAs             []string
 	zap                     zap.Options
 }
@@ -69,7 +66,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.migrationPrepareTimeout, "migration-prepare-timeout", lifecycle.DefaultMigrationPrepareTimeout, "How long a planned move waits for its target before it rolls back: for a host, and a live one also for the grants and the endpoint there.")
 	fs.DurationVar(&c.migrationTimeout, "migration-timeout", lifecycle.DefaultMigrationTimeout, "How long a live migration may take before it rolls back.")
 	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines of one cell leave a draining host at once; the draining hosts of a cell share it.")
-	fs.DurationVar(&c.maxClockSkew, "max-clock-skew", cellauthority.DefaultMaxClockSkew, "The clock skew assumed between any two clocks of a cell and central; checked, with --cell-lease-duration-max and --cell-grace, against the timing of cells' execution authority at startup.")
 	fs.Func("provider-cas", "Names of the providers' CAs, separated by commas: every cell lets in the providers of these. NAME is the tls.crt of the Secret ectobase-provider-ca-NAME in "+runtimev1alpha1.ProviderNamespace+".", func(s string) error {
 		c.providerCAs = nil
 		for _, name := range strings.Split(s, ",") {
@@ -100,17 +96,10 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 			return nil, errors.New("--migration-timeout must be at least --migration-prepare-timeout")
 		case c.drainConcurrency <= 0:
 			return nil, errors.New("--drain-concurrency must be positive")
-		case c.maxClockSkew < 0:
-			return nil, errors.New("--max-clock-skew must not be negative")
-		}
-		// A cell's execution authority must run out on every consumer before
-		// central may declare the cell lost (M2): unsafe timing fails startup.
-		if err := cellauthority.SafeTiming(c.cellLeaseDurationMax, c.cellGrace, c.maxClockSkew); err != nil {
-			return nil, fmt.Errorf("--cell-lease-duration-max, --cell-grace and --max-clock-skew: %w", err)
 		}
 		return c, nil
 	}
 }
 
 // usage is the command line, as printed when it does not parse.
-const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--cell-grace=5m] [--provider-lease-namespace=NS] [--cell-health-deadline=100s] [--cell-lease-duration-max=2m] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--drain-concurrency=1] [--max-clock-skew=2s] [--provider-cas=NAME,...]"
+const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--cell-grace=5m] [--provider-lease-namespace=NS] [--cell-health-deadline=100s] [--cell-lease-duration-max=2m] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--drain-concurrency=1] [--provider-cas=NAME,...]"

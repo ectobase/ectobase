@@ -61,25 +61,6 @@ var _ = Describe("a cell's loss marker", func() {
 		return &cell.Reconciler{Client: c, APIReader: c, CellGrace: time.Minute, Now: func() time.Time { return *now }}
 	}
 
-	It("carries the longest Lease duration central trusts, which the broker grants no longer than", func(ctx SpecContext) {
-		cc := newCell(ctx, "cell-l0")
-		register(ctx, cc, "identity-l0")
-		Eventually(func() string {
-			return leaseOf(ctx, "cell-l0").Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
-		}).Should(Equal("120"), "--cell-lease-duration-max, 2m by default, in seconds")
-
-		By("someone changing it: central puts it back")
-		Eventually(func() error {
-			l := leaseOf(ctx, "cell-l0")
-			l.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] = "3600"
-			return central.Update(ctx, l)
-		}).Should(Succeed())
-		testenv.RenewCellLease(ctx, central, "cell-l0", "identity-l0", 30, time.Now())
-		Eventually(func() string {
-			return leaseOf(ctx, "cell-l0").Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
-		}).Should(Equal("120"))
-	})
-
 	It("is written once the Lease stayed expired for the grace, and a renewal after it changes nothing", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-l1")
 		register(ctx, cc, "identity-l1")
@@ -224,9 +205,6 @@ var _ = Describe("a cell's loss marker", func() {
 		cc := newCell(ctx, name)
 		register(ctx, cc, "identity-of-"+name)
 		testenv.RenewCellLease(ctx, central, name, "identity-of-"+name, 30, time.Now())
-		Eventually(func() string {
-			return leaseOf(ctx, name).Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
-		}).ShouldNot(BeEmpty())
 		fill(ctx, name)
 		started := time.Now()
 		now := started
@@ -242,9 +220,7 @@ var _ = Describe("a cell's loss marker", func() {
 		Expect(computev1alpha1.LossID(cellOf(ctx, name))).To(Equal(id))
 		testenv.AnnotateCell(ctx, central, cc, computev1alpha1.AnnotationReadmit, id)
 		Eventually(func() string { return computev1alpha1.LossID(cellOf(ctx, name)) }).Should(BeEmpty())
-		l := leaseOf(ctx, name)
-		Expect(l.Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationCellReadmitted, id))
-		Expect(l.Annotations).To(HaveKey(computev1alpha1.AnnotationCellLeaseDurationMax))
+		Expect(leaseOf(ctx, name).Annotations).NotTo(HaveKey(computev1alpha1.AnnotationCellLost))
 		renewals()
 	},
 		Entry("a holder that leaves no room", "cell-f1", longHolder),
@@ -313,12 +289,11 @@ var _ = Describe("a cell's loss marker", func() {
 
 		mark(ctx, "cell-s7", "loss-s7", time.Now())
 		Eventually(func() string { return computev1alpha1.LossID(cellOf(ctx, "cell-s7")) }).Should(Equal("loss-s7"))
-		lost, readmitted := computev1alpha1.AnnotationCellLost, computev1alpha1.AnnotationCellReadmitted
+		lost := computev1alpha1.AnnotationCellLost
 		for what, metadata := range map[string]string{
 			"the mark":         `{"annotations":{"` + lost + `":null}}`,
 			"another loss":     `{"annotations":{"` + lost + `":"loss-x"}}`,
 			"every annotation": `{"annotations":null}`,
-			"a readmission":    `{"annotations":{"` + readmitted + `":"loss-s7"}}`,
 			"the labels":       `{"labels":null}`,
 			"the owner":        `{"ownerReferences":null}`,
 			"a finalizer":      `{"finalizers":["example.org/stays"]}`,
@@ -395,7 +370,6 @@ var _ = Describe("a cell's loss marker", func() {
 			l := leaseOf(ctx, "cell-l4")
 			g.Expect(l.Annotations).NotTo(HaveKey(computev1alpha1.AnnotationCellLost))
 			g.Expect(l.Annotations).NotTo(HaveKey(computev1alpha1.AnnotationCellLostAt))
-			g.Expect(l.Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationCellReadmitted, "loss-new"), "the broker's evidence of the readmission")
 		}).Should(Succeed())
 	})
 })

@@ -111,7 +111,6 @@ var _ = Describe("a Lost cell", func() {
 			g.Expect(lost(g)).To(BeNil())
 			l := &coordinationv1.Lease{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)}, l)).To(Succeed())
-			g.Expect(l.Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationCellReadmitted, loss))
 			g.Expect(l.Annotations).NotTo(HaveKey(computev1alpha1.AnnotationCellLost))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 	})

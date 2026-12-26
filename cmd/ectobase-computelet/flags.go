@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -59,8 +58,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", computelet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", computelet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", computelet.DefaultCallTimeout, "How long one ERI call of the instance reconciler may take.")
-	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", computelet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the computelet asks central to recover it.")
-	fs.DurationVar(&c.options.MaxClockSkew, "max-clock-skew", cellauthority.DefaultMaxClockSkew, "The clock skew assumed between this host and the cell's broker: the cell's execution authority counts as expired this long, plus a margin, before its validUntil.")
+	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", computelet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the computelet asks the cell to recover it.")
 	fs.StringVar(&c.options.LeaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the Host's Lease.")
 	fs.StringVar(&c.options.HostLockFile, "host-lock-file", computelet.DefaultHostLockFile, "The host lock's file: one computelet per host reconciles at a time.")
 	fs.StringVar(&c.options.JournalDir, "journal-dir", computelet.DefaultJournalDir, "The operation journal's directory: persistent across reboots, initialised once by `ectobase-computelet journal init`.")
@@ -77,9 +75,6 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 		}
 		if !filepath.IsAbs(c.options.PluginDir) {
 			return nil, errors.New("--plugin-dir must be an absolute path")
-		}
-		if c.options.MaxClockSkew < 0 {
-			return nil, errors.New("--max-clock-skew must not be negative")
 		}
 		if err := c.cellAPI.Check("cell-api"); err != nil {
 			return nil, err

@@ -41,10 +41,6 @@ type Heartbeat struct {
 	// Holder returns the CellIdentity UID once its registration was
 	// confirmed, and false before.
 	Holder func() (types.UID, bool)
-	// Authority, when set, records the cell's execution authority from
-	// each renewal central accepted, with the Lease central returned and
-	// the time taken just before the renewal was sent (M2).
-	Authority *Authority
 }
 
 // Start renews the Lease at once, then every Duration/4, until ctx is
@@ -75,23 +71,10 @@ func (h *Heartbeat) renew(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, h.interval())
 	defer cancel()
 	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(h.Cell)}}
-	// The authority a renewal grants runs from before it was sent: central
-	// cannot have seen it any earlier.
-	sent := time.Now()
-	seconds := durationSeconds(h.duration())
 	patch := fmt.Sprintf(`{"spec":{"holderIdentity":%q,"leaseDurationSeconds":%d,"renewTime":%q}}`,
-		holder, seconds, metav1.NewMicroTime(sent).Format(metav1.RFC3339Micro))
+		holder, durationSeconds(h.duration()), metav1.NowMicro().Format(metav1.RFC3339Micro))
 	if err := h.Kube.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "renewing the cell's heartbeat Lease", "cell", h.Cell)
-		return
-	}
-	if h.Authority == nil {
-		return
-	}
-	// The Lease as central returned it: its loss marker or readmission
-	// decides, not the request's success alone.
-	if err := h.Authority.Renewed(ctx, holder, sent, time.Duration(seconds)*time.Second, lease); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "recording the cell's execution authority", "cell", h.Cell)
 	}
 }
 

@@ -27,7 +27,7 @@ var _ = Describe("the execution of a delegated Machine follows its assignment", 
 	var cc *testenv.Cell
 	BeforeAll(func() {
 		cc = testenv.StartCell()
-		cc.GrantAuthority(context.Background())
+		cc.Identify(context.Background())
 	})
 
 	disk := func(epoch int64, name string) string { return fmt.Sprintf("web.e%d.%s", epoch, name) }

@@ -27,9 +27,6 @@ type CellIdentityStatusApplyConfiguration struct {
 	// connection confirmed the registered ComputeCell. A configured bundle
 	// none of whose anchors is pinned is an identity conflict.
 	TrustAnchors []string `json:"trustAnchors,omitempty"`
-	// Authority is the cell's execution authority, as its broker records
-	// it (see CellAuthority). Absent: the cell has none.
-	Authority *CellAuthorityApplyConfiguration `json:"authority,omitempty"`
 	// TrustConfirmed is the number of the newest bundle of CAs that every host of
 	// the cell has that can migrate live. A host that is behind it is not Ready.
 	// It never goes down, and central gets to know it only afterwards
@@ -68,14 +65,6 @@ func (b *CellIdentityStatusApplyConfiguration) WithTrustAnchors(values ...string
 	for i := range values {
 		b.TrustAnchors = append(b.TrustAnchors, values[i])
 	}
-	return b
-}
-
-// WithAuthority sets the Authority field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Authority field is set to the value of the last call.
-func (b *CellIdentityStatusApplyConfiguration) WithAuthority(value *CellAuthorityApplyConfiguration) *CellIdentityStatusApplyConfiguration {
-	b.Authority = value
 	return b
 }
 

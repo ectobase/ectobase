@@ -45,7 +45,7 @@ var _ = Describe("the contended specs' test environment", Ordered, func() {
 	)
 	BeforeAll(func() {
 		cc = testenv.StartCell(testenv.WithAPIServerReplicas(2), testenv.WithFaults())
-		cc.GrantAuthority(context.Background()) // no broker: the cell holds execution authority
+		cc.Identify(context.Background()) // no broker does it
 		Expect(cc.Replicas()).To(HaveLen(2))
 		var err error
 		r1, err = client.New(cc.Replicas()[0].AdminConfig(), client.Options{Scheme: testenv.CellScheme()})

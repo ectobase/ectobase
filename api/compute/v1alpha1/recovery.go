@@ -62,19 +62,12 @@ const (
 	// declaration of the cell's loss: a UUID, the loss ID. The
 	// CellReconciler writes it by an update conditional on the
 	// resourceVersion it saw the Lease expired at, so a renewal that
-	// commits first wins. The broker reads it in every renewal's response:
-	// it revokes the cell's execution authority and keeps it revoked.
+	// commits first wins.
 	AnnotationCellLost = "compute.ectobase.dev/lost"
 	// AnnotationCellLostAt, beside AnnotationCellLost, is when the loss was
 	// declared (RFC 3339, the controller manager's clock): diagnostics, and
 	// the Lost condition's lastTransitionTime.
 	AnnotationCellLostAt = "compute.ectobase.dev/lost-at"
-	// AnnotationCellReadmitted, on a cell's heartbeat Lease, is the loss ID
-	// central readmitted the cell from, written as it removes the loss
-	// marker. Only a renewal response that shows it for the loss the
-	// broker recorded restores the cell's execution authority: a renewal
-	// that was answered before the loss never does.
-	AnnotationCellReadmitted = "compute.ectobase.dev/readmitted"
 	// AnnotationExclusionConfirmed, on a ComputeCell, is the operator's
 	// confirmation that nothing executes in the cell any more, for the loss
 	// it names: the loss ID of the cell's current Lost. Until it names the
@@ -87,14 +80,6 @@ const (
 	// epoch is on the cell has a Fence in progress. An ID of an earlier
 	// loss does nothing.
 	AnnotationReadmit = "compute.ectobase.dev/readmit"
-	// AnnotationCellLeaseDurationMax, on a cell's heartbeat Lease, is the
-	// longest Lease duration central trusts (the controller manager's
-	// --cell-lease-duration-max), in whole seconds, which the CellReconciler
-	// keeps there. The broker reads it in every renewal's response and grants
-	// execution authority for no longer than it, whatever its own
-	// --heartbeat-duration, and for nothing while it is missing: central
-	// counts a longer Lease as only this long.
-	AnnotationCellLeaseDurationMax = "compute.ectobase.dev/lease-duration-max"
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
 	// it away from the epoch its value names, a positive integer without

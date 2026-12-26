@@ -268,7 +268,6 @@ metadata: {name: local}
 spec:
   hostGracePeriod: 2m      # > maxClockSkew; a host's Lease stays expired this long before it is Lost
   maxClockSkew: 2s         # > 0 and at most 1m
-  activationMargin: 10s    # >= 0
 ```
 
 A host that was declared Lost takes no new instance while it is Lost, and takes them
@@ -1037,8 +1036,8 @@ of a registered cell that shows no renewal by it, because another holder or none
 is in it, counts as one that was last renewed when central first saw it like that,
 for `--cell-lease-duration-max`. Only
 the operator's readmission clears it, and nothing placed on a Lost cell is
-recovered before the operator confirms its exclusion ([Execution
-authority and a cell's loss](#execution-authority-and-a-cells-loss)).
+recovered before the operator confirms its exclusion ([A cell's
+loss](#a-cells-loss)).
 
 **Lifecycle and retirement.** `spec.lifecycle` is the operator's:
 `Active ↔ Cordoned ↔ Draining → Retired`. A new cell starts `Active` or
@@ -1219,8 +1218,8 @@ It also exports `ectobase_broker_central_certificate_expiry_timestamp_seconds`
 and `ectobase_broker_central_credential_renewal{reason}`. Alert on these.
 An expired certificate stops the broker's writes: the heartbeat is no longer
 renewed, `Connected` turns False, and after `--cell-grace` the cell is
-declared Lost; its Machines wait for the operator ([Execution authority
-and a cell's loss](#execution-authority-and-a-cells-loss)). The last `RenewalFailing` or
+declared Lost; its Machines wait for the operator ([A cell's
+loss](#a-cells-loss)). The last `RenewalFailing` or
 `CredentialExpiring` stays visible in the meantime. The cell has to join again.
 
 **Central's ectobase API down.** The broker keeps going when central's
@@ -1230,85 +1229,23 @@ whose identity is already confirmed keeps renewing it, also after a
 restart, while it runs its host scheduler and hostwatch. It delivers,
 reflects and reports once central serves `runtime.ectobase.dev` and
 `compute.ectobase.dev` again. A denial (401 or 403) is retried like an
-outage for 60s only (above). Its execution authority is not renewed
-meanwhile: the cell starts nothing new once it runs out, and regains it
-without an operator once the broker has synchronized with central again.
+outage for 60s only (above). The cell goes on starting and recovering its
+Machines meanwhile.
 
-## Execution authority and a cell's loss
+## A cell's loss
 
-A cell starts new execution only while it holds **execution authority**
-from central (M2). New execution is a host binding (and the reservation
-before it), and the computelet's gated calls ([Activation needs an
-allocation](#activation-needs-an-allocation)): `CreateMachine`, `Attach`,
-`Stage`, a power-on, `PrepareMigration` and every `Promote`. Running
-guests, their observation, adoption after a restart and every cleanup
-(stop, `Detach`, `Unstage`, `DeleteMachine`, releases) never need it.
+A cell starts, moves and recovers the Machines that central assigned to it without
+asking central, also while it cannot reach it, and also once central has declared it
+lost. What each start needs lies in the cell: the epoch from the assignment's range, the
+record of what the epoch before had, and grants that the providers answered for exactly
+this epoch, host and binding ([Activation needs an
+allocation](#activation-needs-an-allocation)). The cell takes from its broker only
+assignments and places held for a move, and nothing that runs.
 
-**Delegated Machines are the exception.** Their cell starts and recovers them without
-this authority, also once central has declared the cell lost: that is what delegation
-is for. What stops them is central's Fence of their range of epochs at the providers
-([Turning on delegation](#turning-on-delegation)).
-
-**The authority.** The broker records it on the cell's `CellIdentity`,
-`status.authority`: `validUntil`, or `revokedLoss`, and a `message`. Every
-write is an update conditional on the identity's resourceVersion. The
-broker takes its clock's time `s` just before each heartbeat renewal, and
-after a renewal central accepted it sets `validUntil = s + W` (W the
-heartbeat Lease's duration, rounded down to the second, never moved back)
-when all of these hold:
-
-- the Lease central returned carries no loss marker;
-- the broker's central synchronization passed within the last two
-  renewal intervals (W/2, at most 20s): its
-  registration is confirmed by central's ectobase API, and a list of the
-  central instances placed on the cell, read uncached, leaves no cell copy
-  whose central original is gone that is not already being deleted (what
-  central retired while the cell was away is on its way out first).
-
-| Heartbeat | Central synchronization | Authority |
-|---|---|---|
-| renewed | recent | renewed |
-| failing | any | valid until it runs out |
-| renewed | failing (central's ectobase API unreachable, an asymmetric partition) | valid until it runs out |
-| loss marker on the Lease | any | revoked at once |
-
-The heartbeat itself keeps renewing in every case. A Lease central
-returns with the marker revokes the authority (`revokedLoss` = the loss
-ID, no `validUntil`); the revocation stays until a renewal's response
-shows that loss readmitted (`compute.ectobase.dev/readmitted` on the
-Lease). A renewal central answered before the loss never shows it, so a
-late response restores nothing.
-
-**Consumers.** The cell scheduler (before each reservation and each
-binding) and the computelet (before each gated call) read the
-`CellIdentity` uncached (the cell lets them `get` only `cellidentities/local`)
-and go on only while `validUntil` less
-`--max-clock-skew` (2s) and a margin of 1s is still ahead of their clock,
-and nothing revoked it. The computelet then reads the instance copy
-uncached too: a copy deleted before the authority was written is never
-activated. A refusal reports `Ready=False/AuthorityUnavailable` on the
-copy (`HostScheduled=False/AuthorityUnavailable` from the scheduler); the
-broker reflects it onto the central instance. Nothing is rejected or
-released, and the call is tried again every 5s. `validUntil` is an
-absolute time, so a restarted consumer or broker keeps it.
-
-**Timing.** Central declares a cell lost no earlier than W plus
-`--cell-grace` after it saw the last renewal, and it never sees a renewal
-before the broker sent it. The controller manager refuses to start unless
-
-    W(1+ρ) + maxClockSkew + 1s < (W + cellGrace)(1−ρ)
-
-with W its `--cell-lease-duration-max` (2m), `--cell-grace` (5m),
-`--max-clock-skew` (2s) and ρ = 100 ppm of clock drift. The clock skew
-between any two clocks of a cell and central is an **assumption**, not a
-measurement: keep the clocks synchronized (NTP), and set the same
-`--max-clock-skew` on the controller manager, the cell schedulers and the
-computelets. Central counts a Lease longer than `--cell-lease-duration-max`
-as only that long, so it publishes that bound on each cell's heartbeat
-Lease (`compute.ectobase.dev/lease-duration-max`, seconds), and the broker
-grants for no longer than it, whatever its `--heartbeat-duration`, and for
-nothing while it is missing. The e2e
-environment runs W 30s, cell grace 90s, skew 2s.
+What ends a cell's right to run a Machine is central's Fence of the whole range of
+epochs at the storage and network providers. Central gives the Machine to another cell
+only after every one of them has confirmed it. No clock takes part in that: a cell that
+comes back late, or never heard of its loss, writes nothing any more.
 
 **A Lost cell.** The CellReconciler declares a loss by writing a UUID, the
 loss ID, and the time on the cell's heartbeat Lease
@@ -1330,10 +1267,9 @@ there; see [A Lost cell](operations.md#a-lost-cell-confirming-exclusion-and-read
   (`CellLost`, at the hosts' storage addresses) and recovers. An ID of
   another loss confirms nothing.
 - `compute.ectobase.dev/readmit: <loss ID>`: the CellReconciler removes
-  the marker and records the readmission on the Lease, and clears `Lost`,
-  once no Machine whose current epoch is on the cell has a Fence in
-  progress. The broker regains the authority at its next renewal after a
-  central synchronization.
+  the marker from the Lease and clears `Lost`, once no Machine whose
+  current epoch is on the cell has a Fence in progress. Central places
+  Machines on the cell again.
 
 ## The computelet
 
@@ -1478,7 +1414,6 @@ A refused call is reported on the instance as `Ready=False`:
 | `AllocationMissing` | no record, a record of another incarnation, no entry, or an entry that differs | usually transient: the scheduler reserves before it binds. If it stays, see [Repairing an inconsistent host](operations.md#repairing-an-inconsistent-host) |
 | `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
 | `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
-| `AuthorityUnavailable` | the cell holds no valid execution authority: expired, never granted, or revoked by central's loss of the cell | wait for the broker to synchronize with central; after a loss, readmit the cell ([Execution authority and a cell's loss](#execution-authority-and-a-cells-loss)) |
 | `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the message says why, as do the Machine's `VolumesAuthorized` and `InstanceReady` ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
 
 An `Overcommitted` record, or an allocation quarantine whose entry
@@ -1778,7 +1713,7 @@ evpn withdraws the routes, but does not stop a host from sending ([The cell
 PoC](poc.md#known-limitations)).
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
-[confirmation of its exclusion](#execution-authority-and-a-cells-loss)
+[confirmation of its exclusion](#a-cells-loss)
 stands for it, and the Fence says so. The `Manual` Fence of
 `compute.ectobase.dev/recover` waits like any other for a lost host. If central
 knows of no loss, it still waits on a network without `subject-fencing`, with
@@ -1945,9 +1880,8 @@ section lists all it takes; the details are behind the links.
   which providers serve it (`status.servingProviders`), and central places a delegated
   Machine only where all of its own do.
 
-**What does not stop a cell any more.** For its delegated Machines a cell needs no
-[execution authority](#execution-authority-and-a-cells-loss). The loss of the
-cell does not stop it from starting and recovering them. `spec.revoked` on its
+**What does not stop a cell.** The [loss of the cell](#a-cells-loss) does not stop it
+from starting and recovering its Machines. `spec.revoked` on its
 ComputeCell does: it closes central's API to the cell and ends the providers'
 connections to it. The cell gets no volume and no interface any more, so it starts
 nothing new that needs one. What runs there ends when central has fenced its epochs at

@@ -14,7 +14,7 @@ import (
 func validCellConfiguration() *CellConfiguration {
 	return &CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: CellConfigurationName}, Spec: CellConfigurationSpec{
 		HostGracePeriod: metav1.Duration{Duration: 2 * time.Minute},
-		MaxClockSkew:    metav1.Duration{Duration: 2 * time.Second}, ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
+		MaxClockSkew:    metav1.Duration{Duration: 2 * time.Second},
 	}}
 }
 
@@ -24,16 +24,15 @@ func TestCellConfigurationValidation(t *testing.T) {
 		t.Fatal(errs)
 	}
 	edge := validCellConfiguration()
-	edge.Spec.MaxClockSkew.Duration, edge.Spec.ActivationMargin.Duration = time.Minute, 0
+	edge.Spec.MaxClockSkew.Duration = time.Minute
 	if errs := edge.Validate(ctx); len(errs) > 0 {
 		t.Fatalf("a skew of exactly 1m and no margin: %v", errs)
 	}
 	for name, spoil := range map[string]func(*CellConfiguration){
-		"not local":       func(c *CellConfiguration) { c.Name = "other" },
-		"no grace":        func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = 0 },
-		"no skew":         func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 0 },
-		"skew over 1m":    func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 61 * time.Second },
-		"negative margin": func(c *CellConfiguration) { c.Spec.ActivationMargin.Duration = -time.Second },
+		"not local":    func(c *CellConfiguration) { c.Name = "other" },
+		"no grace":     func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = 0 },
+		"no skew":      func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 0 },
+		"skew over 1m": func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 61 * time.Second },
 		// A loss is decided by another clock than the one that renews the
 		// Lease: the grace period must outlast their skew.
 		"grace at the skew":          func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },

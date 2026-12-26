@@ -81,9 +81,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	scheme := testenv.Scheme()
 	c, cell := testenv.StartCellClient(scheme)
 	pool, cellEnv = c, cell
-	// The suite runs no broker: the cell holds execution authority
-	// throughout, but where a spec takes it away.
-	cell.GrantAuthority(ctx)
 	standIn, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

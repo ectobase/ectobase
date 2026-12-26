@@ -38,7 +38,9 @@ its broker is synchronized with central, gates every binding and
 activation in the cell; central declares a cell's loss by a marker on its
 heartbeat Lease; a Lost cell's Machines wait for the operator's
 confirmation of that loss, and its readmission is explicit. The
-end-to-end suite demonstrates it (CentralLoss, CellDisconnect).
+end-to-end suite demonstrates it (CentralLoss, CellDisconnect). The
+execution authority is gone since: a cell runs its Machines itself, and
+the providers' fences end its right to.
 
 ## M3: cell assignment and delivery boundary (done)
 

@@ -20,9 +20,9 @@ const CellConfigurationName = runtimeapi.CellConfigurationName
 // CellConfiguration is a cell's one configuration (cell-controllers spec
 // §5.5): the cluster-scoped singleton "local", written only by a cell
 // admin (the installer creates it), read by the broker, the cell
-// scheduler, the cell controller manager and (maxClockSkew,
-// activationMargin) the computelets. No process defaults it: a process
-// that finds none does not reconcile. Only a cell serves it.
+// scheduler, the cell controller manager and (maxClockSkew) the
+// cell-apiserver. No process defaults it: a process that finds none does
+// not reconcile. Only a cell serves it.
 type CellConfiguration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -48,9 +48,6 @@ type CellConfigurationSpec struct {
 	// MaxClockSkew is the pairwise bound between the clocks of the cell's
 	// processes, at most a minute.
 	MaxClockSkew metav1.Duration `json:"maxClockSkew"`
-	// ActivationMargin is the least remaining authority an activating
-	// operation needs.
-	ActivationMargin metav1.Duration `json:"activationMargin"`
 	// Restore, while present, marks a restore of the cell's etcd in
 	// progress (cell allocation and fencing design §4.17): every
 	// HostAllocation created meanwhile carries restorePending.

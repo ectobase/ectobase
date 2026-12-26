@@ -17,9 +17,9 @@ import (
 // CellConfiguration is a cell's one configuration (cell-controllers spec
 // §5.5): the cluster-scoped singleton "local", written only by a cell
 // admin (the installer creates it), read by the broker, the cell
-// scheduler, the cell controller manager and (maxClockSkew,
-// activationMargin) the computelets. No process defaults it: a process
-// that finds none does not reconcile. Only a cell serves it.
+// scheduler, the cell controller manager and (maxClockSkew) the
+// cell-apiserver. No process defaults it: a process that finds none does
+// not reconcile. Only a cell serves it.
 type CellConfigurationApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`

@@ -128,7 +128,6 @@ func (h *harness) noRoomFor(id string) {
 func TestAHostWithoutRoomForADiskGivesTheMachineBack(t *testing.T) {
 	h := newHarness(t, boundInstance(anExecution, withVolumes("root", "data")), boundGrant(withFinalizer, ofExecution),
 		volumeGrant("root", itsVolume), volumeGrant("data", itsVolume))
-	h.setAuthority(nil)
 	h.signs()
 	h.noRoomFor("g-data.8")
 

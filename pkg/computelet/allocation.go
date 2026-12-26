@@ -29,21 +29,20 @@ type allocation struct {
 	record  *runtimev1alpha1.HostAllocation
 	// host is the Host as read, its inventory with it (nil: none).
 	host *runtimev1alpha1.Host
-	// authority is why the cell's execution authority does not admit the
-	// operation ("" when it does; see readAuthority).
-	authority string
+	// over is why nothing is started for the instance any more ("" if it may be;
+	// see overNow).
+	over string
 }
 
-// readAllocation reads the host's Host and record uncached, and the cell's
-// execution authority for inst (readAuthority). A Host that is absent has
-// no UID: no copy is its own.
+// readAllocation reads the host's Host and record uncached, and whether inst
+// is still there (overNow). A Host that is absent has no UID: no copy is its own.
 func (r *instanceReconciler) readAllocation(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (allocation, error) {
 	var a allocation
-	why, err := r.readAuthority(ctx, inst)
+	why, err := r.overNow(ctx, inst)
 	if err != nil {
 		return a, err
 	}
-	a.authority = why
+	a.over = why
 	host := &runtimev1alpha1.Host{}
 	switch err := r.reader.Get(ctx, client.ObjectKey{Name: r.host}, host); {
 	case apierrors.IsNotFound(err):
@@ -63,22 +62,12 @@ func (r *instanceReconciler) readAllocation(ctx context.Context, inst *runtimev1
 	return a, nil
 }
 
-// readAuthority says why the cell's execution authority does not admit a
-// gated operation on inst now, "" when it does (M2): the CellIdentity's
-// authority, read past the cache, must be valid by this host's clock
-// (cellauthority.Gate), and then inst, read past the cache too, must still
-// be the copy the pass works on (its UID) and not be deleted. A copy the
-// broker deleted before it renewed the authority is thus never activated
-// under that authority, whatever the cache still shows. For an execution the
-// CellIdentity is not asked: central delegated its Machine to the cell, and
-// its grants are the evidence (see authorizeStart).
-func (r *instanceReconciler) readAuthority(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (string, error) {
-	if !isExecution(inst) {
-		why, err := r.authority.Check(ctx)
-		if err != nil || why != "" {
-			return why, err
-		}
-	}
+// overNow says why nothing is started for inst any more, "" if it may be: inst, read
+// past the cache, must still be the one the pass works on (its UID) and not be
+// deleted. The cell takes an execution from a host by deleting it, so a deleted one
+// is never started, whatever the cache still shows. What may start it is asked
+// elsewhere: its grants (see authorizeStart).
+func (r *instanceReconciler) overNow(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (string, error) {
 	live := &runtimev1alpha1.MachineInstance{}
 	switch err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), live); {
 	case apierrors.IsNotFound(err):
@@ -219,8 +208,8 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     inventory of its incarnation reports no foreign machine: none of
 //     them gains a bypass;
 //   - only for an Active copy's or an execution's Attach, Stage, CreateMachine
-//     or power-on: a migration target's calls have their attempt's
-//     authority, and wait;
+//     or power-on: a migration target's calls belong to their attempt,
+//     and wait;
 //   - every other check (the entry, its epoch, the slot, Overcommitted)
 //     still applies: a repeat that may create what is absent is an
 //     activation;
@@ -232,10 +221,10 @@ func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, if
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
 	}
-	// Nothing new executes without the cell's execution authority (M2),
-	// whatever the allocation admits: not even a repeat.
-	if a.authority != "" {
-		return false, refuse(runtimev1alpha1.ReasonAuthorityUnavailable, "%s", a.authority)
+	// Nothing is started for an instance that is over, whatever the allocation
+	// admits: not even a repeat.
+	if a.over != "" {
+		return false, refuse(runtimev1alpha1.ReasonReleasing, "%s", a.over)
 	}
 	rec := a.record
 	if rec != nil && rec.Spec.HostUID == a.hostUID && a.hostUID != "" {
@@ -348,12 +337,12 @@ func (g *gate) check(ctx context.Context, op gatedOp, iface, plugin string) (con
 		}
 		g.a, g.read = a, true
 	} else {
-		// The authority is read anew before every operation, not once a pass.
-		why, err := g.r.readAuthority(ctx, g.inst)
+		// Whether it is over is read anew before every operation, not once a pass.
+		why, err := g.r.overNow(ctx, g.inst)
 		if err != nil {
 			return ctx, err
 		}
-		g.a.authority = why
+		g.a.over = why
 	}
 	retryOnly, refusal := g.a.decide(g.inst, op, iface, plugin)
 	if refusal != nil {

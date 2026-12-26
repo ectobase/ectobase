@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/progress"
@@ -43,10 +42,6 @@ type Options struct {
 	// binding the cell answered 2xx, with StepReserve or StepBind: the
 	// cellfaults build's crash hook (a test seam; nil in production).
 	AfterWrite func(step string)
-	// MaxClockSkew is the clock skew assumed between the scheduler and the
-	// broker, by which the cell's execution authority counts as expired
-	// early; zero means cellauthority.DefaultMaxClockSkew.
-	MaxClockSkew time.Duration
 }
 
 // Assemble adds to mgr, the cell scheduler's manager on the cell
@@ -93,7 +88,6 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		Classified:     sweep.Classified,
 		Records:        records,
 		AfterWrite:     o.AfterWrite,
-		Authority:      cellauthority.Gate{Reader: reader, MaxClockSkew: o.MaxClockSkew},
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the host scheduler: %w", err)
 	}

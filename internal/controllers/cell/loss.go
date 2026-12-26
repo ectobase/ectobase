@@ -6,7 +6,6 @@ package cell
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -214,10 +213,8 @@ func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease, 
 }
 
 // readmit removes the loss marker id from the Lease (as read past the
-// cache), and records the readmission of that loss
-// (AnnotationCellReadmitted), by an update conditional on the
-// resourceVersion read: false when the Lease was written since, or no
-// longer carries id.
+// cache), by an update conditional on the resourceVersion read: false when
+// the Lease was written since, or no longer carries id.
 func (r *Reconciler) readmit(ctx context.Context, lease *coordinationv1.Lease, id string) (bool, error) {
 	fresh, err := r.freshLease(ctx, lease)
 	if err != nil || fresh == nil || fresh.Annotations[computev1alpha1.AnnotationCellLost] != id {
@@ -225,7 +222,6 @@ func (r *Reconciler) readmit(ctx context.Context, lease *coordinationv1.Lease, i
 	}
 	delete(fresh.Annotations, computev1alpha1.AnnotationCellLost)
 	delete(fresh.Annotations, computev1alpha1.AnnotationCellLostAt)
-	fresh.Annotations[computev1alpha1.AnnotationCellReadmitted] = id
 	switch err := r.writeLease(ctx, fresh); {
 	case err == nil:
 		return true, nil
@@ -239,10 +235,9 @@ func (r *Reconciler) readmit(ctx context.Context, lease *coordinationv1.Lease, i
 // readmissionBlocked says why the cell cc may not be readmitted yet, "" if
 // it may: a Machine whose current epoch is on cc (its instance's cellRef,
 // by name and UID) has a Fence of that epoch, so its recovery is in
-// progress (fencing, or fenced and waiting to advance). A readmitted cell
-// regains its execution authority, and that epoch's copy is not obsolete
-// before the Machine moved past it: it could run again beside its
-// recovery. Read past the cache.
+// progress (fencing, or fenced and waiting to advance). The Fence was made
+// for a lost cell, and what is lost is not back before it is over. Read past
+// the cache.
 func (r *Reconciler) readmissionBlocked(ctx context.Context, cc *computev1alpha1.ComputeCell) (string, error) {
 	fences := &runtimev1alpha1.FenceList{}
 	if err := r.APIReader.List(ctx, fences); err != nil {
@@ -272,31 +267,4 @@ func (r *Reconciler) readmissionBlocked(ctx context.Context, cc *computev1alpha1
 		}
 	}
 	return "", nil
-}
-
-// publishLeaseDurationMax keeps the longest Lease duration central trusts
-// on the cell's heartbeat Lease (AnnotationCellLeaseDurationMax), so the
-// broker never grants execution authority for longer than central counts
-// the Lease. It updates the Lease as read past the cache, conditionally on
-// its resourceVersion; a conflict (a renewal) is retried on the next pass.
-func (r *Reconciler) publishLeaseDurationMax(ctx context.Context, lease *coordinationv1.Lease) error {
-	want := strconv.FormatInt(int64(r.leaseDurationMax()/time.Second), 10)
-	if lease == nil || lease.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] == want {
-		return nil
-	}
-	fresh, err := r.freshLease(ctx, lease)
-	if err != nil || fresh == nil || fresh.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] == want {
-		return err
-	}
-	if fresh.Annotations == nil {
-		fresh.Annotations = map[string]string{}
-	}
-	fresh.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] = want
-	if err := r.writeLease(ctx, fresh); err != nil {
-		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-			return nil // the change behind it is an event of the Lease: the next pass tries again
-		}
-		return fmt.Errorf("publishing the longest trusted Lease duration on %s: %w", lease.Name, err)
-	}
-	return nil
 }

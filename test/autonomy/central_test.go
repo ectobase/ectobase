@@ -159,7 +159,7 @@ func (c *centralPlane) startControllers() {
 	GinkgoHelper()
 	cmd := exec.Command(c.bin.controllers,
 		"--leader-elect=false", "--metrics-bind-address=0", "--health-probe-bind-address=0",
-		"--cell-lease-duration-max="+cellLease.String(), "--cell-grace="+cellGrace.String(), "--max-clock-skew="+maxClockSkew.String(),
+		"--cell-lease-duration-max="+cellLease.String(), "--cell-grace="+cellGrace.String(),
 		"--cell-health-deadline=10s", "--advance-backoff=2s", "--max-advance-backoff=10s")
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+c.kubeconfig)
 	var err error

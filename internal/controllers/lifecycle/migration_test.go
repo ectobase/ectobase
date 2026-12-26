@@ -928,7 +928,7 @@ func TestTargetNoFit(t *testing.T) {
 		{"no host", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonNoFit, metav1.ConditionFalse), "why"},
 		{"every host rejected it", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonRejected, metav1.ConditionFalse), "why"},
 		{"no host with its provider", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonProviderIneligible, metav1.ConditionFalse), "why"},
-		{"a cell without authority", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable, metav1.ConditionFalse), ""},
+		{"a cell that is being restored", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonAllocationQuarantined, metav1.ConditionFalse), ""},
 		{"no cell at first, one now", target(cellA, "", scheduled, runtimev1alpha1.ReasonUnschedulable, metav1.ConditionFalse), ""},
 		{"placed", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonHostScheduled, metav1.ConditionTrue), ""},
 		{"on its host", target(cellA, "host-2", hostScheduled, runtimev1alpha1.ReasonNoFit, metav1.ConditionFalse), ""},

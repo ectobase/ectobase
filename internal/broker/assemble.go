@@ -68,11 +68,6 @@ type Config struct {
 	// TrustPatience is how long a new bundle waits for each host of the cell to
 	// have it; zero means DefaultTrustPatience.
 	TrustPatience time.Duration
-	// SyncCheckInterval paces the central synchronization check that
-	// execution authority waits for; zero means the heartbeat's renewal
-	// interval (a quarter of its duration), at most
-	// DefaultSyncCheckInterval.
-	SyncCheckInterval time.Duration
 	// DisableHealthReports runs no health reporter: a test seam for a
 	// broker that renews its heartbeat but cannot report.
 	DisableHealthReports bool
@@ -131,14 +126,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 			return nil, err
 		}
 	}
-	// The cell's execution authority (M2): renewed with the heartbeat while
-	// central synchronization is complete and recent.
-	syncCheck := &SyncCheck{Central: central, Cell: local, CellName: c.Cell, Confirmed: loop.Confirmed, Interval: c.syncCheckInterval()}
-	if err := mgr.Add(syncCheck); err != nil {
-		return nil, err
-	}
-	if err := mgr.Add(&Heartbeat{Kube: central, Cell: c.Cell, Duration: c.HeartbeatDuration, Holder: loop.Holder,
-		Authority: &Authority{Cell: local, Synced: syncCheck.Synced}}); err != nil {
+	if err := mgr.Add(&Heartbeat{Kube: central, Cell: c.Cell, Duration: c.HeartbeatDuration, Holder: loop.Holder}); err != nil {
 		return nil, err
 	}
 	// The copies whose delivery the cell refuses (B-frozen): reported on the
@@ -355,14 +343,4 @@ func (l *RegistrationLoop) State() (RegistrationState, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.state, l.err
-}
-
-// syncCheckInterval is SyncCheckInterval, or the heartbeat's renewal
-// interval, at most DefaultSyncCheckInterval: a renewal then finds a
-// synchronization at most two intervals old (SyncCheck.MaxAge).
-func (c Config) syncCheckInterval() time.Duration {
-	if c.SyncCheckInterval > 0 {
-		return c.SyncCheckInterval
-	}
-	return min((&Heartbeat{Duration: c.HeartbeatDuration}).interval(), DefaultSyncCheckInterval)
 }

@@ -32,7 +32,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
@@ -179,8 +178,7 @@ func writeToStatus(name string) func(*http.Request) bool {
 func startSplitCell(ctx context.Context, failoverCell string, hostNames []string, opts ...testenv.CellOption) (*testenv.Cell, client.WithWatch) {
 	GinkgoHelper()
 	c, cellEnv := testenv.StartCellClient(scheme, append([]testenv.CellOption{testenv.WithFaults()}, opts...)...)
-	// No broker runs for it: the cell holds execution authority throughout.
-	cellEnv.GrantAuthority(ctx)
+	cellEnv.Identify(ctx) // no broker does it
 	testenv.SetCellConfiguration(ctx, c, cellConfiguration())
 	admin, err := client.NewWithWatch(cellEnv.AdminConfig(), client.Options{Scheme: scheme})
 	Expect(err).NotTo(HaveOccurred())
@@ -745,8 +743,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		guestRunsOn(m)
 	})
 
-	// The cell needs nobody for it: central is down, and what it last granted the cell has
-	// run out as well.
+	// The cell needs nobody for it: central is down.
 	It("empties a drained host and keeps it free while central is down (§8)", func() {
 		expectPlaceable()
 		m := createMachine(ns.Name, "drained", "small", goldenOnly)
@@ -765,16 +762,6 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Eventually(func() error {
 			return central.Get(ctx, client.ObjectKey{Name: goldenName}, &computev1alpha1.ComputeCell{})
 		}).Should(Satisfy(apierrors.IsServiceUnavailable))
-
-		By("the authority that central granted the cell running out (M2)")
-		// The broker renews it until its last synchronization is too old, and what
-		// it granted last runs on.
-		gate := cellauthority.Gate{Reader: golden, MaxClockSkew: cellConfiguration().MaxClockSkew.Duration}
-		Eventually(func(g Gomega) {
-			why, err := gate.Check(ctx)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(why).NotTo(BeEmpty(), "the cell still holds execution authority")
-		}).WithTimeout(6 * cellLease).Should(Succeed())
 
 		By("a cell admin drains " + drained.name + ": the cell moves the guest to its other host")
 		setDrain(drained, true)

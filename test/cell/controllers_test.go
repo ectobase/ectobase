@@ -45,16 +45,16 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		manager = clientFor(cell.Fenced(context.Background(), cell.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	})
 
-	// deliver has the broker deliver the unbound instance copy ns/name and
-	// its network grant copy, and the cell scheduler bind both to host, as
-	// they do; the host's computelet then holds both.
+	// deliver has the admin make the unbound instance ns/name, as the broker makes
+	// none that runs, the broker its network grant copy, and the cell scheduler
+	// bind both to host; the host's computelet then holds both.
 	deliver := func(ctx context.Context, ns, name, host string) (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
 				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}}}}
-		Expect(broker.Create(ctx, inst, client.FieldOwner("ectobase-broker"))).To(Succeed())
+		Expect(admin.Create(ctx, inst, client.FieldOwner("ectobase-broker"))).To(Succeed())
 		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
@@ -99,8 +99,8 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		By("the broker delivering a bound instance copy, even under the host scheduler's field manager")
 		bound := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bound.e1",
 			Labels: map[string]string{runtimev1alpha1.LabelHost: h}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
-				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "bound"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{}, Class: runtimev1alpha1.InstanceClass{Name: "small"},
 				HostRef: &runtimev1alpha1.HostReference{Name: h, UID: "host-uid", Generation: "x"}}}
 		err := broker.Create(ctx, bound, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))
 		Expect(refusedByAdmission(err)).To(BeTrue(), "a bound copy: %v", err)
