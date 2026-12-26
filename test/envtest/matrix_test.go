@@ -504,6 +504,8 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(resp.GetMachine().GetPower()).To(Equal(machinev1alpha1.Power_POWER_ON))
 		}).Should(Succeed())
+		// Central may show the Machine as stopped only after its host has it on again.
+		Eventually(undisturbed).WithPolling(100 * time.Millisecond).MustPassRepeatedly(20).Should(Succeed())
 		hold(waiting)
 
 		By("the plugin back: the refused Machines run")
