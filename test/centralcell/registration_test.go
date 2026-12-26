@@ -7,9 +7,12 @@ import (
 	"context"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -110,8 +113,8 @@ var _ = Describe("registration", func() {
 		}
 		Consistently(noIdentity).WithTimeout(3 * time.Second).Should(BeTrue())
 
-		By("placing an instance on the cell: the registered cell gets it, the second nothing")
-		inst := placedOn(ctx, liveRef(ctx, cell), uniq("reg"))
+		By("holding a place in the cell: the registered cell gets it, the second nothing")
+		inst := placeOn(ctx, liveRef(ctx, cell), uniq("reg"))
 		Eventually(localFirst.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
 			WithTimeout(30 * time.Second).Should(Succeed())
 		Consistently(func() bool {
@@ -199,7 +202,7 @@ var _ = Describe("registration", func() {
 			g.Expect(identityOf(g, localClient).Status.Registration).To(Equal(runtimev1alpha1.CellRegistrationRegistered))
 		}).WithTimeout(30 * time.Second).Should(Succeed())
 
-		// reflect sets the cell copy's Ready to reason; reflected reports
+		// reflect sets HostScheduled of the cell's copy to reason; reflected reports
 		// whether central's instance carries it.
 		reflect := func(inst *runtimev1alpha1.MachineInstance, reason string) {
 			Eventually(func() error {
@@ -207,7 +210,7 @@ var _ = Describe("registration", func() {
 				if err := localClient.Get(ctx, client.ObjectKeyFromObject(inst), cp); err != nil {
 					return err
 				}
-				meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "a spec", ObservedGeneration: cp.Generation})
+				meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: reason, Message: "a spec", ObservedGeneration: cp.Generation})
 				return localClient.Status().Update(ctx, cp)
 			}).Should(Succeed())
 		}
@@ -215,13 +218,13 @@ var _ = Describe("registration", func() {
 			return func(g Gomega) bool {
 				cur := &runtimev1alpha1.MachineInstance{}
 				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(inst), cur)).To(Succeed())
-				c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionReady)
+				c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 				return c != nil && c.Reason == reason
 			}
 		}
 
 		By("delivering and reflecting while the registration holds")
-		inst := placedOn(ctx, liveRef(ctx, cell), uniq(base))
+		inst := placeOn(ctx, liveRef(ctx, cell), uniq(base))
 		Eventually(localClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
 			WithTimeout(30 * time.Second).Should(Succeed())
 		reflect(inst, "BeforeTheLoss")
@@ -235,7 +238,7 @@ var _ = Describe("registration", func() {
 		Expect(b.Err()).To(MatchError(want))
 
 		By("nothing is delivered or reflected any more")
-		later := placedOn(ctx, liveRef(ctx, cell), uniq(base))
+		later := placeOn(ctx, liveRef(ctx, cell), uniq(base))
 		reflect(inst, "AfterTheLoss")
 		Consistently(func(g Gomega) {
 			g.Expect(apierrors.IsNotFound(localClient.Get(ctx, client.ObjectKeyFromObject(later), &runtimev1alpha1.MachineInstance{}))).To(BeTrue(), "delivered")
@@ -282,4 +285,21 @@ func createCell(ctx context.Context, name string, hostRanges ...string) {
 	DeferCleanup(func(ctx context.Context) {
 		_ = central.Delete(ctx, cell)
 	})
+}
+
+// placeOn creates the instance that holds a place for machine in the cell ref: what the
+// broker delivers and reflects without any grant. It is of no Machine, so no controller of
+// central writes to it.
+func placeOn(ctx context.Context, ref *runtimev1alpha1.CellObjectReference, machine string) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	inst := &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: machine + ".e1", Labels: map[string]string{runtimev1alpha1.LabelCell: ref.Name}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: machine, UID: types.UID("m-" + machine)}, Epoch: 1,
+			Role: runtimev1alpha1.RoleReservation, Reservation: &runtimev1alpha1.InstanceReservation{},
+			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")}},
+			CellRef: ref},
+	}
+	Expect(central.Create(ctx, inst)).To(Succeed())
+	return inst
 }
