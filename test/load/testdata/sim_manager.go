@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 
 	"github.com/ectobase/ectobase/internal/harness"
@@ -16,6 +17,8 @@ import (
 // controllers are cmd/ectobase-controller-manager in a process of its own, with the flags'
 // defaults, so that its CPU, memory and /metrics are those of central's controllers alone.
 func (c *central) startManagerProcess() bool {
+	limitDir = filepath.Dir(c.kubeconfig)
+	serveLimits()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	succeed(err)
 	metrics := l.Addr().String()

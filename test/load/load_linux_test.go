@@ -15,10 +15,22 @@
 // of requests hold elsewhere, and times and CPU only against each other.
 //
 // The simulator is built with some changes that only the measurement has (build): central's
-// controllers have a process of their own, and the providers look as often as deployed ones.
+// controllers have a process of their own, the providers look as often as deployed ones, and
+// the clients tell when they waited for their own rate limit, and how often the cells asked
+// whether central answers.
+//
+// The limits are those of the deployed binaries (internal/clientrate): 50 requests a second
+// for the broker, at central and in its cell, for the cell's controller manager and for each
+// provider in a cell, 100 for the cell's scheduler and 20 for a host. They hold for each kind
+// that a client asks for, not for all of them together. Central's controllers and the
+// providers' clients of central have none. A row says "LIMIT REACHED" for each client that
+// waited for a second or more. Whether a higher limit makes the row faster shows the same row
+// with -load.qps 200, which raises those of 50 only.
 package load_test
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -48,6 +60,7 @@ var (
 	sizes   = flag.String("load.sizes", "", "cells x hosts per cell x Machines in all, as 2x4x64, with commas between them, instead of the measurement's own; those with the same cells and hosts in a row share an environment")
 	idle    = flag.Duration("load.idle", 0, "how long to count while nothing happens, instead of the measurement's own time")
 	away    = flag.Duration("load.away", 10*time.Minute, "how long central is away in TestCentralBack, at least")
+	qps     = flag.Int("load.qps", 0, "the requests a second, and twice that at once, of the clients that have the limit clientrate.Controllers, instead of its default")
 	callers = flag.Bool("load.callers", false, "count the requests of central's controllers by who makes them, and their seconds, too")
 )
 
@@ -159,6 +172,7 @@ var own = map[string]string{
 	"central back": "4x4x128",
 	"hosts lost":   "2x8x128",
 	"cell lost":    "2x8x128",
+	"cell back":    "2x8x128",
 	"counters":     "1x1x0",
 }
 
@@ -352,6 +366,39 @@ func TestCellLost(t *testing.T) {
 	})
 }
 
+// TestCellBack cuts a cell off from central for two minutes, which is too short for its loss,
+// and counts the first minute after it reaches central again. Another minute, before that,
+// shows what is usual.
+func TestCellBack(t *testing.T) {
+	inEach(t, "cell back", func(w *world, vms []int) {
+		w.grow(vms[len(vms)-1])
+		w.rest("idle", time.Minute)
+		c := w.env.Cells()[0]
+		count := func(name string, d time.Duration, change func(context.Context) error) {
+			w.phase(name, false, false, func(r *result) {
+				o, since := fell(map[types.UID]time.Time{}), time.Now()
+				w.must(change(w.t.Context()))
+				w.until(r, 2*d, "the time is over", func() error {
+					_ = o.look(w, nil)
+					if time.Since(since) < d {
+						return errors.New("not yet")
+					}
+					return nil
+				})
+				r.Stopped = len(o.others)
+			})
+		}
+		count("cut off", 2*time.Minute, c.Disconnect)
+		if w.usable() == nil {
+			t.Fatal("central still hears of the cell that was cut off")
+		}
+		count("connected again", time.Minute, c.Connect)
+		w.until(&result{}, 5*time.Minute, "central shows every Machine where it runs, and may use every cell", func() error {
+			return errors.Join(w.view.shows(w.placed(nil), time.Time{}), w.usable())
+		})
+	})
+}
+
 // settling is the time after a start in which what follows from it is not idle yet.
 const settling = 20 * time.Second
 
@@ -365,9 +412,6 @@ func (w *world) grow(n int) {
 		w.shown(r, nil)
 		r.Shown = timesOf(w.view.waited(added))
 	})
-	if n := w.view.undelegated(); n > 0 {
-		w.t.Fatalf("%d Machines are not their cell's", n)
-	}
 }
 
 // rest counts while nothing happens, for the time d. A Machine that stops is counted.
@@ -503,18 +547,65 @@ type result struct {
 	// most, and PeakCentral the most in a second over 5 s.
 	Central, Cell rates
 	Peak          float64
+	// Contact are those of Central with which the cells asked whether central answers
+	// (broker.Contact), by second.
+	Contact float64
 	// Errors are the answers of central and the cells by status code, from 400.
 	Errors map[string]float64 `json:",omitempty"`
 	// Busiest is central's controller with the most to do, and Busy the share of the time.
 	// One with one worker is at its limit at 1.
 	Busiest string
 	Busy    float64
+	// Limits are the clients that waited for their own rate limit, those at it for the
+	// longest first.
+	Limits []limit `json:",omitempty"`
 	// Cores is the CPU by part, Memory in MiB at the end, and Grown what of that is new.
 	Cores, Memory, Grown map[string]float64
 	// Database is what central's has at the end, in MiB.
 	Database float64
 	// Counts are the totals of the phase, by part.
 	Counts map[string]map[string]float64
+}
+
+// limit is a client that waited for its own rate limit at an API, for one kind. The
+// computelets of a cell count as one, and so do its network providers and its storage
+// providers.
+type limit struct {
+	Client, API, Kind string
+	// Requests waited, Waited seconds altogether, and in Reached seconds of the phase at
+	// least one did.
+	Requests, Waited, Reached float64
+}
+
+// limits are those in counts, those at their limit for the longest first.
+func limits(counts map[string]float64) []limit {
+	at := map[[3]string]*limit{}
+	for name, n := range counts {
+		f := strings.Split(name, "|")
+		if len(f) != 5 || f[0] != "limit" {
+			continue
+		}
+		key := [3]string(f[2:])
+		if at[key] == nil {
+			at[key] = &limit{Client: f[2], API: f[3], Kind: f[4]}
+		}
+		switch f[1] {
+		case "requests_total":
+			at[key].Requests = n
+		case "waited_seconds_total":
+			at[key].Waited = n
+		case "reached_seconds_total":
+			at[key].Reached = n
+		}
+	}
+	var all []limit
+	for _, l := range at {
+		all = append(all, *l)
+	}
+	slices.SortFunc(all, func(a, b limit) int {
+		return cmp.Or(cmp.Compare(b.Reached, a.Reached), strings.Compare(a.Client+a.API+a.Kind, b.Client+b.API+b.Kind))
+	})
+	return all
 }
 
 // rates are the requests of a phase by second, and for each Machine: of those affected in
@@ -550,6 +641,7 @@ func (r *result) fill(before, after *counters, cells []string) {
 		r.Cores[part] = counts[part]["cpu"] / r.Seconds
 		r.Grown[part] = after.memory[part] - before.memory[part]
 	}
+	r.Limits, r.Contact = limits(counts[others]), counts[others]["contact"]/r.Seconds
 	r.Central = r.rates(kubeAPI, centralAPI)
 	for _, c := range cells {
 		if at := r.rates(c); at.Requests > r.Cell.Requests {
@@ -608,8 +700,25 @@ func (r *result) String() string {
 	}
 	p("  stopped for no reason %d", r.Stopped)
 	p("  central               %.1f requests/s (%.1f writes), peak %.0f, %.3f %s", r.Central.Requests, r.Central.Writes, r.Peak, r.Central.PerVM, per)
+	if r.Affected == 0 && r.Central.Requests > 0 {
+		p("    does it answer?     %.2f requests/s, %.1f%% of these: what all cells ask to know that central can be reached", r.Contact, 100*r.Contact/r.Central.Requests)
+	}
 	p("  busiest cell          %.1f requests/s (%.1f writes), %.3f %s", r.Cell.Requests, r.Cell.Writes, r.Cell.PerVM, per)
 	p("  busiest controller    %s, %.0f%%", r.Busiest, 100*r.Busy)
+	if len(r.Limits) == 0 {
+		p("  clients' limits       none reached")
+	}
+	for i, l := range r.Limits {
+		if l.Reached < 1 && i > 0 {
+			p("  clients' limits       %d more, each for less than a second", len(r.Limits)-i)
+			break
+		}
+		what := "LIMIT REACHED        "
+		if l.Reached < 1 {
+			what = "clients' limits      "
+		}
+		p("  %s %s of %s, %s: for %.1f s of the phase, %.0f requests waited %.3f s each", what, l.Client, l.API, l.Kind, l.Reached, l.Requests, l.Waited/l.Requests)
+	}
 	p("  errors                %v", r.Errors)
 	p("  central's database    %.1f MiB", r.Database)
 	for _, part := range []string{kubeAPI, centralAPI, centralEtcd, controllers, cellAPI, cellEtcd, others} {

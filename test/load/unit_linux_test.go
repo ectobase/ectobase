@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func TestResult(t *testing.T) {
 	after := &counters{at: at.Add(10 * time.Second), pids: map[string][]int{centralAPI: {9}, cellAPI: {2}, controllers: {3}},
 		total: map[string]map[string]float64{
 			centralAPI: {"reads": 60, "writes": 20, "cpu": 20, "code 429": 3}, cellAPI: {"writes": 40, "code 409": 5}, "cell-1": {"writes": 11}, "cell-2": {"writes": 29},
-			controllers: {"busy instance": 9, "busy scheduler": 2}},
+			controllers: {"busy instance": 9, "busy scheduler": 2}, others: {"contact": 2}},
 		memory: map[string]float64{centralAPI: 130}, dbSize: 2}
 	r := &result{Affected: 4, VMs: 8}
 	r.fill(before, after, []string{"cell-1", "cell-2"})
@@ -97,6 +98,31 @@ func TestResult(t *testing.T) {
 	idle.fill(before, after, nil)
 	if idle.Central.PerVM != 1 {
 		t.Errorf("at rest: %v requests for each Machine and second, want 1", idle.Central.PerVM)
+	}
+	if s := idle.String(); !strings.Contains(s, "0.20 requests/s, 2.5% of these") {
+		t.Errorf("at rest: got %s", s)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	r := &result{Seconds: 60, Limits: limits(map[string]float64{
+		"cpu": 3,
+		"limit|requests_total|broker|central|machineinstances":        4,
+		"limit|waited_seconds_total|broker|central|machineinstances":  0.2,
+		"limit|reached_seconds_total|broker|central|machineinstances": 0.1,
+		"limit|requests_total|storage provider|cell-1|fences":         100,
+		"limit|waited_seconds_total|storage provider|cell-1|fences":   50,
+		"limit|reached_seconds_total|storage provider|cell-1|fences":  12,
+	})}
+	want := []limit{{"storage provider", "cell-1", "fences", 100, 50, 12}, {"broker", "central", "machineinstances", 4, 0.2, 0.1}}
+	if !reflect.DeepEqual(r.Limits, want) {
+		t.Fatalf("got %+v, want %+v", r.Limits, want)
+	}
+	if s := r.String(); !strings.Contains(s, "LIMIT REACHED         storage provider of cell-1, fences: for 12.0 s") || strings.Count(s, "LIMIT REACHED") != 1 {
+		t.Errorf("got %s", s)
+	}
+	if s := (&result{}).String(); !strings.Contains(s, "none reached") {
+		t.Errorf("got %s", s)
 	}
 }
 

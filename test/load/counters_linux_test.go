@@ -297,6 +297,9 @@ func count(ctx context.Context, env *sim.Env, away bool) (*counters, error) {
 			}
 		}
 	}
+	if err := c.limits(ctx, env); err != nil {
+		return nil, err
+	}
 	if away {
 		return c, nil
 	}
@@ -323,6 +326,38 @@ func count(ctx context.Context, env *sim.Env, away bool) (*counters, error) {
 		}
 	}
 	return c, nil
+}
+
+// limits adds which clients waited for their own rate limit (testdata/sim_limits.go), and
+// how often the cells asked whether central answers (testdata/broker_contact.go).
+func (c *counters) limits(ctx context.Context, env *sim.Env) error {
+	at, err := os.ReadFile(filepath.Join(env.Dir(), "load-metrics"))
+	if err != nil {
+		return err
+	}
+	all, err := scrape(ctx, nil, string(at))
+	if err != nil {
+		return err
+	}
+	apis := map[string]string{strings.TrimPrefix(env.Central().Config().Host, "https://"): "central"}
+	for _, cell := range env.Cells() {
+		apis[strings.TrimPrefix(cell.Config().Host, "https://")] = cell.Name()
+	}
+	for _, s := range all {
+		if s.name == "load_contact_requests_total" {
+			c.add(others, "contact", s.value)
+		}
+		what, ok := strings.CutPrefix(s.name, "load_limit_")
+		if !ok {
+			continue
+		}
+		api := s.labels["api"]
+		if name, known := apis[api]; known {
+			api = name
+		}
+		c.add(others, strings.Join([]string{"limit", what, s.labels["client"], api, s.labels["resource"]}, "|"), s.value)
+	}
+	return nil
 }
 
 // central adds what central's two API servers answered.

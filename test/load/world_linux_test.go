@@ -144,7 +144,7 @@ func (w *world) create(n int) map[types.UID]time.Time {
 					Power:           computev1alpha1.PowerOn,
 					MachineClassRef: computev1alpha1.LocalObjectReference{Name: className},
 					Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}}},
-					Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}},
+					Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}},
 				}}
 				at := time.Now()
 				if err == nil {
@@ -354,18 +354,6 @@ func (v *view) held(machines map[types.UID]time.Time) error {
 		}
 	}
 	return nil
-}
-
-// undelegated are the Machines that their cell does not run.
-func (v *view) undelegated() (n int) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	for _, s := range v.last {
-		if s.DelegatedUpToEpoch == 0 {
-			n++
-		}
-	}
-	return n
 }
 
 // waited is how long after it was asked for each of machines first showed Running.

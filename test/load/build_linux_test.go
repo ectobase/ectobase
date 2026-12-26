@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +26,11 @@ var edits = []edit{
 	// The providers look as often as the deployed ones.
 	{"internal/testnetwork/testnetwork.go", "ResyncInterval:        time.Second,", "ResyncInterval:        time.Duration(networkprovider.DefaultResyncInterval),"},
 	{"internal/teststorage/teststorage.go", "ResyncInterval:        time.Second,", "ResyncInterval:        time.Duration(volumeprovider.DefaultResyncInterval),"},
+	// The volume with the cells that a provider knows is read as often as the kubelet reads
+	// it. Every 200 ms, for each of four providers, was most of what central had to do at rest.
+	{"internal/testenv/providercells.go", "time.After(200 * time.Millisecond)", "time.After(time.Minute)"},
+	// The cells' question whether central answers is counted apart.
+	{"internal/broker/contact.go", "c.Central.Get(ctx, client.ObjectKey{Name: c.CellName}, cc)", "countContact(c.Central.Get(ctx, client.ObjectKey{Name: c.CellName}, cc))"},
 }
 
 // callerEdits have central's controllers count who makes their requests (-load.callers).
@@ -35,7 +41,11 @@ var callerEdits = []edit{
 // writeOverlay writes the changed files, and the list of them for go build, into dir, and
 // returns that list. It fails if a source is no longer what the edits expect.
 func writeOverlay(root, dir string, withCallers bool) (string, error) {
-	changes, added := slices.Clone(edits), map[string]string{"internal/sim/load_manager.go": "testdata/sim_manager.go"}
+	changes, added := slices.Clone(edits), map[string]string{
+		"internal/sim/load_manager.go":    "testdata/sim_manager.go",
+		"internal/sim/load_limits.go":     "testdata/sim_limits.go",
+		"internal/broker/load_contact.go": "testdata/broker_contact.go",
+	}
 	if withCallers {
 		changes = append(changes, callerEdits...)
 		added["cmd/ectobase-controller-manager/load_callers.go"] = "testdata/manager_callers.go"
@@ -85,6 +95,11 @@ func build(dir string, withCallers bool) error {
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("building %s: %w: %s", name, err, out)
+		}
+	}
+	if *qps > 0 {
+		if err := os.Setenv("ECTOBASE_LOAD_QPS", strconv.Itoa(*qps)); err != nil {
+			return err
 		}
 	}
 	if err := os.Setenv("ECTOBASE_LOAD_MANAGER", filepath.Join(dir, "ectobase-controller-manager")); err != nil {
