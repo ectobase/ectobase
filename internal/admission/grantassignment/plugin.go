@@ -21,8 +21,8 @@
 // recorded epochs, and an assignment gets no other grant. The assignment is
 // read live, so a create that is admitted names a subject the record had: its
 // Fence, a copy of the record, covers it, unless the entry was released
-// before, and then the backend ended those epochs. An instance that is no
-// assignment only holds a place, and gets no grant.
+// before, and then the backend ended those epochs. Only an assignment gets grants
+// in central: a cell's own instances have theirs in the cell.
 package grantassignment
 
 import (
@@ -56,8 +56,7 @@ type Instance struct {
 	Deleted bool
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
-	// Delegation is set on an assignment: its range, and its record. Without it the
-	// instance only holds a place.
+	// Delegation is set on an assignment, and on nothing else: its range, and its record.
 	Delegation *Delegation
 }
 
@@ -147,7 +146,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return nil // nothing to check: instanceUID and an unchanged cellRef are validation's (set once)
 	}
 	inst, found, err := p.instance(ctx, a.GetNamespace(), name)
-	if err == nil && found && inst.UID == uid && create {
+	if err == nil && found && inst.UID == uid && create && inst.Delegation != nil {
 		if err := Recorded(a.GetObject(), inst.Delegation); err != nil {
 			return admission.NewForbidden(a, fmt.Errorf("instance %s: %w", name, err))
 		}
@@ -159,7 +158,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s does not exist", name))
 	case inst.UID != uid:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
-	case create && inst.Deleted && !inst.Delegation.Releasing: // no assignment, or not on record, was refused above
+	case create && inst.Delegation == nil:
+		return admission.NewForbidden(a, fmt.Errorf("instance %s is no assignment: only an assignment gets grants in central", name))
+	case create && inst.Deleted && !inst.Delegation.Releasing: // what is not on record was refused above
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is being deleted: nothing more is granted to it", name))
 	case assigns && (inst.Cell == nil || *inst.Cell != *cur):
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to cell %s, not %s (%s): a grant is assigned only to its instance's committed cell",
@@ -187,7 +188,7 @@ func describeCell(ref *runtimeapi.CellObjectReference) string {
 }
 
 // Recorded checks the grant obj, being created, against the delegation d of
-// its instance, nil if that is no assignment.
+// its assignment.
 func Recorded(obj any, d *Delegation) error {
 	var delegation *runtimeapi.EpochDelegation
 	switch g := obj.(type) {
@@ -196,10 +197,7 @@ func Recorded(obj any, d *Delegation) error {
 	case *runtimeapi.VolumeAttachment:
 		delegation = g.Spec.Delegation
 	}
-	switch {
-	case d == nil:
-		return errors.New("it is no assignment, and only holds a place: nothing is granted to it")
-	case delegation == nil:
+	if delegation == nil {
 		return errors.New("it is an assignment, whose grants all delegate their epochs")
 	}
 	subjects := d.Subjects

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -257,6 +258,17 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 		l.drains(ctx, now, true)
 		Expect(l.starts(ctx, m, 8)).To(Equal(old))
 		rests(ctx, l, m, 8)
+
+		By("no grant is promoted past its epoch, or below none")
+		disk, eth0 := m.volumeGrants(ctx)[0], m.networkGrants(ctx)[0]
+		for _, epoch := range []int64{disk.Spec.Epoch + 1, -1} {
+			disk.Status.PromotedEpoch, eth0.Status.PromotedEpoch = epoch, epoch
+			for _, g := range []client.Object{disk, eth0} {
+				err := l.admin.Status().Update(ctx, g)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%s promoted at %d: %v", g.GetName(), epoch, err)
+				Expect(err).To(MatchError(ContainSubstring("status.promotedEpoch")))
+			}
+		}
 	})
 
 	It("waits with the guest for the source host's word on the disk, and cuts nobody off", func(ctx SpecContext) {

@@ -193,6 +193,7 @@ func TestDelegatedGrants(t *testing.T) {
 		"released": ends(true),
 		"ended":    ends(false), // Active still, Revoking with a reason, or Revoked
 		"place":    {UID: "i"},
+		"gone":     {UID: "i", Deleted: true},
 		"bare":     {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w}},
 		"web": {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Subjects: &runtime.DelegatedSubjects{
 			Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
@@ -235,8 +236,9 @@ func TestDelegatedGrants(t *testing.T) {
 		{"a volume at the Machine's epoch", va("web", "v1", "ssd", 3, 3+w), "is recorded with epochs 7 to"},
 		{"nothing recorded yet", na("bare", "eth0", "evpn", 3, 3+w), "is not in its record"},
 		{"an assignment's grant that delegates nothing", na("web", "eth0", "evpn", 3, 0), "whose grants all delegate"},
-		{"a place's grant that delegates", va("place", "v1", "ssd", 7, 7+w), "it is no assignment"},
-		{"a place's grant that delegates nothing", va("place", "v1", "ssd", 7, 0), "it is no assignment"},
+		{"a place's grant that delegates", va("place", "v1", "ssd", 7, 7+w), "is no assignment"},
+		{"a place's grant that delegates nothing", va("place", "v1", "ssd", 7, 0), "is no assignment"},
+		{"a grant of a deleted place", va("gone", "v1", "ssd", 7, 7+w), "is no assignment"},
 		{"a recorded interface, to release it", na("released", "eth0", "evpn", 3, 3+w), ""},
 		{"a recorded volume, to release it", va("released", "v1", "ssd", 7, 7+w), ""},
 		{"an interface not recorded, of a record being released", na("released", "eth1", "evpn", 3, 3+w), "is not in its record"},
