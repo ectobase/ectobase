@@ -273,7 +273,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		By("the provider serving the cell, and stopping before it answers")
 		runs.Silent(enforcer, true)
 		runs.Away(enforcer, false)
-		a := placed(1)
+		placed(1)
 		runs.Away(enforcer, true)
 		Eventually(func(g Gomega) {
 			c := scheduled(g)
@@ -291,12 +291,20 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		By("the provider serving the cell again")
 		runs.Silent(enforcer, false)
 		runs.Away(enforcer, false)
-		reported(a, runtimev1alpha1.InstanceStateRunning)
 		runsOn := func(g Gomega) {
 			g.Expect(scheduled(g)).To(BeNil())
 			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
 		}
-		Eventually(runsOn).Should(Succeed())
+		// Its Lease is back before its word on the host. If the scheduler looks in between, no
+		// host is healthy, and the cell gives the Machine back: central then places it again.
+		Eventually(func(g Gomega) {
+			runsOn(g)
+			now := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key(fmt.Sprintf("far.e%d", m.Status.Epoch)), now)).To(Succeed(), waitsFor)
+			g.Expect(now.Status.Host).To(Equal(name + "-host"))
+			g.Expect(now.Status.Execution).NotTo(BeNil())
+			g.Expect(now.Status.Execution.Epoch).To(Equal(now.Spec.Epoch + 1))
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
 
 		By("the provider being away again: what is Ready stays as it is")
 		runs.Away(enforcer, true)
