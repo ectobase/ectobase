@@ -34,6 +34,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -602,7 +603,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		fenced, err := client.New(cellEnv.Fenced(ctx, cellEnv.SchedulerConfig(), policy.GroupCellScheduler), client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 		snap.Client = fenced
-		r := &hostscheduler.Reconciler{Client: snap, APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		r := &hostscheduler.Reconciler{Client: indexed(snap), APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config: cellconfig.NewReader(admin).Get}
 		// The reconciler counts a host once it saw its Lease renewed: one
 		// pass sees the Lease, the next after a renewal sees it live.
@@ -916,7 +917,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(l1.Exited()).WithTimeout(30*time.Second).Should(BeClosed(), "the deposed leader stops")
 		snap.Client = fenced
-		r := &hostscheduler.Reconciler{Client: snap, APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		r := &hostscheduler.Reconciler{Client: indexed(snap), APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config: cellconfig.NewReader(admin).Get}
 		lease := func() string {
 			l := &coordinationv1.Lease{}
@@ -942,7 +943,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		Consistently(hostOf(ctx, "a.e1")).WithTimeout(time.Second).Should(Equal(filled), "bound once, to "+filled)
 
 		By("the per-host reconcile removes a's entry on " + free)
-		ar := &hostscheduler.AllocationReconciler{Client: fenced, APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		ar := &hostscheduler.AllocationReconciler{Client: indexed(fenced), APIReader: fenced, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config: cellconfig.NewReader(admin).Get}
 		Eventually(func(g Gomega) {
 			_, err := ar.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: free}})
@@ -958,3 +959,6 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 func reconcileRequest(inst *runtimev1alpha1.MachineInstance) ctrl.Request {
 	return ctrl.Request{NamespacedName: types.NamespacedName{Namespace: inst.Namespace, Name: inst.Name}}
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, hostscheduler.Indexes...) }

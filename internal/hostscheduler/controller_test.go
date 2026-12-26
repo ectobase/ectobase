@@ -32,6 +32,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -440,7 +441,7 @@ var _ = Describe("host scheduler", func() {
 		h := newHost("a", "2", "2Gi")
 		hide(h)
 		newGrant(newInstance("web", "1", "1Gi"), 2, runtimev1alpha1.GrantPhaseReady)
-		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
+		r := &hostscheduler.Reconciler{Client: indexed(pool), LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
 		reconcile := func() ctrl.Result {
 			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 			Expect(err).NotTo(HaveOccurred())
@@ -547,7 +548,7 @@ var _ = Describe("host scheduler", func() {
 		newGrant(b, 2, runtimev1alpha1.GrantPhaseReady)
 
 		r := &hostscheduler.Reconciler{
-			Client:         hostRefHidingClient{pool},
+			Client:         indexed(hostRefHidingClient{pool}),
 			LeaseNamespace: hiddenLeases,
 			Config:         cellconfig.NewReader(pool).Get,
 		}
@@ -588,7 +589,7 @@ var _ = Describe("host scheduler", func() {
 		}
 
 		r := &hostscheduler.Reconciler{
-			Client:         hostRefHidingClient{pool},
+			Client:         indexed(hostRefHidingClient{pool}),
 			LeaseNamespace: hiddenLeases,
 			Config:         cellconfig.NewReader(pool).Get,
 		}
@@ -620,7 +621,7 @@ var _ = Describe("host scheduler", func() {
 			hide(h)
 		}
 		w := &writeLog{Client: pool, fail: map[string]error{}}
-		r := &hostscheduler.Reconciler{Client: w, APIReader: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
+		r := &hostscheduler.Reconciler{Client: indexed(w), APIReader: pool, LeaseNamespace: hiddenLeases, Config: cellconfig.NewReader(pool).Get}
 		reconcile := func(inst *runtimev1alpha1.MachineInstance) {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 			Expect(err).NotTo(HaveOccurred())
@@ -704,7 +705,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(testenv.Bind(ctx, pool, inst, h)).To(Succeed())
 
 		applies := &applyCountingClient{Client: pool}
-		r := &hostscheduler.Reconciler{Client: applies, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
+		r := &hostscheduler.Reconciler{Client: indexed(applies), LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
 		for range 2 {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)})
 			Expect(err).NotTo(HaveOccurred())
@@ -750,7 +751,7 @@ var _ = Describe("host scheduler", func() {
 			Expect(pool.Patch(ctx, terminating, patch)).To(Succeed())
 		})
 
-		r := &hostscheduler.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
+		r := &hostscheduler.Reconciler{Client: indexed(pool), LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace}
 		Expect(hostscheduler.Unbound(r, ctx)).To(ConsistOf(
 			reconcile.Request{NamespacedName: key("ready.e2")}))
 	})
@@ -1225,7 +1226,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(labelOf(na.Name)).To(BeEmpty())
 
 		By("a reconcile whose cache still shows the old binding")
-		r := &hostscheduler.Reconciler{Client: staleInstanceClient{Client: pool, inst: stale}, APIReader: pool,
+		r := &hostscheduler.Reconciler{Client: indexed(staleInstanceClient{Client: pool, inst: stale}), APIReader: pool,
 			LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: cellconfig.NewReader(pool).Get}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 		Expect(err).NotTo(HaveOccurred())
@@ -1451,7 +1452,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		reject("web", h)
 
-		r := &hostscheduler.Reconciler{Client: deletionHidingClient{pool}, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		r := &hostscheduler.Reconciler{Client: indexed(deletionHidingClient{pool}), APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 			Config: cellconfig.NewReader(pool).Get}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web.e2")})
 		Expect(err).NotTo(HaveOccurred())
@@ -1634,3 +1635,6 @@ func (s statusLog) Apply(ctx context.Context, obj runtime.ApplyConfiguration, op
 	}
 	return s.SubResourceWriter.Apply(ctx, obj, opts...)
 }
+
+// indexed is c, which has no cache, for a controller that lists by an index.
+func indexed(c client.Client) client.Client { return indextest.Client(c, hostscheduler.Indexes...) }

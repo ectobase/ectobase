@@ -484,6 +484,17 @@ var _ = Describe("allocation records", func() {
 		}).Should(Succeed())
 	})
 
+	It("lets go of a reservation as soon as its instance, which was never bound, is gone", func() {
+		h := newHost("a", "4", "8Gi")
+		cleared(h)
+		inst := newInstance("web")
+		reserve(h.Name, inst)
+		Consistently(entries).WithArguments(h.Name).WithTimeout(time.Second).Should(Equal([]runtimev1alpha1.AllocationState{runtimev1alpha1.AllocationReserved}))
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(entries).WithArguments(h.Name).Should(BeEmpty())
+	})
+
 	It("never creates a record for a Host that is gone", func() {
 		h := newHost("a", "4", "8Gi")
 		Eventually(recordOf(h)).Should(Succeed())

@@ -72,7 +72,7 @@ func TestUnsettled(t *testing.T) {
 				}
 			}
 			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(c.more, &c.host, &l)...).Build()
-			r := &Reconciler{Client: cl, Now: func() time.Time { return now }}
+			r := &Reconciler{Client: withIndexes(cl), Now: func() time.Time { return now }}
 			if tc.seen > 0 {
 				before := lease("h-a", now.Add(-time.Hour), 40)
 				r.leases.Expiry(&before, now.Add(-tc.seen))

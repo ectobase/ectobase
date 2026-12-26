@@ -29,6 +29,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/internal/progress"
 )
 
@@ -216,7 +217,7 @@ const clearRetry = 5 * time.Second
 // by quorum reads.
 func (r *AllocationReconciler) consistent(ctx context.Context, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) (bool, error) {
 	list := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, list, client.MatchingLabels{runtimev1alpha1.LabelHost: h.Name}); err != nil {
+	if err := r.List(ctx, list, index.Host.Is(h.Name)); err != nil {
 		return false, err
 	}
 	instances := map[types.UID]*runtimev1alpha1.MachineInstance{}
@@ -559,16 +560,17 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
+	if err := addIndexes(mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
 	byInstance := func(ctx context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
 		var reqs []reconcile.Request
 		// The records holding an entry of it: an unbound instance's
 		// reservation goes with it.
 		recs := &runtimev1alpha1.HostAllocationList{}
-		if err := r.List(ctx, recs); err == nil {
+		if err := r.List(ctx, recs, byEntry.Is(string(inst.UID))); err == nil {
 			for i := range recs.Items {
-				if slices.ContainsFunc(recs.Items[i].Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool { return e.InstanceUID == inst.UID }) {
-					reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: recs.Items[i].Name}})
-				}
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: recs.Items[i].Name}})
 			}
 		}
 		if h := inst.Labels[runtimev1alpha1.LabelHost]; h != "" {

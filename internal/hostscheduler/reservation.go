@@ -16,6 +16,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/delegation"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // heldFor is the instance that holds a place for run (delegation.TakesOver), and the
@@ -25,7 +26,7 @@ func (r *Reconciler) heldFor(ctx context.Context, run *runtimev1alpha1.MachineIn
 		return "", "", nil
 	}
 	all := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, all, client.InNamespace(run.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(run.Spec.MachineRef.UID)}); err != nil {
+	if err := r.List(ctx, all, client.InNamespace(run.Namespace), index.MachineUID.Is(string(run.Spec.MachineRef.UID))); err != nil {
 		return "", "", fmt.Errorf("listing the instances of the machine: %w", err)
 	}
 	internal := func(i *runtimev1alpha1.MachineInstance) (*runtimeapi.MachineInstance, error) {

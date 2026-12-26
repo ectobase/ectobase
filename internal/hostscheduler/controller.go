@@ -316,7 +316,7 @@ const nicRetry = 10 * time.Second
 // incarnation, or an entry not yet Bound, takes no slot here: confirm
 // and the sweep come first.
 func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) (sets.Set[string], string, error) {
-	grants, err := ownedGrants(ctx, r.Client, inst)
+	grants, err := ownedGrants(ctx, r.Client, inst, byOwner.Is(string(inst.UID)))
 	if err != nil {
 		return nil, "", err
 	}
@@ -851,14 +851,16 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 }
 
 // ownedGrants returns the grant copies inst controls (controller owner
-// reference to its UID), as reader lists them in inst's namespace.
-func ownedGrants(ctx context.Context, reader client.Reader, inst *runtimev1alpha1.MachineInstance) ([]client.Object, error) {
+// reference to its UID), as reader lists them in inst's namespace: a cache by
+// its index byOwner (opts), the apiserver all of them.
+func ownedGrants(ctx context.Context, reader client.Reader, inst *runtimev1alpha1.MachineInstance, opts ...client.ListOption) ([]client.Object, error) {
+	opts = append(opts, client.InNamespace(inst.Namespace))
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := reader.List(ctx, nets, client.InNamespace(inst.Namespace)); err != nil {
+	if err := reader.List(ctx, nets, opts...); err != nil {
 		return nil, fmt.Errorf("listing network attachment copies: %w", err)
 	}
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := reader.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+	if err := reader.List(ctx, vols, opts...); err != nil {
 		return nil, fmt.Errorf("listing volume attachment copies: %w", err)
 	}
 	var owned []client.Object
@@ -937,7 +939,7 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 	if fresh.UID != inst.UID || fresh.Spec.HostRef == nil || *fresh.Spec.HostRef != host || Rejected(fresh) || !fresh.DeletionTimestamp.IsZero() {
 		return nil
 	}
-	grants, err := ownedGrants(ctx, r.Client, inst)
+	grants, err := ownedGrants(ctx, r.Client, inst, byOwner.Is(string(inst.UID)))
 	if err != nil {
 		return err
 	}
@@ -993,12 +995,12 @@ func (r *Reconciler) letGoPlace(ctx context.Context, inst *runtimev1alpha1.Machi
 // is bound (celllifecycle, bindable).
 func (r *Reconciler) letGoOrphans(ctx context.Context, name types.NamespacedName, current types.UID) error {
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, vols, client.InNamespace(name.Namespace)); err != nil {
+	if err := r.List(ctx, vols, client.InNamespace(name.Namespace), byInstanceName.Is(name.Name)); err != nil {
 		return fmt.Errorf("listing volume attachment copies: %w", err)
 	}
 	for i := range vols.Items {
 		va := &vols.Items[i]
-		if va.Spec.InstanceName != name.Name || !binding.Holds(va) || controlledBy(va, current) {
+		if !binding.Holds(va) || controlledBy(va, current) {
 			continue
 		}
 		live := &runtimev1alpha1.MachineInstance{}
@@ -1197,15 +1199,12 @@ func ignoreGone(err error) error {
 // make room wakes up.
 func (r *Reconciler) unbound(ctx context.Context) []reconcile.Request {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances); err != nil {
+	if err := r.List(ctx, instances, noHost.Is("true")); err != nil {
 		return nil
 	}
 	var reqs []reconcile.Request
 	for i := range instances.Items {
 		inst := &instances.Items[i]
-		if inst.Spec.CellRef == nil || inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
-			continue
-		}
 		nets, vols, err := r.grants(ctx, inst)
 		if err != nil || !Bindable(inst, nets, vols) {
 			// An instance waiting for grants is woken by its grant copies.
@@ -1223,6 +1222,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
+	}
+	if err := addIndexes(mgr.GetFieldIndexer()); err != nil {
+		return err
 	}
 	grantToInstance := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		var instance string

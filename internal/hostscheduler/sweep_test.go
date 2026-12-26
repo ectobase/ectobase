@@ -328,6 +328,27 @@ func TestSweepConfirmsLive(t *testing.T) {
 	})
 }
 
+// TestConsistentSeesWhatIsBound: a record is inconsistent as long as an instance
+// bound to its host has no entry in it.
+func TestConsistentSeesWhatIsBound(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	host, web := sweepHost(), sweepInstance("web")
+	grant := sweepGrant(web)
+	r := &AllocationReconciler{Client: withIndexes(fake.NewClientBuilder().WithScheme(scheme).WithObjects(&web, &grant).Build())}
+	with, without := sweepRecord(sweepEntry(web)), sweepRecord()
+	for name, tc := range map[string]struct {
+		rec  *runtimev1alpha1.HostAllocation
+		want bool
+	}{"its entry is there": {&with, true}, "its entry is missing": {&without, false}} {
+		if got, err := r.consistent(t.Context(), &host, tc.rec); err != nil || got != tc.want {
+			t.Errorf("%s: consistent = %v, %v, want %v", name, got, err, tc.want)
+		}
+	}
+}
+
 // TestPlacementWaitsForClassification: the placement worker places nothing
 // before the allocation sweep's first classification of the tenure
 // (B7.4b.12 Step 4, design §4.17): a pending instance is looked at again
@@ -342,7 +363,7 @@ func TestPlacementWaitsForClassification(t *testing.T) {
 	})
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&pending).Build()
 	var classified atomic.Bool
-	r := &Reconciler{Client: c, Classified: classified.Load,
+	r := &Reconciler{Client: withIndexes(c), Classified: classified.Load,
 		Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
 			t.Fatal("the configuration was read for a placement before the first classification")
 			return runtimev1alpha1.CellConfigurationSpec{}, nil

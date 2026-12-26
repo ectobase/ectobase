@@ -20,6 +20,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 )
 
 // placeable is the execution web.e6 of the assignment web.e5, with what it is
@@ -123,7 +124,7 @@ func TestCheckExecution(t *testing.T) {
 			})
 			tc.change(p)
 			live := p.stored(t, func(client.ObjectKey, client.Object) error { return nil })
-			err := (&Reconciler{Client: cached, APIReader: live}).checkExecution(t.Context(), p.x)
+			err := (&Reconciler{Client: withIndexes(cached), APIReader: live}).checkExecution(t.Context(), p.x)
 			refusal, refused := errors.AsType[*placementRefusal](err)
 			switch {
 			case tc.why == "" && err != nil:
@@ -144,12 +145,12 @@ func TestCheckExecutionReadFails(t *testing.T) {
 	for _, name := range []string{"web.e5", "web.e6.disk", "web.e6.eth0"} {
 		away := errors.New("the cell is away")
 		p := newPlaceable()
-		r := &Reconciler{Client: p.stored(t, func(key client.ObjectKey, _ client.Object) error {
+		r := &Reconciler{Client: withIndexes(p.stored(t, func(key client.ObjectKey, _ client.Object) error {
 			if key.Name == name {
 				return away
 			}
 			return nil
-		})}
+		}))}
 		err := r.checkExecution(t.Context(), p.x)
 		if _, refused := errors.AsType[*placementRefusal](err); refused || !errors.Is(err, away) {
 			t.Errorf("reading %s fails: %v, want that error", name, err)
@@ -209,7 +210,7 @@ func TestAHostHoldsWhatItsInstanceNames(t *testing.T) {
 	if err := c.Create(t.Context(), added); err != nil {
 		t.Fatal(err)
 	}
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: withIndexes(c)}
 	held := func() string {
 		t.Helper()
 		if err := r.labelGrants(t.Context(), p.x, host, nil); err != nil {
@@ -283,7 +284,7 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := &Reconciler{Client: c, APIReader: c, Records: &RecordLocks{}}
+			r := &Reconciler{Client: withIndexes(c), APIReader: c, Records: &RecordLocks{}}
 			uid, on, err := r.heldFor(ctx, run)
 			if err != nil || (uid == held.UID && on == "a") != tc.taken || (uid == "") == tc.taken {
 				t.Fatalf("held: %q on %q, %v; want taken %v", uid, on, err, tc.taken)
@@ -371,3 +372,6 @@ func TestUnserved(t *testing.T) {
 		})
 	}
 }
+
+// withIndexes is c, which has no cache, for a controller that lists by an index.
+func withIndexes(c client.Client) client.Client { return indextest.Client(c, Indexes...) }
