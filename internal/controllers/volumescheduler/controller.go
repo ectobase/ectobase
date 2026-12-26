@@ -27,6 +27,7 @@ import (
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // FieldManager is the server-side-apply field manager of the volume scheduler.
@@ -206,8 +207,9 @@ func scheduled(vol *storagev1alpha1.Volume, status metav1.ConditionStatus, reaso
 // cache shows placed (see Counts), plus assumed placements the cache has not
 // caught up with yet.
 func (r *Reconciler) placed(ctx context.Context) (map[string]int64, error) {
+	// Every Volume, but not a copy of each: they are the cache's own and are only read here.
 	vols := &storagev1alpha1.VolumeList{}
-	if err := r.List(ctx, vols); err != nil {
+	if err := r.List(ctx, vols, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, fmt.Errorf("listing volumes: %w", err)
 	}
 	placed := PlacedBytes(vols.Items)
@@ -289,20 +291,29 @@ func gone(err error) error {
 	return err
 }
 
+// unplaced finds the Volumes that have no pool yet and are not being deleted.
+var unplaced = index.Index{Name: "volumescheduler/unplaced", Of: func(obj client.Object) []string {
+	if v, ok := obj.(*storagev1alpha1.Volume); ok && v.Status.VolumePoolRef == nil && v.DeletionTimestamp.IsZero() {
+		return []string{"true"}
+	}
+	return nil
+}}
+
 // SetupWithManager registers the volume scheduler with a single worker.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := unplaced.Add(mgr.GetFieldIndexer(), &storagev1alpha1.Volume{}); err != nil {
+		return err
+	}
 	// Any VolumePool change (Ready, classes, capabilities, capacity, labels) may make
 	// unplaced Volumes fit.
 	toUnplaced := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		vols := &storagev1alpha1.VolumeList{}
-		if err := r.List(ctx, vols); err != nil {
+		if err := r.List(ctx, vols, unplaced.Is("true")); err != nil {
 			return nil
 		}
 		var reqs []reconcile.Request
 		for i := range vols.Items {
-			if v := &vols.Items[i]; v.Status.VolumePoolRef == nil && v.DeletionTimestamp.IsZero() {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(v)})
-			}
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&vols.Items[i])})
 		}
 		return reqs
 	})
