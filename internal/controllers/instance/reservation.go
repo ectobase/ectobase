@@ -121,6 +121,23 @@ func (r *Reconciler) expandPlace(ctx context.Context, m *computev1alpha1.Machine
 	return nil, nil
 }
 
+// dropPlaces deletes the instances that only hold a place for m, which is being deleted: no
+// run of it takes one over any more, and the room is another Machine's.
+func (r *Reconciler) dropPlaces(ctx context.Context, m *computev1alpha1.Machine) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return fmt.Errorf("listing instances: %w", err)
+	}
+	for i := range instances.Items {
+		if inst := &instances.Items[i]; inst.Spec.Role == runtimev1alpha1.RoleReservation {
+			if err := r.deleteOnce(ctx, inst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ReservedInterface is what the next run's grant of the interface name will ask for, as
 // na, the Ready one of the run before, did.
 func ReservedInterface(name string, na *runtimev1alpha1.NetworkAttachment) runtimev1alpha1.ReservedInterface {

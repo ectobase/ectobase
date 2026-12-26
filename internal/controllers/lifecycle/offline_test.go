@@ -115,8 +115,8 @@ var _ = Describe("a planned offline move", func() {
 	It("lets go of the place too when the Machine is deleted after the release", func() {
 		m := released()
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		gone(placeName, &runtimev1alpha1.MachineInstance{}) // at once: the cell may still take long
 		letGrantGo("web.e1.eth0")
-		gone(placeName, &runtimev1alpha1.MachineInstance{})
 		gone("web.e1", &runtimev1alpha1.MachineInstance{})
 		gone("web", &computev1alpha1.Machine{})
 	})

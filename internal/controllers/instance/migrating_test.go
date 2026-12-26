@@ -233,6 +233,12 @@ var _ = Describe("instance controller and a move", func() {
 		migrate(m, attempt{mode: offline, phase: computev1alpha1.MigrationPhasePreparing})
 		h := holdsAPlace()
 		Expect(h.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerGrants), "from its create")
+		// It goes without a pass that sees it being deleted, which would delete the place.
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.SetFinalizers(nil)
+			g.Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
 		f.remove(m)
 		Expect(k8sClient.Delete(ctx, h)).To(Succeed()) // the garbage collector's part
 		placeIsGone()

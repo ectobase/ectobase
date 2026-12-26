@@ -74,7 +74,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !m.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil // the lifecycle controller ends its delegation
+		// The lifecycle controller ends its delegation, for as long as that takes.
+		return ctrl.Result{}, r.dropPlaces(ctx, m)
 	}
 
 	if m.Status.Epoch == 0 {
