@@ -27,6 +27,24 @@ type Held struct {
 	// Contested say, one line for each, which volumes clients of more than one
 	// attachment can write to now.
 	Contested []string
+	// Delegations say, one line for each, which cells still have a range of epochs, active or
+	// prepared, sorted: until it is ended, the cell may take an attachment by it.
+	Delegations []string
+}
+
+// delegations are those of the records that nobody ended.
+func (r records) delegations() []string {
+	var all []string
+	for subj := range r.stored {
+		st := r.state(subj)
+		for _, d := range []*subject.DelegationState{st.Delegation, st.Prepared} {
+			if d != nil && !d.Ended {
+				all = append(all, fmt.Sprintf("%s for cell %s up to epoch %d", subj, d.CellUID, d.UpToEpoch))
+			}
+		}
+	}
+	slices.Sort(all)
+	return all
 }
 
 // Held returns the attachments the fake publishes, and its blocks: the excluded
@@ -34,7 +52,7 @@ type Held struct {
 func (f *VolumeRuntime) Held() Held {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	h := Held{Attachments: slices.Sorted(maps.Keys(f.publications)), Blocked: f.exclusions + f.fenced.made}
+	h := Held{Attachments: slices.Sorted(maps.Keys(f.publications)), Blocked: f.exclusions + f.fenced.made, Delegations: f.records.delegations()}
 	for name, c := range f.clients {
 		if c.excluded {
 			h.Blocks = append(h.Blocks, fmt.Sprintf("client %s of volume %s", name, c.volume))
@@ -68,10 +86,10 @@ func (f *VolumeRuntime) Held() Held {
 	return h
 }
 
-// Held returns the attachments the fake committed. A subject's watermark is a record
-// that refuses old epochs, and no block.
+// Held returns the attachments the fake committed, and the delegations. A subject's
+// watermark is a record that refuses old epochs, and no block.
 func (f *NetworkRuntime) Held() Held {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return Held{Attachments: slices.Sorted(maps.Keys(f.commits))}
+	return Held{Attachments: slices.Sorted(maps.Keys(f.commits)), Delegations: f.records.delegations()}
 }

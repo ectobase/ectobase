@@ -23,7 +23,7 @@ func (e *environment) holdings() []wire.Holding {
 	for _, name := range slices.Sorted(maps.Keys(e.backends)) {
 		h := e.backends[name].Held()
 		all = append(all, wire.Holding{Part: "the backend of " + name, Attachments: h.Attachments, Blocks: h.Blocks, Blocked: h.Blocked,
-			HalfPromoted: h.HalfPromoted, Contested: h.Contested})
+			HalfPromoted: h.HalfPromoted, Contested: h.Contested, Delegations: h.Delegations})
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.hosts)) {
 		h := e.hosts[name]

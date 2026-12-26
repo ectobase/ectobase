@@ -6,10 +6,12 @@ package fake_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
@@ -54,6 +56,44 @@ func TestHeld(t *testing.T) {
 		}
 		held("an address", len(before.Attachments), len(before.Blocks)+1, before.Blocked+1)
 	})
+}
+
+// TestHeldDelegations: a delegation is held until central ends it, whether the cell has an
+// attachment by it or not, and a prepared one as well.
+func TestHeldDelegations(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
+	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	held := func(when string, want ...string) {
+		t.Helper()
+		if h := f.Held(); !slices.Equal(h.Delegations, want) || len(h.Attachments) > 0 {
+			t.Fatalf("%s: %+v; want the delegations %q", when, h, want)
+		}
+	}
+	delegate := func(d *corev1alpha1.Delegation) {
+		t.Helper()
+		if _, err := c.Delegate(t.Context(), &networkruntimev1alpha1.DelegateRequest{Subject: subj, Delegation: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end := func(d *corev1alpha1.Delegation) {
+		t.Helper()
+		if _, err := c.Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: d.GetBaseAttachmentId(), Subject: subj, Epoch: d.GetBaseEpoch(),
+			EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: d.GetAssignmentUid(), UpToEpoch: d.GetUpToEpoch()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := &corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g1"}
+	second := &corev1alpha1.Delegation{AssignmentUid: "a2", CellUid: "c2", BaseEpoch: 22, UpToEpoch: 30, BaseAttachmentId: "g2", HandoverFromAssignmentUid: "a1"}
+	held("nothing delegated")
+	delegate(first)
+	held("one cell", "m/eth0 for cell c1 up to epoch 20")
+	delegate(second)
+	held("another cell prepared", "m/eth0 for cell c1 up to epoch 20", "m/eth0 for cell c2 up to epoch 30")
+	end(second)
+	held("the prepared one ended", "m/eth0 for cell c1 up to epoch 20")
+	end(first)
+	held("both ended")
 }
 
 // TestHeldAfterAFailedHandover: central ends the prepared delegation of a volume, and

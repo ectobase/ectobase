@@ -142,6 +142,7 @@ type Holding struct {
 	Blocked             int      `json:",omitempty"`
 	HalfPromoted        []string `json:",omitempty"`
 	Contested           []string `json:",omitempty"`
+	Delegations         []string `json:",omitempty"`
 }
 
 // EphemeralDisk is a local ephemeral disk on a host (pkg/sim, EphemeralDisk).

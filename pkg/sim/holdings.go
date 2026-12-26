@@ -30,6 +30,10 @@ type Holdings struct {
 	// Contested say, one line for each, which volumes clients of more than one
 	// attachment can write to now. There must never be one.
 	Contested []string
+	// Delegations say, one line for each, which cells still have a range of epochs of a
+	// Machine's disk or interface: nobody told the backend that it is over, so the cell may
+	// take an attachment by it.
+	Delegations []string
 }
 
 // Holdings asks the simulated parts what they keep. A provider that takes the place

@@ -201,7 +201,7 @@ func (w *world) settled(ctx context.Context) error {
 		leaveOut(ctx, "not checked: what the fixture's provider still holds or blocks, as it does not say so (Fixture.Holdings)")
 	}
 	var now []sim.Holdings
-	if err := w.await(ctx, "no provider holds an attachment of the scenario any more, at its backend or on a host", func() (err error) {
+	if err := w.await(ctx, "no provider holds an attachment of the scenario any more, at its backend or on a host, and no backend a delegation", func() (err error) {
 		if now, err = w.holdings(ctx); err != nil {
 			return err
 		}
@@ -217,12 +217,16 @@ func (w *world) settled(ctx context.Context) error {
 	return w.books.nobodyCutOff(blocks, blocked, w)
 }
 
-// held is an error that names the attachments of now that were not there before.
+// held is an error that names the attachments and the delegations of now that were not there
+// before.
 func (b *books) held(now []sim.Holdings) error {
 	var left []string
 	for _, h := range now {
 		if more := added(b.before[h.Part].Attachments, h.Attachments); len(more) > 0 {
 			left = append(left, fmt.Sprintf("%s holds %v", h.Part, more))
+		}
+		if more := added(b.before[h.Part].Delegations, h.Delegations); len(more) > 0 {
+			left = append(left, fmt.Sprintf("%s still delegates %q", h.Part, more))
 		}
 	}
 	if len(left) > 0 {

@@ -194,7 +194,7 @@ If a gate is INCONCLUSIVE again and again, run fewer things beside it, or put th
 After each scenario everything it made is deleted, and it fails if anything is left:
 
 - in the APIs of central and the cells, or in what the hosts report: a machine, an open attachment, or a call of which nobody knows how it ended;
-- at the providers: an attachment at a backend, a disk or an interface on a host.
+- at the providers: an attachment at a backend, a cell's range of epochs that nobody ended there, a disk or an interface on a host.
 
 A scenario that loses no host and no cell also fails if there was a Fence or a block, even for a moment. After the others, the blocks that a provider still keeps are listed as "still blocked". That is no failure: nothing in core ends such a block today.
 
