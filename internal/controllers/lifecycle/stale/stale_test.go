@@ -97,7 +97,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
 		w = newWorld(ctx, ns.Name, ending{stuck: true})
-		grants := &instance.Reconciler{Client: unlimited, APIReader: unlimited}
+		grants := &instance.Reconciler{Client: indexed(unlimited), APIReader: unlimited}
 		for range 6 {
 			_, err := grants.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
 			Expect(err).NotTo(HaveOccurred())
@@ -105,7 +105,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		}
 		Expect(phase()).To(Equal(runtimev1alpha1.DelegationPhaseActive))
 		w.report(ctx, first(), runtimev1alpha1.InstanceStateRunning)
-		reader = newStaleClient(unlimited)
+		reader = newStaleClient(indexed(unlimited))
 		r = &lifecycle.Reconciler{Client: reader, APIReader: unlimited}
 	})
 
@@ -425,7 +425,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			if m := live(); m.Status.Migration != nil && m.Status.Migration.Phase == computev1alpha1.MigrationPhaseStopping {
 				break
 			}
-			_, err := (&instance.Reconciler{Client: unlimited, APIReader: unlimited}).Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
+			_, err := (&instance.Reconciler{Client: indexed(unlimited), APIReader: unlimited}).Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
 			Expect(err).NotTo(HaveOccurred())
 			w.play(ctx)
 		}

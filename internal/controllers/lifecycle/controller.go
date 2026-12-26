@@ -36,6 +36,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 const (
@@ -820,6 +821,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder(FieldManager)
+	}
+	// Ineligible is the instance controller's, and lists by it.
+	if err := index.Provider.Add(mgr.GetFieldIndexer(), &runtimev1alpha1.HostProviderStatus{}); err != nil {
+		return err
 	}
 	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		name := obj.GetLabels()[runtimev1alpha1.LabelMachine]

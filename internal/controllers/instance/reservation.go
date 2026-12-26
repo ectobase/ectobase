@@ -16,6 +16,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // reservation is what the next run of m will ask of its cell and host, as far as
@@ -122,7 +123,7 @@ func (r *Reconciler) expandPlace(ctx context.Context, m *computev1alpha1.Machine
 // run of it takes one over any more, and the room is another Machine's.
 func (r *Reconciler) dropPlaces(ctx context.Context, m *computev1alpha1.Machine) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), index.MachineUID.Is(string(m.UID))); err != nil {
 		return fmt.Errorf("listing instances: %w", err)
 	}
 	for i := range instances.Items {

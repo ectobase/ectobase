@@ -28,6 +28,8 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -264,4 +266,9 @@ func (c *staleClient) freezeListed(fences *runtimev1alpha1.FenceList, opts []cli
 		}
 		fences.Items = append(fences.Items, *f.DeepCopy())
 	}
+}
+
+// indexed is c, with the indexes that a pass of the two controllers lists by.
+func indexed(c client.Client) client.Client {
+	return indextest.Client(c, index.Machine, index.MachineUID, index.Provider, index.VolumeHolder)
 }

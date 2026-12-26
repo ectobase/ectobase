@@ -18,6 +18,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // hold puts FinalizerRelease on m, unless it is there, before anything can run
@@ -118,7 +119,7 @@ func (r *Reconciler) deleteOnce(ctx context.Context, obj client.Object) error {
 // realization lists m's instances and then its grants, of every epoch, as the
 // cache shows them.
 func (r *Reconciler) realization(ctx context.Context, m *computev1alpha1.Machine) ([]client.Object, error) {
-	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
+	ofMachine := index.MachineUID.Is(string(m.UID))
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), ofMachine); err != nil {
 		return nil, fmt.Errorf("listing instances: %w", err)
@@ -131,18 +132,19 @@ func (r *Reconciler) realization(ctx context.Context, m *computev1alpha1.Machine
 	return append(objs, grants...), err
 }
 
-// listGrants lists the grants that match labels, as reader shows them.
-func listGrants(ctx context.Context, reader client.Reader, namespace string, labels client.MatchingLabels) ([]client.Object, error) {
+// listGrants lists the grants that match every one of selectors, as reader shows them.
+func listGrants(ctx context.Context, reader client.Reader, namespace string, selectors ...client.ListOption) ([]client.Object, error) {
+	opts := append([]client.ListOption{client.InNamespace(namespace)}, selectors...)
 	var objs []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := reader.List(ctx, nets, client.InNamespace(namespace), labels); err != nil {
+	if err := reader.List(ctx, nets, opts...); err != nil {
 		return nil, fmt.Errorf("listing network attachments: %w", err)
 	}
 	for i := range nets.Items {
 		objs = append(objs, &nets.Items[i])
 	}
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := reader.List(ctx, vols, client.InNamespace(namespace), labels); err != nil {
+	if err := reader.List(ctx, vols, opts...); err != nil {
 		return nil, fmt.Errorf("listing volume attachments: %w", err)
 	}
 	for i := range vols.Items {
@@ -161,7 +163,7 @@ func listGrants(ctx context.Context, reader client.Reader, namespace string, lab
 // resolveClass).
 func (r *Reconciler) letInstancesGo(ctx context.Context, machine types.NamespacedName) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.InNamespace(machine.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachine: machine.Name}); err != nil {
+	if err := r.List(ctx, instances, client.InNamespace(machine.Namespace), index.Machine.Is(machine.Name)); err != nil {
 		return fmt.Errorf("listing instances: %w", err)
 	}
 	for i := range instances.Items {
@@ -169,14 +171,12 @@ func (r *Reconciler) letInstancesGo(ctx context.Context, machine types.Namespace
 		if inst.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerGrants) {
 			continue
 		}
-		of := client.MatchingLabels{
-			runtimev1alpha1.LabelMachineUID: inst.Labels[runtimev1alpha1.LabelMachineUID],
-			runtimev1alpha1.LabelEpoch:      strconv.FormatInt(inst.Spec.Epoch, 10),
-		}
-		grants, err := listGrants(ctx, r.Client, inst.Namespace, of)
+		uid := inst.Labels[runtimev1alpha1.LabelMachineUID]
+		ofEpoch := client.MatchingLabels{runtimev1alpha1.LabelEpoch: strconv.FormatInt(inst.Spec.Epoch, 10)}
+		grants, err := listGrants(ctx, r.Client, inst.Namespace, index.MachineUID.Is(uid), ofEpoch)
 		if err == nil && len(grants) == 0 {
 			// Only the apiserver can say that there is none.
-			grants, err = listGrants(ctx, r.APIReader, inst.Namespace, of)
+			grants, err = listGrants(ctx, r.APIReader, inst.Namespace, client.MatchingLabels{runtimev1alpha1.LabelMachineUID: uid}, ofEpoch)
 		}
 		if err != nil {
 			return err

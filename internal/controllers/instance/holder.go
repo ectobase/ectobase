@@ -17,20 +17,13 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // A Volume is one Machine's at a time (SingleWriter), and its status.holder says whose.
 // This controller alone writes it: with the epochs that the Machine takes of the Volume,
 // and away once nothing of the Machine is left on it (releaseVolumes). The holder is the
 // Machine and not one of its runs: new epochs and moves leave it as it is.
-
-// VolumeHolder indexes Volumes in a cache by the name of their holder, as VolumeHolderField.
-func VolumeHolder(obj client.Object) []string {
-	if vol, ok := obj.(*storagev1alpha1.Volume); ok && vol.Status.Holder != nil {
-		return []string{vol.Status.Holder.Name}
-	}
-	return nil
-}
 
 // holds reports whether m is the holder of vol.
 func holds(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume) bool {
@@ -88,7 +81,7 @@ func holderWants(ctx context.Context, reader client.Reader, vol *storagev1alpha1
 // deposed makes it late. What stands in the way brings the next pass when it goes.
 func (r *Reconciler) releaseVolumes(ctx context.Context, machine types.NamespacedName) error {
 	vols := &storagev1alpha1.VolumeList{}
-	if err := r.List(ctx, vols, client.InNamespace(machine.Namespace), client.MatchingFields{storagev1alpha1.VolumeHolderField: machine.Name}); err != nil {
+	if err := r.List(ctx, vols, client.InNamespace(machine.Namespace), index.VolumeHolder.Is(machine.Name)); err != nil {
 		return fmt.Errorf("listing the volumes of machine %s: %w", machine.Name, err)
 	}
 	for i := range vols.Items {

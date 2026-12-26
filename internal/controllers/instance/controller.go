@@ -14,7 +14,6 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -304,20 +303,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 
 	volumeUsers := func(ctx context.Context, namespace, volume string) []reconcile.Request {
-		machines := &computev1alpha1.MachineList{}
-		if err := r.List(ctx, machines, client.InNamespace(namespace)); err != nil {
-			return nil
-		}
-		var reqs []reconcile.Request
-		for i := range machines.Items {
-			for _, v := range machines.Items[i].Spec.Volumes {
-				if v.VolumeRef.Name == volume {
-					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
-					break
-				}
-			}
-		}
-		return reqs
+		return r.machines(ctx, client.InNamespace(namespace), byVolume.Is(volume))
 	}
 	holderOf := func(vol *storagev1alpha1.Volume) []reconcile.Request {
 		if vol.Status.Holder == nil {
@@ -363,51 +349,26 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 
 	classToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		machines := &computev1alpha1.MachineList{}
-		if err := r.List(ctx, machines); err != nil {
-			return nil
-		}
-		var reqs []reconcile.Request
-		for i := range machines.Items {
-			if machines.Items[i].Spec.MachineClassRef.Name == obj.GetName() {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
-			}
-		}
-		return reqs
+		return r.machines(ctx, byClass.Is(obj.GetName()))
 	})
 	// A NetworkAttachmentClass created (or re-created) lets a Machine whose
 	// interface waits for it expand: every Machine with an interface of the
 	// class is enqueued.
-	classUsers := func(ctx context.Context, classes sets.Set[string]) []reconcile.Request {
-		machines := &computev1alpha1.MachineList{}
-		if err := r.List(ctx, machines); err != nil {
-			return nil
-		}
-		var reqs []reconcile.Request
-		for i := range machines.Items {
-			if slices.ContainsFunc(machines.Items[i].Spec.Interfaces, func(iface computev1alpha1.MachineInterface) bool {
-				return classes.Has(iface.Attachment.ClassName)
-			}) {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
-			}
-		}
-		return reqs
-	}
 	networkClassToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return classUsers(ctx, sets.New(obj.GetName()))
+		return r.machines(ctx, byNetworkClass.Is(obj.GetName()))
 	})
 	networkPluginToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		list := &networkingv1alpha1.NetworkAttachmentClassList{}
 		if err := r.List(ctx, list); err != nil {
 			return nil
 		}
-		classes := sets.New[string]()
+		var reqs []reconcile.Request
 		for i := range list.Items {
 			if list.Items[i].Spec.Plugin == obj.GetName() {
-				classes.Insert(list.Items[i].Name)
+				reqs = append(reqs, r.machines(ctx, byNetworkClass.Is(list.Items[i].Name))...)
 			}
 		}
-		return classUsers(ctx, classes)
+		return reqs
 	})
 	// A VolumePool registered maps to the Machines whose grants wait for it
 	// to name their storage provider (see storageProviders): without one they
@@ -436,21 +397,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// its provider: any pool or plugin whose capabilities or readiness changed,
 	// or whose provider runs (again).
 	refusedToo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
-		machines := &computev1alpha1.MachineList{}
-		if err := r.List(ctx, machines); err != nil {
-			return nil
-		}
-		var reqs []reconcile.Request
-		for i := range machines.Items {
-			if awaitsProvider(&machines.Items[i]) {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
-			}
-		}
-		return reqs
+		return r.machines(ctx, awaitingProvider.Is("true"))
 	})
 
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &storagev1alpha1.Volume{}, storagev1alpha1.VolumeHolderField, VolumeHolder); err != nil {
-		return fmt.Errorf("indexing the volumes by their holder: %w", err)
+	if err := addIndexes(mgr.GetFieldIndexer()); err != nil {
+		return err
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).

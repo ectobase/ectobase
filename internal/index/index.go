@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // Index finds objects by the values that Of gives for each. Its name is unique
@@ -32,6 +33,22 @@ var (
 	Machine    = label(runtimev1alpha1.LabelMachine)
 	// Host finds what is bound to a host by its label.
 	Host = label(runtimev1alpha1.LabelHost)
+	// VolumeUID finds the attachments of a Volume by their label.
+	VolumeUID = label(storagev1alpha1.LabelVolumeUID)
+	// VolumeHolder finds the Volumes that a Machine has, by its name.
+	VolumeHolder = Index{Name: storagev1alpha1.VolumeHolderField, Of: func(obj client.Object) []string {
+		if vol, ok := obj.(*storagev1alpha1.Volume); ok && vol.Status.Holder != nil {
+			return []string{vol.Status.Holder.Name}
+		}
+		return nil
+	}}
+	// Provider finds the reports about the hosts by the UID of the provider that makes them.
+	Provider = Index{Name: "provider", Of: func(obj client.Object) []string {
+		if report, ok := obj.(*runtimev1alpha1.HostProviderStatus); ok {
+			return []string{string(report.Spec.ProviderRef.UID)}
+		}
+		return nil
+	}}
 )
 
 // label finds the objects whose label key has the value asked for, as
@@ -62,7 +79,8 @@ type addition struct {
 
 // Add adds x for kinds to a cache (the GetFieldIndexer of a manager or cluster),
 // before that starts. Each controller adds what it uses, also if another one of
-// the same cache did so already.
+// the same cache did so already. It keeps the cache for good, so it is for one that
+// lives as long as the process.
 func (x Index) Add(cache client.FieldIndexer, kinds ...client.Object) error {
 	added.Lock()
 	defer added.Unlock()

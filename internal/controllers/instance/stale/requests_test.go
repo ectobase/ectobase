@@ -33,6 +33,8 @@ import (
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/index"
+	"github.com/ectobase/ectobase/internal/index/indextest"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -57,8 +59,7 @@ func (c heldBack) List(ctx context.Context, list client.ObjectList, opts ...clie
 // holdBack makes a heldBack of the namespace and of what has none.
 func holdBack(ctx context.Context, namespace string) client.Client {
 	GinkgoHelper()
-	b := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
-		WithIndex(&storagev1alpha1.Volume{}, storagev1alpha1.VolumeHolderField, instance.VolumeHolder)
+	b := fake.NewClientBuilder().WithScheme(k8sClient.Scheme())
 	for _, list := range []client.ObjectList{
 		&computev1alpha1.MachineList{}, &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{},
 		&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.FenceList{}, &storagev1alpha1.VolumeList{},
@@ -75,6 +76,11 @@ func holdBack(ctx context.Context, namespace string) client.Client {
 		})).To(Succeed())
 	}
 	return heldBack{Client: k8sClient, then: b.Build()}
+}
+
+// indexed is cache, with the indexes that a pass lists by.
+func indexed(cache client.Client) client.Client {
+	return indextest.Client(cache, index.Machine, index.MachineUID, index.Provider, index.VolumeHolder)
 }
 
 // asked is what a pass asked the apiserver for: its reads past the cache, and its writes.
@@ -112,7 +118,7 @@ func pass(ctx context.Context, namespace string, cache client.Client, meanwhile 
 			return c.List(ctx, list, opts...)
 		},
 	})
-	writer := interceptor.NewClient(watchless{cache}, interceptor.Funcs{
+	writer := interceptor.NewClient(watchless{indexed(cache)}, interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			a.writes = append(a.writes, kindOf(obj))
 			if meanwhile.apply != nil {
@@ -327,7 +333,7 @@ var _ = Describe("a pass of the instance controller", func() {
 		// record is the lifecycle controller's part.
 		record := func(change func(*runtimev1alpha1.InstanceDelegationStatus)) {
 			GinkgoHelper()
-			records := instance.Records{Client: k8sClient, Reader: k8sClient, Owner: client.FieldOwner(instance.FieldManager)}
+			records := instance.Records{Client: indexed(k8sClient), Reader: k8sClient, Owner: client.FieldOwner(instance.FieldManager)}
 			Eventually(func() error { return records.Update(ctx, assignment(), change) }).Should(Succeed())
 		}
 		revoke := func() {
@@ -443,7 +449,7 @@ var _ = Describe("a pass of the instance controller", func() {
 			namesData()
 			before := holdBack(ctx, ns)
 			machine("db", volume("data"))
-			_, err := (&instance.Reconciler{Client: k8sClient, APIReader: k8sClient}).Reconcile(ctx, ctrl.Request{NamespacedName: key("db")})
+			_, err := (&instance.Reconciler{Client: indexed(k8sClient), APIReader: k8sClient}).Reconcile(ctx, ctrl.Request{NamespacedName: key("db")})
 			Expect(err).NotTo(HaveOccurred())
 			_, err = grantOf("db.e1.data")
 			Expect(err).NotTo(HaveOccurred())

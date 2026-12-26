@@ -22,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // Subject is one entry of an assignment's record (status.delegation
@@ -231,13 +232,16 @@ func (r Records) Assignment(ctx context.Context, key client.ObjectKey, uid types
 
 // BaseGrants lists the grants of the assignment a past the cache.
 func (r Records) BaseGrants(ctx context.Context, a *runtimev1alpha1.MachineInstance) ([]client.Object, error) {
-	sel := client.MatchingLabels{
-		runtimev1alpha1.LabelMachineUID: string(a.Spec.MachineRef.UID),
-		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(a.Spec.Epoch, 10),
-	}
+	return baseGrants(ctx, r.Reader, a, client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(a.Spec.MachineRef.UID)})
+}
+
+// baseGrants lists the grants of the assignment a, as reader shows them. ofMachine selects
+// those of its Machine.
+func baseGrants(ctx context.Context, reader client.Reader, a *runtimev1alpha1.MachineInstance, ofMachine client.ListOption) ([]client.Object, error) {
+	ofEpoch := client.MatchingLabels{runtimev1alpha1.LabelEpoch: strconv.FormatInt(a.Spec.Epoch, 10)}
 	var out []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.Reader.List(ctx, nets, client.InNamespace(a.Namespace), sel); err != nil {
+	if err := reader.List(ctx, nets, client.InNamespace(a.Namespace), ofMachine, ofEpoch); err != nil {
 		return nil, fmt.Errorf("listing the network grants of %s: %w", a.Name, err)
 	}
 	for i := range nets.Items {
@@ -246,7 +250,7 @@ func (r Records) BaseGrants(ctx context.Context, a *runtimev1alpha1.MachineInsta
 		}
 	}
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.Reader.List(ctx, vols, client.InNamespace(a.Namespace), sel); err != nil {
+	if err := reader.List(ctx, vols, client.InNamespace(a.Namespace), ofMachine, ofEpoch); err != nil {
 		return nil, fmt.Errorf("listing the volume grants of %s: %w", a.Name, err)
 	}
 	for i := range vols.Items {
@@ -270,7 +274,7 @@ func (r Records) namedGrants(ctx context.Context, a *runtimev1alpha1.MachineInst
 	for _, v := range a.Spec.Volumes {
 		vols[v.AttachmentName] = true
 	}
-	cached, err := Records{Reader: r.Client}.BaseGrants(ctx, a)
+	cached, err := baseGrants(ctx, r.Client, a, index.MachineUID.Is(string(a.Spec.MachineRef.UID)))
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/index"
 )
 
 // NextEpoch is the epoch m moves to next: above its epoch, above every epoch
@@ -200,7 +201,7 @@ func (r *Reconciler) providerRefusals(ctx context.Context, out refusals, p provi
 		out.add(computev1alpha1.ReasonProviderUnavailable, "%s is not ready: %s", p.what, p.ready.Message)
 	}
 	reports := &runtimev1alpha1.HostProviderStatusList{}
-	if err := r.List(ctx, reports); err != nil {
+	if err := r.List(ctx, reports, index.Provider.Is(string(p.ref.UID))); err != nil {
 		return fmt.Errorf("listing the providers' reports: %w", err)
 	}
 	for i := range reports.Items {

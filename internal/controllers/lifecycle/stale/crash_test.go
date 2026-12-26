@@ -440,7 +440,7 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 		lifecycle *lifecycle.Reconciler
 	}
 	start := func(crashAt int) *controllers {
-		c := &crashing{Client: unlimited, at: crashAt}
+		c := &crashing{Client: indexed(unlimited), at: crashAt}
 		return &controllers{
 			c:         c,
 			instance:  &instance.Reconciler{Client: c, APIReader: unlimited},
@@ -526,7 +526,7 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 			s.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonHostsLost).WithMessage("reported by the test").WithLastTransitionTime(metav1.Now()))
 		})
-		before := &lifecycle.Reconciler{Client: unlimited, APIReader: unlimited}
+		before := &lifecycle.Reconciler{Client: indexed(unlimited), APIReader: unlimited}
 		_, err := before.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(w.machine(ctx).Status.Conditions).To(ContainElement(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
@@ -651,8 +651,8 @@ var _ = Describe("a pass that is to grant while its range is cut off", func() {
 			DeferCleanup(unlimited.Delete, ctx, ns)
 			w := newWorld(ctx, ns.Name, ending{stuck: true})
 			req := ctrl.Request{NamespacedName: w.key("web")}
-			grant := &instance.Reconciler{Client: unlimited, APIReader: unlimited}
-			recovery := &lifecycle.Reconciler{Client: unlimited, APIReader: unlimited}
+			grant := &instance.Reconciler{Client: indexed(unlimited), APIReader: unlimited}
+			recovery := &lifecycle.Reconciler{Client: indexed(unlimited), APIReader: unlimited}
 			for range 6 {
 				_, err := grant.Reconcile(ctx, req)
 				Expect(err).NotTo(HaveOccurred())
@@ -673,7 +673,7 @@ var _ = Describe("a pass that is to grant while its range is cut off", func() {
 				}
 				Expect(w.fence(ctx)).NotTo(BeNil())
 			}}
-			_, err := (&instance.Reconciler{Client: unlimited, APIReader: held}).Reconcile(ctx, req)
+			_, err := (&instance.Reconciler{Client: indexed(unlimited), APIReader: held}).Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 			if more = held.at <= 0; !more {
 				Expect(at).To(BeNumerically(">", 3), "the pass reads past the cache before it grants")
