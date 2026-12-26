@@ -420,7 +420,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registered).
 		Watches(&storagev1alpha1.VolumePool{}, volumePoolToMachines, registered).
-		Watches(&coordinationv1.Lease{}, refusedToo, builder.WithPredicates(leaseResumed(r.leaseNamespace()))).
+		Watches(&coordinationv1.Lease{}, refusedToo, builder.WithPredicates(leaseResumed(r.leaseNamespace(), func(l *coordinationv1.Lease) { r.leases.Expiry(l, time.Now()) }))).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, refusedToo, builder.WithPredicates(providerChanged())).
 		Watches(&storagev1alpha1.VolumePool{}, refusedToo, builder.WithPredicates(providerChanged())).
 		Complete(r)

@@ -256,15 +256,26 @@ func providerChanged() predicate.Predicate {
 // leaseResumed lets through a Lease of namespace that is new, has another
 // holder, or is renewed after it ran out: every other renewal says what the
 // one before did. Both times are the renewer's.
-func leaseResumed(namespace string) predicate.Predicate {
+//
+// note gets each of them, also those that wake nobody: whether a holder is live is counted
+// from when its renewal was first seen, so it must not be seen only once a Machine needs it.
+func leaseResumed(namespace string, note func(*coordinationv1.Lease)) predicate.Predicate {
 	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool { return e.Object.GetNamespace() == namespace },
+		CreateFunc: func(e event.CreateEvent) bool {
+			l, ok := e.Object.(*coordinationv1.Lease)
+			if !ok || l.Namespace != namespace {
+				return false
+			}
+			note(l)
+			return true
+		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			was, ok := e.ObjectOld.(*coordinationv1.Lease)
 			is, ok2 := e.ObjectNew.(*coordinationv1.Lease)
 			if !ok || !ok2 || is.Namespace != namespace || is.Spec.RenewTime == nil {
 				return false
 			}
+			note(is)
 			if was.Spec.RenewTime == nil || was.Spec.LeaseDurationSeconds == nil || ptr.Deref(was.Spec.HolderIdentity, "") != ptr.Deref(is.Spec.HolderIdentity, "") {
 				return true
 			}

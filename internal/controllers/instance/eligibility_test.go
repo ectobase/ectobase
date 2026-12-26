@@ -44,7 +44,8 @@ func TestLeaseResumed(t *testing.T) {
 		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "volume-pool.p"}, Spec: coordinationv1.LeaseSpec{
 			HolderIdentity: ptr.To(holder), LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NewMicroTime(start.Add(renewed)))}}
 	}
-	p := leaseResumed("ns")
+	var noted []*coordinationv1.Lease
+	p := leaseResumed("ns", func(l *coordinationv1.Lease) { noted = append(noted, l) })
 	for name, tc := range map[string]struct {
 		is   *coordinationv1.Lease
 		want bool
@@ -58,8 +59,17 @@ func TestLeaseResumed(t *testing.T) {
 		if got := p.Update(event.UpdateEvent{ObjectOld: lease("ns", "a", 0), ObjectNew: tc.is}); got != tc.want {
 			t.Errorf("%s: %v", name, got)
 		}
+		// A renewal that wakes nobody is noted all the same: else a provider that stopped long
+		// ago runs for one more Lease, from the first Machine that needs it.
+		if ours := tc.is.Namespace == "ns"; ours != (len(noted) == 1 && noted[0] == tc.is) {
+			t.Errorf("%s: noted %v", name, noted)
+		}
+		noted = nil
 	}
 	if !p.Create(event.CreateEvent{Object: lease("ns", "a", 0)}) || p.Create(event.CreateEvent{Object: lease("other", "a", 0)}) {
 		t.Error("a new Lease of the namespace, and only that, wakes the Machines")
+	}
+	if len(noted) != 1 || noted[0].Namespace != "ns" {
+		t.Errorf("of the new Leases, noted %v", noted)
 	}
 }
