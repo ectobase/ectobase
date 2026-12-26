@@ -275,6 +275,14 @@ func TestLeaks(t *testing.T) {
 			if err := w.create(ctx, m); err != nil {
 				return err
 			}
+			// The VM may run before the backend has its interface, and would then leave nothing there.
+			_, h, err := w.cellOf(ctx, m)
+			if err != nil {
+				return err
+			}
+			if _, err := w.holdingsWith(ctx, h); err != nil {
+				return err
+			}
 			class := &networkingv1alpha1.NetworkAttachmentClass{}
 			if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
 				return err
