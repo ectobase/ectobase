@@ -17,11 +17,12 @@ import (
 var _ = Describe("a finalizer written while its object is deleted, on a cell", func() {
 	It("holds a grant", func(ctx SpecContext) {
 		ns := "ecto-" + uuidShort()
-		inst := bindInstance(ctx, ns, "web", "a")
+		asg := bindInstance(ctx, ns, "web", "a").Spec.AssignmentRef
+		// The copy of a base grant: a cell makes an execution's with its finalizers.
 		testenv.FinalizerHoldsAgainstDelete(ctx, admin, func(name string) client.Object {
-			return &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			return &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c-" + name}},
 				Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"},
-					InstanceName: inst.Name, InstanceUID: inst.UID, Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+					InstanceName: asg.Name, InstanceUID: asg.UID, Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, Delegation: testenv.DelegatedRange(1)}}
 		})
 	})
 
