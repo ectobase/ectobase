@@ -318,3 +318,157 @@ func TestAnOpenCreateIsRepeated(t *testing.T) {
 		})
 	}
 }
+
+// plugReq is an AttachVolume for the VM id.
+func plugReq(id string) *machinev1alpha1.AttachVolumeRequest {
+	return &machinev1alpha1.AttachVolumeRequest{Ref: createReq(id).GetRef(), Volume: &machinev1alpha1.Volume{Name: "data", AttachmentId: "v-" + id}}
+}
+
+func (h *steps) plug(ctx context.Context, req *machinev1alpha1.AttachVolumeRequest) error {
+	_, err := machinev1alpha1.NewMachineRuntimeClient(h.s.Conn(h.runtime, "")).AttachVolume(ctx, req)
+	return err
+}
+
+// plugLost makes the VM id's AttachVolume, whose answer is lost.
+func (h *steps) plugLost(id string) {
+	h.runtime.hold[mAttachVolume] = true
+	_ = h.plug(context.Background(), plugReq(id))
+}
+
+func (h *steps) powerOn(ctx context.Context, id string) error {
+	_, err := machinev1alpha1.NewMachineRuntimeClient(h.s.Conn(h.runtime, "")).UpdatePower(ctx,
+		&machinev1alpha1.UpdatePowerRequest{Ref: createReq(id).GetRef(), Power: machinev1alpha1.Power_POWER_ON, Generation: 1})
+	return err
+}
+
+const plugSteps = allSteps + "," + capability.SafeRetryAttachVolume + "," + capability.SafeRetryUpdatePower
+
+// TestAnAttachVolumeBeforeAStart: a power-on that may only be a repeat admits before it
+// the exact repeat of an AttachVolume without a known outcome, and nothing else. The
+// power-on itself waits.
+func TestAnAttachVolumeBeforeAStart(t *testing.T) {
+	bg := context.Background()
+	for _, tc := range []struct {
+		name  string
+		setup func(*steps)
+		// vm and change say what is plugged, if not i1's volume.
+		vm     string
+		change func(*machinev1alpha1.AttachVolumeRequest)
+		made   bool
+	}{
+		{name: "the repeat", setup: func(h *steps) { h.plugLost("i1") }, made: true},
+		{name: "the repeat, by the next session", setup: func(h *steps) { h.plugLost("i1"); h.open("boot-1") }, made: true},
+		{name: "never made", setup: func(h *steps) { h.createLost("i1") }},
+		{name: "answered OK", setup: func(h *steps) {
+			if err := h.plug(bg, plugReq("i1")); err != nil {
+				h.t.Fatal(err)
+			}
+			h.createLost("i1")
+		}},
+		{name: "released since", setup: func(h *steps) {
+			h.plugLost("i1")
+			if _, err := machinev1alpha1.NewMachineRuntimeClient(h.s.Conn(h.runtime, "")).DetachVolume(bg,
+				&machinev1alpha1.DetachVolumeRequest{Ref: createReq("i1").GetRef(), Name: "data", AttachmentId: "v-i1"}); err != nil {
+				h.t.Fatal(err)
+			}
+		}},
+		{name: "no promise when it was made", setup: func(h *steps) { h.promise("evpn", allSteps); h.plugLost("i1"); h.promise("evpn", plugSteps) }},
+		{name: "no promise now", setup: func(h *steps) { h.plugLost("i1"); h.promise("evpn", allSteps) }},
+		{name: "another provider's promise", setup: func(h *steps) { h.plugLost("i1"); h.promise("other", plugSteps) }},
+		{name: "at another epoch", setup: func(h *steps) { h.plugLost("i1") },
+			change: func(r *machinev1alpha1.AttachVolumeRequest) { r.Ref.Epoch = 2 }},
+		{name: "another attachment", setup: func(h *steps) { h.plugLost("i1") },
+			change: func(r *machinev1alpha1.AttachVolumeRequest) { r.Volume.AttachmentId = "v-i1b" }},
+		{name: "another volume", setup: func(h *steps) { h.plugLost("i1") },
+			change: func(r *machinev1alpha1.AttachVolumeRequest) { r.Volume.Name = "more" }},
+		{name: "another VM's machine", setup: func(h *steps) { h.plugLost("i1") }, vm: "i2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSteps(t)
+			h.promise("evpn", plugSteps)
+			tc.setup(h)
+			id := cmpOr(tc.vm, "i1")
+			req := plugReq(id)
+			if tc.change != nil {
+				tc.change(req)
+			}
+			start := repeats(JournalUpdatePower, id)
+			err := h.plug(repeatOf(start, JournalAttachVolume), req)
+			if !tc.made {
+				refused(t, "AttachVolume", err)
+			} else if err != nil || len(h.j.Unresolved()) != 0 {
+				t.Errorf("AttachVolume: %v, and %v unresolved; want it made and resolved", err, unresolvedOps(h.j))
+			}
+			refused(t, "UpdatePower", h.powerOn(start, id))
+			refused(t, "AttachVolume as the start itself", h.plug(start, req))
+		})
+	}
+	t.Run("a start that no quarantine restricts", func(t *testing.T) {
+		h := newSteps(t)
+		if err := errors.Join(h.plug(repeatOf(bg, JournalAttachVolume), plugReq("i1")), h.powerOn(bg, "i1")); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestAnOpenAttachVolumeIsRepeated is the pass of a VM whose machine is there, off, and
+// lacks two volumes, once the first one's AttachVolume got no answer and the host is
+// quarantined for it. It repeats that call and makes no other. The VM starts with both
+// once the quarantine is over.
+func TestAnOpenAttachVolumeIsRepeated(t *testing.T) {
+	attachVolume := machinev1alpha1.MachineRuntime_AttachVolume_FullMethodName
+	const uo = runtimev1alpha1.QuarantineUnresolvedOperations
+	for _, tc := range []struct {
+		name     string
+		record   func(*runtimev1alpha1.HostAllocation)
+		change   func(*harness)
+		repeated bool
+	}{
+		{"UnresolvedOperations", reasons(uo), func(*harness) {}, true},
+		{"UnresolvedOperations, at a runtime promising nothing", reasons(uo), func(h *harness) { h.machines.SetCapability(capability.SafeRetry, "") }, false},
+		{"UnresolvedOperations, at a volume plugin promising nothing", reasons(uo), func(h *harness) { h.volumePlugin.SetCapability(capability.SafeRetry, "") }, false},
+		{"ForeignMachines too", reasons(runtimev1alpha1.QuarantineForeignMachines, uo), func(*harness) {}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := gatedInstance(withVolumes("root", "data", "more"))
+			h := newHarness(t, inst, boundGrant(withFinalizer), volumeGrant("root", connected), volumeGrant("data", connected), volumeGrant("more", connected))
+			h.running(t, "root")
+			h.power(t, machinev1alpha1.Power_POWER_OFF)
+			h.withSession(t)
+			h.calls.failWith(attachVolume, status.Error(codes.DeadlineExceeded, "the call's deadline expired"))
+			_, _ = h.reconcile(t)
+			if got := unresolvedOps(h.r.journal); !slices.Equal(got, []JournalOp{JournalAttachVolume}) {
+				t.Fatalf("unresolved %v, want the AttachVolume", got)
+			}
+			h.calls.failWith(attachVolume, nil)
+			tc.change(h)
+			record := h.allocation
+			h.allocation, h.hostView = tc.record, inventoried()
+			h.reconcileOK(t)
+			want, n := []string{"root"}, 0
+			if tc.repeated {
+				want, n = []string{"data", "root"}, 1
+			}
+			if got := h.calls.count(attachVolume) - 1; got != n {
+				t.Fatalf("%d more AttachVolume calls, want %d (%v)", got, n, h.calls.methods())
+			}
+			if got := h.plugged(t); !slices.Equal(got, want) {
+				t.Fatalf("the machine has %v plugged, want %v", got, want)
+			}
+			if got := len(h.r.journal.Unresolved()) == 0; got != tc.repeated {
+				t.Fatalf("resolved %v, want %v", got, tc.repeated)
+			}
+			if got := h.readyReason(); h.calls.count(updatePower) != 0 || got != runtimev1alpha1.ReasonAllocationQuarantined {
+				t.Fatalf("%d UpdatePower calls, Ready %s; want no start under the quarantine", h.calls.count(updatePower), got)
+			}
+			if !tc.repeated {
+				return
+			}
+			h.allocation, h.hostView = record, nil
+			h.reconcileOK(t)
+			if got := h.plugged(t); !slices.Equal(got, []string{"data", "more", "root"}) || h.calls.count(updatePower) != 1 {
+				t.Fatalf("%v plugged and %d UpdatePower calls, want all three and one", got, h.calls.count(updatePower))
+			}
+		})
+	}
+}

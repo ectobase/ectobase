@@ -717,7 +717,8 @@ func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1
 // all. That is how a volume reaches a machine the host has already; nothing is
 // plugged into a guest that runs, nor into a machine that still stops. A repeat
 // after a lost answer, or by the next computelet, finds the volume plugged or
-// plugs it again, which is the same call.
+// plugs it again, which is the same call. Under the quarantine that a lost answer
+// brings, only that call is made (repeatOf), and the start waits for its end.
 func (r *instanceReconciler) plug(ctx context.Context, ref *machinev1alpha1.MachineRef, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) error {
 	lacks := lacking(machine, volumes)
 	if len(lacks) > 0 && !stopped(machine) {
@@ -725,7 +726,7 @@ func (r *instanceReconciler) plug(ctx context.Context, ref *machinev1alpha1.Mach
 			Message: fmt.Sprintf("the machine is still being stopped; it starts again with %s", volumeNames(lacks))}
 	}
 	for _, v := range lacks {
-		if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.AttachVolume, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v}); err != nil {
+		if _, err := eriCall(repeatOf(ctx, JournalAttachVolume), r, endpointMachineRuntime, r.machines.AttachVolume, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v}); err != nil {
 			return fmt.Errorf("plugging volume %s: %w", v.GetName(), err)
 		}
 	}

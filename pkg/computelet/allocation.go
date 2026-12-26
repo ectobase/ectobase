@@ -217,7 +217,8 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     key) of an uncertain one, or of an Attach or a Stage that inst's VM has
 //     here already while a call for it is uncertain, at an endpoint promising
 //     its safe retry (sessionConn.retryOnly): anything new, a reservation, a
-//     machine or an attachment, is refused.
+//     machine or an attachment, is refused. The AttachVolume before a power-on
+//     is such a call of its own (repeatOf).
 func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) (retryOnly bool, refusal *gateRefusal) {
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
@@ -273,7 +274,7 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 		}
 	}
 	if _, ok := retryOps[op]; !ok || !holdsActive(inst) {
-		return "only an Active copy's or an execution's repeat of an unresolved Attach, Stage, CreateMachine or power-on is made"
+		return "only an Active copy's or an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume or power-on is made"
 	}
 	var inv *runtimev1alpha1.HostInventory
 	if a.host != nil {
@@ -367,4 +368,15 @@ type retryOnlyKey struct{}
 type retryOf struct {
 	op JournalOp
 	vm vmCalls
+}
+
+// repeatOf is ctx, a gate's, for a call of op that is made before the one that the gate
+// admitted: if that one may only be a repeat, op may only be one too, of its own.
+func repeatOf(ctx context.Context, op JournalOp) context.Context {
+	of, ok := ctx.Value(retryOnlyKey{}).(retryOf)
+	if !ok {
+		return ctx
+	}
+	of.op = op
+	return context.WithValue(ctx, retryOnlyKey{}, of)
 }

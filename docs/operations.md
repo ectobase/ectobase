@@ -299,7 +299,7 @@ lists what keeps its record's inventory quarantine on:
   provider's fence for it stands until the operator releases it there.
 
 A quarantine of `UnresolvedOperations` alone still lets an Active copy
-repeat an uncertain `Attach`, `Stage`, `CreateMachine` or power-on exactly,
+repeat an uncertain `Attach`, `Stage`, `CreateMachine`, `AttachVolume` or power-on exactly,
 at an endpoint that lists it as safe to retry, while the record is not
 `restorePending` and the current, complete inventory reports no foreign
 machine. So it may repeat an `Attach` or a `Stage` that was answered, for an
