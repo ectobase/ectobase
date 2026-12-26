@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -22,7 +23,13 @@ var _ = Describe("a delegated Machine whose host is lost while central is stoppe
 		var before = central.assignments(ctx, Default, m)
 		Expect(before).To(HaveLen(1))
 
-		t := watch.follow(m, m.assignment(ctx, Default))
+		var asg *runtimev1alpha1.MachineInstance
+		Eventually(func(g Gomega) {
+			asg = m.assignment(ctx, g)
+			g.Expect(asg.Status.Execution).NotTo(BeNil())
+			g.Expect(asg.Status.Execution.HostRef).NotTo(BeNil(), "the record names the host a moment after the VM runs there")
+		}).Should(Succeed())
+		t := watch.follow(m, asg)
 		DeferCleanup(func() { t.print("A delegated Machine loses its host while central is stopped") })
 		t.note("The Machine runs on %s with one volume and one interface. Central gave the cell epochs %d to %d.",
 			first.name, first.epoch, before[0].Spec.Delegation.UpToEpoch)
