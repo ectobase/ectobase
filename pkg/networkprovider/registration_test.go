@@ -104,7 +104,10 @@ var _ = Describe("a grant's registration", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 		Expect(next.hooks.preparedCount(na.UID)).To(BeZero())
 		Expect(next.hooks.releasedOnce(na.UID)).To(BeFalse())
-		Expect(next.calls.count(delegateCall)).To(Equal(1), "of its own grant")
+		Expect(next.network.Delegation(subject("new"))).NotTo(BeNil(), "its own grant is delegated")
+		for _, machine := range []string{"web", "db"} {
+			Expect(next.network.Delegation(subject(machine))).To(BeNil(), "nothing of %s", machine)
+		}
 		for _, call := range []string{withdrawCall, fenceCall} {
 			Expect(next.calls.count(call)).To(BeZero(), call)
 		}
