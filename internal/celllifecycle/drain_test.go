@@ -408,9 +408,15 @@ func TestWhoHadNoTurnGoesFirst(t *testing.T) {
 			switch o := o.(type) {
 			case *runtimev1alpha1.MachineInstance:
 				o.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a"}
+				if ref := o.Spec.AssignmentRef; ref != nil {
+					ref.UID = types.UID(ns + string(ref.UID))
+				} else {
+					o.Labels[runtimev1alpha1.LabelCentralUID] = ns + o.Labels[runtimev1alpha1.LabelCentralUID]
+				}
 			case *runtimev1alpha1.VolumeAttachment:
-				if o.Spec.AssignmentRef != nil {
-					o.Spec.InstanceUID = types.UID(ns + string(o.Spec.InstanceUID))
+				o.Spec.InstanceUID = types.UID(ns + string(o.Spec.InstanceUID))
+				if ref := o.Spec.AssignmentRef; ref != nil {
+					ref.UID = types.UID(ns + string(ref.UID))
 				}
 			}
 			objs = append(objs, o)
@@ -467,7 +473,23 @@ func TestWhoHadNoTurnGoesFirst(t *testing.T) {
 		t.Error("the first one looks again, and the third one had no turn yet")
 	}
 	if !looks("third") {
-		t.Error("the third one gets no turn")
+		t.Fatal("the third one gets no turn")
+	}
+	findsNone("third")
+	if looks("second") {
+		t.Error("the second one looks again, and the first one asks too and looked longer ago")
+	}
+	// One that is not to leave its host any more holds nobody up.
+	x := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(t.Context(), client.ObjectKey{Namespace: "first", Name: "web.e6"}, x); err != nil {
+		t.Fatal(err)
+	}
+	meta.RemoveStatusCondition(&x.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+	if err := r.Status().Update(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
+	if looks("first") || !looks("second") {
+		t.Error("the second one gets no turn, although the first one is to stay")
 	}
 }
 

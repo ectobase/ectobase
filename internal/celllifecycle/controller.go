@@ -76,11 +76,11 @@ type Reconciler struct {
 	DrainConcurrency         int
 	NoFitTimeout, RetryDelay time.Duration
 
-	// mu guards what follows and the start of a move (see reserve). gaveUp is when a
-	// Machine of a drained host last found no place, by the assignment's UID. What is
-	// lost with the process is only the pace.
+	// mu guards what follows and the start of a move (see reserve). asking are the
+	// Machines that are to leave a drained host and have no place, by the assignment's
+	// UID. What is lost with the process is only the pace and the order.
 	mu     sync.Mutex
-	gaveUp map[types.UID]time.Time
+	asking map[types.UID]asking
 	// brakeSince is since when the brake holds planned moves back, zero if it does not,
 	// and brakeAsked when a move last asked it (see roomless).
 	brakeSince, brakeAsked time.Time
@@ -215,6 +215,7 @@ func (r *Reconciler) step(ctx context.Context, s *state) (outcome, error) {
 	switch {
 	case s.asg == nil: // only something to clear away
 	case s.ending():
+		r.asksNoMore(s)
 		next, err = r.end(ctx, s)
 	case s.record() == nil:
 		next, err = r.start(ctx, s)

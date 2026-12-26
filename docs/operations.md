@@ -560,7 +560,9 @@ waits for in `LocalRecovery=False` (the reasons are in
 - **`NoPlaceInCell`**: the host is drained, and no other host of the cell takes the
   Machine. Its VM is not touched, and central looks for a place in another cell. If
   there is none either, the Machine says so in `Migration=False/RolledBack`. Then
-  check which cells its selector allows, make room, or end the drain.
+  check which cells its selector allows, make room, or end the drain. If several VMs have
+  no place, they get this answer one after the other, about 30 seconds each (at the
+  default `--drain-concurrency` of 1). One that says nothing yet waits for its turn.
 - **`Stopping`**: the guest on a drained host does not stop. Shut it down from
   inside, or end the drain: until the epoch is released, that powers the VM on
   again. A Machine that is being deleted waits for its guest in the same way.

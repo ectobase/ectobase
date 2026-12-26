@@ -90,6 +90,7 @@ func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.Mac
 	}
 	t := s.target()
 	if !drains(s, x) || s.lastEpoch() {
+		r.asksNoMore(s)
 		if t != nil {
 			return r.giveUp(ctx, t)
 		}
@@ -180,17 +181,63 @@ func (r *Reconciler) noMove(ctx context.Context, s *state, x, t *runtimev1alpha1
 	}
 	ctrl.LoggerFrom(ctx).Info("giving up the move off a drained host", "epoch", x.Spec.Epoch, "host", x.Spec.HostRef.Name, "cause", cause.Message)
 	r.mu.Lock()
-	if r.gaveUp == nil {
-		r.gaveUp = map[types.UID]time.Time{}
-	}
-	for uid, at := range r.gaveUp {
-		if time.Since(at) > r.retryDelay() {
-			delete(r.gaveUp, uid)
-		}
-	}
-	r.gaveUp[s.uid()] = time.Now()
+	r.keepLocked(s, asking{gaveUp: time.Now()})
 	r.mu.Unlock()
 	return r.giveUp(ctx, t)
+}
+
+// asking is what is known of a Machine that is to leave a drained host, and has no place.
+type asking struct {
+	// asked is when it last wanted to look for a place, zero if not since it gave up.
+	asked time.Time
+	// gaveUp is when it last found none, zero if it has not looked yet.
+	gaveUp time.Time
+}
+
+// keepLocked keeps a for s's Machine, and drops those that asked no more.
+func (r *Reconciler) keepLocked(s *state, a asking) {
+	for uid, o := range r.asking {
+		if time.Since(o.asked) > 3*drainPoll && time.Since(o.gaveUp) > r.retryDelay()+3*drainPoll {
+			delete(r.asking, uid)
+		}
+	}
+	if r.asking == nil {
+		r.asking = map[types.UID]asking{}
+	}
+	r.asking[s.uid()] = a
+}
+
+// asks notes that s's Machine wants to look for a place. If it is too soon after it
+// found none, it returns how long to wait, and the Machine does not count as asking.
+func (r *Reconciler) asks(s *state) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.asking[s.uid()]
+	if left := r.retryDelay() - time.Since(a.gaveUp); left > 0 {
+		return left
+	}
+	a.asked = time.Now()
+	r.keepLocked(s, a)
+	return 0
+}
+
+// asksNoMore forgets s's Machine, which is not to leave its host any more.
+func (r *Reconciler) asksNoMore(s *state) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.asking, s.uid())
+}
+
+// othersFirstLocked: another Machine asks too, and looked longer ago than s's, or never.
+// One that has stopped asking, whatever the cause, counts for three polls at most.
+func (r *Reconciler) othersFirstLocked(s *state) bool {
+	mine := r.asking[s.uid()]
+	for _, o := range r.asking {
+		if time.Since(o.asked) <= 3*drainPoll && o.gaveUp.Before(mine.gaveUp) {
+			return true
+		}
+	}
+	return false
 }
 
 // stays says why x stays on its host, which is drained.
@@ -226,9 +273,10 @@ func (r *Reconciler) retryDelay() time.Duration {
 
 // reserve makes the execution that holds a place for x's next epoch, if it is this
 // Machine's turn. At most DrainConcurrency Machines of the cell are on their way off a
-// drained host at once, so counting them and making one more go under one lock. A
-// Machine that found no place lets the others try first. This only sets the pace:
-// one too many, as after a change of leaders, does no harm.
+// drained host at once, so counting them and making one more go under one lock. Among
+// those that ask, who looked longest ago goes first. So each gets its turn, however many
+// find no place. This only sets the pace and the order: one too many, or one out of
+// order, as after a change of leaders, does no harm.
 func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
 	// The brake on mass loss holds a planned move too: it takes room in the cell.
 	held, err := r.Brake(ctx)
@@ -240,6 +288,9 @@ func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.M
 	}
 	wait := held
 	if wait == "" {
+		if left := r.asks(s); left > 0 {
+			return move{why: s.noPlace(), after: left}, nil
+		}
 		// The cache is asked first, without the lock, as many may wait for long.
 		wait, err = r.turn(ctx, r.Client, s)
 	}
@@ -249,12 +300,14 @@ func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.M
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if left := r.retryDelay() - time.Since(r.gaveUp[s.uid()]); left > 0 {
-		return move{why: s.noPlace(), after: left}, nil
+	if r.othersFirstLocked(s) {
+		return move{why: s.noPlace(), after: drainPoll}, nil
 	}
 	if wait, err = r.turn(ctx, r.APIReader, s); err != nil || wait != "" {
 		return move{why: s.noPlace(), after: drainPoll}, err
 	}
+	// It has its turn, and holds nobody up from here on, whatever comes of it.
+	delete(r.asking, s.uid())
 	live, blocked, err := r.goesLive(ctx, s, x)
 	if err != nil {
 		return move{}, err
