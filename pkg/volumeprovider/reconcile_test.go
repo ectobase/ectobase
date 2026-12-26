@@ -488,22 +488,26 @@ func TestVolumeDeleteShowsInUseAndTriesAgain(t *testing.T) {
 	}
 }
 
-func TestVolumeDeleteWaitsForAttachmentsReadPastTheCache(t *testing.T) {
+func TestVolumeDeleteWaitsForItsHolder(t *testing.T) {
 	vol := deletingVolume()
+	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	// No attachment is to be seen: central may be about to create it.
+	vol.Status.Holder = &storagev1alpha1.VolumeHolder{Name: "web", UID: "web-uid"}
 	h := newHarness(t, vol)
-	// The cache shows no attachment of the volume; the apiserver does.
-	live := placedGrant()
-	h.volumes.reader = newFakeReader(t, live)
 
 	res, err := h.volumes.Reconcile(t.Context(), volumeKey)
-	if err != nil || res.RequeueAfter != DefaultResyncInterval {
-		t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
+	if err != nil || !res.IsZero() {
+		t.Fatalf("Reconcile = %+v, %v; want to wait for the Volume's next change", res, err)
 	}
 	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName); n != 0 {
-		t.Fatalf("%d DeleteVolume calls while an attachment of the volume exists", n)
+		t.Fatalf("%d DeleteVolume calls while a Machine has the volume", n)
 	}
 	if h.droppedFinalizer(vol) {
-		t.Fatal("the finalizer was dropped while an attachment of the volume exists")
+		t.Fatal("the finalizer was dropped while a Machine has the volume")
+	}
+	if phase, reason, message := h.lastVolumeStatus(t); phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonInUse ||
+		!strings.Contains(message, "Machine web") {
+		t.Fatalf("status = %s, %s, %q; want Available, InUse and the Machine's name", phase, reason, message)
 	}
 }
 
@@ -537,19 +541,6 @@ func TestGrantOfAnEarlierVolumeIncarnationIsNotDelegated(t *testing.T) {
 	if len(h.applies()) != 0 {
 		t.Fatalf("applied %v to a grant of an earlier incarnation of its Volume", h.applies())
 	}
-}
-
-// newFakeReader is a reader of objs alone, standing for the apiserver behind
-// a cache that does not show them.
-func newFakeReader(t *testing.T, objs ...client.Object) client.Reader {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
 
 func TestGrantOfATerminatingVolumeWaits(t *testing.T) {

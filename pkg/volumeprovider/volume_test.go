@@ -9,12 +9,15 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -301,23 +304,34 @@ var _ = Describe("volume reconciler", func() {
 		Expect(b.volumes.VolumeIDs()).To(BeEmpty())
 	})
 
-	It("deletes a Volume on its backend only once no attachment of it is left", func() {
+	It("deletes a Volume on its backend only once no Machine is its holder, and names the one that is", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
 		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
 		expectAvailable(vol, "10Gi")
-		va := newGrant(vol, "web.e1.root", 1, false)
+		// Central has taken an epoch for the Machine, and not created the attachment yet.
+		Expect(central.Status().Apply(ctx, storageac.Volume(vol.Name, ns).WithUID(vol.UID).WithStatus(storageac.VolumeStatus().
+			WithAttachmentEpoch(1).WithHolder(storageac.VolumeHolder().WithName("web").WithUID("web-uid"))),
+			client.FieldOwner("test-instance"), client.ForceOwnership)).To(Succeed())
 
 		Expect(central.Delete(ctx, vol)).To(Succeed())
-		Consistently(func(g Gomega) {
+		waits := func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			c := meta.FindStatusCondition(vol.Status.Conditions, storagev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(storagev1alpha1.ReasonInUse))
+			g.Expect(c.Message).To(ContainSubstring("Machine web"))
 			g.Expect(b.volumes.VolumeIDs()).To(ConsistOf(string(vol.UID)))
-		}).WithTimeout(3 * time.Second).Should(Succeed())
+		}
+		Eventually(waits).Should(Succeed())
+		Consistently(waits).WithTimeout(3 * time.Second).Should(Succeed())
 		Expect(b.calls.count(deleteVolume)).To(BeZero())
 
-		By("deleting the attachment")
-		Expect(central.Delete(ctx, va)).To(Succeed())
+		By("clearing the holder, as central does once the Machine has let the Volume go")
+		Expect(central.Status().Patch(ctx, vol, client.RawPatch(types.MergePatchType, []byte(`{"status":{"holder":null}}`)))).To(Succeed())
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(vol), &storagev1alpha1.Volume{}).
 			Should(Satisfy(apierrors.IsNotFound))
 		Expect(b.volumes.VolumeIDs()).To(BeEmpty())

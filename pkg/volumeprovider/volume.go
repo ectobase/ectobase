@@ -33,8 +33,7 @@ import (
 // pool, through the backend's VolumeRuntime.
 type volumeReconciler struct {
 	client.Client
-	// reader reads past the cache: a Volume's attachments are checked live
-	// before it is deleted.
+	// reader reads past the cache: a Secret, and what a finalizer is taken off.
 	reader      client.Reader
 	pool        string
 	resync      time.Duration
@@ -370,19 +369,18 @@ func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume
 	return result, r.setStatus(ctx, vol, phase, CurrentCapacity(vol), vol.Status.Handle, notReady(reason, err.Error()))
 }
 
-// delete deletes vol on the backend once no VolumeAttachment of it is left,
-// read past the cache, then drops the finalizer. ERI NotFound counts as
-// done; IN_USE is retried after the resync interval, and shown: no grant is left to
-// say who still has the volume.
+// delete deletes vol on the backend once no Machine is its holder any more, and
+// says until then which one is. Then it drops the finalizer. Central clears the holder
+// once no VolumeAttachment of vol is left, and gives a Volume that is being deleted to
+// nobody, so what the cache shows is enough.
+//
+// ERI NotFound counts as done; IN_USE is retried after the resync interval, and
+// shown: no grant is left to say who still has the volume.
 func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volume) (ctrl.Result, error) {
-	attached := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.reader.List(ctx, attached, client.InNamespace(vol.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing the attachments of volume %s: %w", vol.Name, err)
-	}
-	if n := len(attached.Items); n > 0 {
-		ctrl.LoggerFrom(ctx).Info("waiting for the volume's attachments to go before deleting it", "attachments", n)
-		return ctrl.Result{RequeueAfter: r.resync}, nil
+	if h := vol.Status.Holder; h != nil {
+		// The change of the Volume that clears it brings the next pass.
+		return ctrl.Result{}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			notReady(storagev1alpha1.ReasonInUse, fmt.Sprintf("being deleted, once Machine %s has let it go", h.Name)))
 	}
 	del, err := DeleteVolumeRequest(vol)
 	if err != nil {
@@ -419,8 +417,8 @@ func (r *volumeReconciler) setStatus(ctx context.Context, vol *storagev1alpha1.V
 }
 
 // SetupWithManager registers the reconciler. A VolumeAttachment maps to its
-// Volume, so a Volume waiting to be deleted goes as soon as its last
-// attachment does. A VolumeClass maps to its Volumes, so a class created
+// Volume, so one that finds the volume lost shows on the Volume at once (see
+// lostGrant). A VolumeClass maps to its Volumes, so a class created
 // late, or one that now allows expansion, takes effect (see HeldVolume).
 func (r *volumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	grantToVolume := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
