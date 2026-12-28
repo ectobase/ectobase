@@ -61,6 +61,14 @@ vmtest vm-move                              # with VMs
 VMTEST_MACHINES=containers vmtest vm-move   # with containers, in one VM
 ```
 
+The disks of the machines are below `/tmp`. If that is too small, or in memory, name another directory with at most 50 characters:
+
+```sh
+VMTEST_DIR=/var/tmp vmtest vm-move
+```
+
+`TMPDIR` changes nothing: it is often too long for the sockets of the machines.
+
 The providers have a `make` target for each test, which builds the binaries first. `VMTEST_MACHINES` works there and with `make ci GROUP=<name>` too. The log begins with what the machines are, the processor and the kernel.
 
 A container of these tests is root on the kernel under it. It loads modules, and leaves devices behind. So `vmtest` starts containers directly only on a hosted runner, which GitHub throws away. On your machine it starts one VM in place of the runner, with the containers in it. That is how to look at a test that fails on GitHub only.

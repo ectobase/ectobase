@@ -116,7 +116,7 @@ in
           if [ -e /proc/sys/net/bridge ]; then
             sysctl --quiet net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
           fi
-          state=$(mktemp -d /tmp/vmt.XXXX)
+          state=$(mktemp -d "''${VMTEST_DIR:-/tmp}/vmt.XXXX")
           # On a hosted runner the error output is a pipe that some program has made non-blocking. A long
           # text does not fit into it when the reader is slow, and the driver ends with an error. A file
           # takes everything.
@@ -150,12 +150,20 @@ in
   # VMTEST_MACHINES says what the machines are: containers (on a hosted runner of GitHub) or vms
   # (anywhere else). Containers are root on the kernel under them, and leave modules, devices and files
   # there. So only a hosted runner has them, and any other machine gets a VM around them.
+  # VMTEST_DIR is the directory for the disks of the machines, /tmp by default.
   program = { pkgs }: pkgs.writeShellApplication {
     name = "vmtest";
     text = ''
       name=''${1:?vmtest NAME [FLAG...]}
       shift
       build() { nix build --no-link --print-out-paths "''${@:2}" ".#checks.${pkgs.stdenv.hostPlatform.system}.$name.$1"; }
+      # Where the state of the machines goes, with their disks. The path of a socket in it has at most 108
+      # bytes, so a long one fails late, and TMPDIR is often long.
+      dir=$(realpath -e -- "''${VMTEST_DIR:-/tmp}")
+      if [ ! -d "$dir" ] || [ ''${#dir} -gt 50 ]; then
+        echo "VMTEST_DIR has to be a directory with at most 50 characters, not $dir" >&2
+        exit 2
+      fi
       hosted=; default=vms
       if [ "''${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then hosted=1; default=containers; fi
       case ''${VMTEST_MACHINES:-$default} in
@@ -168,7 +176,7 @@ in
             program=$(build inContainers "$@")
             variables=()
             for v in "''${!ECTOBASE_VMTEST_@}"; do variables+=("$v=''${!v}"); done
-            exec sudo env "''${variables[@]}" "$program/bin/vmtest-in-containers"
+            exec sudo env VMTEST_DIR="$dir" "''${variables[@]}" "$program/bin/vmtest-in-containers"
           fi
           driver=$(build inContainersInVM "$@")
           ${say "$name" "containers in a VM"}
@@ -178,9 +186,8 @@ in
           exit 2
           ;;
       esac
-      # Short, as the path of a socket in it has at most 108 bytes, and one for each run: two that share
-      # it hang.
-      state=$(mktemp -d /tmp/vmt.XXXX)
+      # One for each run: two that share it hang.
+      state=$(mktemp -d "$dir/vmt.XXXX")
       # A driver that ends early leaves its machines running. They work below the state directory.
       finish() {
         for process in /proc/[0-9]*; do
