@@ -264,16 +264,16 @@ func TestMachineRuntimeDropsEveryAnswer(t *testing.T) {
 			return err
 		}, func(t *testing.T, c clients) bool { return len(machine(t, c.source, "vm").GetInterfaces()) == 0 }},
 		"AttachVolume": {create, func(ctx context.Context, c clients) error {
-			_, err := c.source.AttachVolume(ctx, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: volume})
+			_, err := c.source.AttachVolume(ctx, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: volume, Order: 1})
 			return err
 		}, func(t *testing.T, c clients) bool { return len(machine(t, c.source, "vm").GetVolumes()) == 1 }},
 		"DetachVolume": {func(t *testing.T, c clients) {
 			create(t, c)
-			if _, err := c.source.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: volume}); err != nil {
+			if _, err := c.source.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: volume, Order: 1}); err != nil {
 				t.Fatal(err)
 			}
 		}, func(ctx context.Context, c clients) error {
-			_, err := c.source.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "data", AttachmentId: "v1"})
+			_, err := c.source.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "data", AttachmentId: "v1", Order: 2})
 			return err
 		}, func(t *testing.T, c clients) bool { return len(machine(t, c.source, "vm").GetVolumes()) == 0 }},
 		"PrepareMigration": {pair, func(ctx context.Context, c clients) error {

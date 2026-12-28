@@ -107,9 +107,14 @@ type MachineRuntimeClient interface {
 	// made of, such as its attachment at the NetworkPlugin, before an OK.
 	DetachInterface(ctx context.Context, in *DetachInterfaceRequest, opts ...grpc.CallOption) (*DetachInterfaceResponse, error)
 	// AttachVolume adds a volume to a machine, also while it runs. A host that
-	// has no room for the device now answers RESOURCE_EXHAUSTED with reason
-	// INSUFFICIENT_CAPACITY and attaches nothing. ectobase reports that and tries
-	// again.
+	// has no room for the device now, such as a machine without a free slot,
+	// answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY and attaches
+	// nothing. ectobase reports that and tries again.
+	//
+	// A call that comes later than a DetachVolume with a higher order is
+	// FAILED_PRECONDITION, without a reason, and attaches nothing
+	// (AttachVolumeRequest.order): the device that it names may be another
+	// customer's disk by then.
 	AttachVolume(ctx context.Context, in *AttachVolumeRequest, opts ...grpc.CallOption) (*AttachVolumeResponse, error)
 	// DetachVolume takes a volume away. It is idempotent: a volume that the
 	// machine does not have is no error.
@@ -119,8 +124,10 @@ type MachineRuntimeClient interface {
 	// GetMachine. The caller tries again. It must not unstage the volume
 	// (VolumePlugin) before an OK.
 	//
-	// OK says that the machine no longer uses the device, not that every request
-	// to it has ended.
+	// OK says that the machine itself has the device no more, by the word of its
+	// hypervisor. That the runtime's own record lacks the volume is not enough: the
+	// runtime may have ended between the plug and its record. OK does not say that
+	// every request to the device has ended.
 	DetachVolume(ctx context.Context, in *DetachVolumeRequest, opts ...grpc.CallOption) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
 	// attempt attempt_id and returns its endpoint. A provider advertising
@@ -463,9 +470,14 @@ type MachineRuntimeServer interface {
 	// made of, such as its attachment at the NetworkPlugin, before an OK.
 	DetachInterface(context.Context, *DetachInterfaceRequest) (*DetachInterfaceResponse, error)
 	// AttachVolume adds a volume to a machine, also while it runs. A host that
-	// has no room for the device now answers RESOURCE_EXHAUSTED with reason
-	// INSUFFICIENT_CAPACITY and attaches nothing. ectobase reports that and tries
-	// again.
+	// has no room for the device now, such as a machine without a free slot,
+	// answers RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY and attaches
+	// nothing. ectobase reports that and tries again.
+	//
+	// A call that comes later than a DetachVolume with a higher order is
+	// FAILED_PRECONDITION, without a reason, and attaches nothing
+	// (AttachVolumeRequest.order): the device that it names may be another
+	// customer's disk by then.
 	AttachVolume(context.Context, *AttachVolumeRequest) (*AttachVolumeResponse, error)
 	// DetachVolume takes a volume away. It is idempotent: a volume that the
 	// machine does not have is no error.
@@ -475,8 +487,10 @@ type MachineRuntimeServer interface {
 	// GetMachine. The caller tries again. It must not unstage the volume
 	// (VolumePlugin) before an OK.
 	//
-	// OK says that the machine no longer uses the device, not that every request
-	// to it has ended.
+	// OK says that the machine itself has the device no more, by the word of its
+	// hypervisor. That the runtime's own record lacks the volume is not enough: the
+	// runtime may have ended between the plug and its record. OK does not say that
+	// every request to the device has ended.
 	DetachVolume(context.Context, *DetachVolumeRequest) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
 	// attempt attempt_id and returns its endpoint. A provider advertising

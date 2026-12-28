@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,6 +122,22 @@ type MachineFixture struct {
 	// HangVMM makes the VMM of Target's machine id stop answering (hang
 	// true), or answer again.
 	HangVMM func(t *testing.T, id string, hang bool)
+
+	// The hooks of the rows on volumes. A row that needs one the fixture lacks is
+	// skipped.
+	//
+	// Disks are the serial numbers of the disks that the hypervisor of Source's
+	// machine id has, by the name of the volume: by the hypervisor's own word, not
+	// by the runtime's record. Disks that are no volume of the machine, such as one
+	// for its configuration, are left out.
+	Disks func(t *testing.T, id string) map[string]string
+	// PlugUnrecorded gives the hypervisor of Source's machine id, which runs, the
+	// volume v without the runtime's record of it, as an AttachVolume does whose
+	// runtime dies in the middle. It needs Disks.
+	PlugUnrecorded func(t *testing.T, id string, v *machinev1alpha1.Volume)
+	// VolumeSlots is how many volumes one of NewSpec's machines can have beside
+	// those of its spec. 0: the runtime has no limit that the suite can reach.
+	VolumeSlots int
 }
 
 // machineSuite is the state of one MachineRuntime run.
@@ -135,7 +152,12 @@ type machineSuite struct {
 	// pausedReceive: Target advertises
 	// eri.ectobase.dev/migration-paused-receive.
 	pausedReceive bool
+	// order is the last number of an AttachVolume or a DetachVolume.
+	order atomic.Uint64
 }
+
+// nextOrder is the number of the next AttachVolume or DetachVolume.
+func (s *machineSuite) nextOrder() uint64 { return s.order.Add(1) }
 
 // MachineRuntime checks a MachineRuntime endpoint against ERI spec §3, as
 // revised by §7. It is node tier: CreateMachine acquires, DeleteMachine cleans
@@ -162,6 +184,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	expectOK(t, err, "GetInfo of Source")
 	s.deletedRows(t)
 	s.safeRetryRows(t, sourceInfo.GetCapabilities())
+	s.volumeRows(t, sourceInfo.GetCapabilities())
 
 	t.Run("CreateMachine is idempotent", func(t *testing.T) {
 		c := s.source(t)
@@ -277,7 +300,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		for range 2 {
 			_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: old.GetRef(), Interface: iface})
 			expectOK(t, err, "AttachInterface (idempotent)")
-			_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol})
+			_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol, Order: s.nextOrder()})
 			expectOK(t, err, "AttachVolume (idempotent)")
 		}
 		// The guest runs: each Detach completes once it released the
@@ -296,7 +319,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		}
 		_, err = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: old.GetRef(), Name: iface.GetName()})
 		repeated(ifaceDone, err, "repeated DetachInterface")
-		_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: old.GetRef(), Name: vol.GetName()})
+		_, err = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: old.GetRef(), Name: vol.GetName(), Order: s.nextOrder()})
 		repeated(volDone, err, "repeated DetachVolume")
 		s.eventuallyMachine(t, c, old, "the machine after its devices' completed Detach", func(m *machinev1alpha1.Machine) error {
 			if (ifaceDone && slices.Contains(interfaceNames(m), iface.GetName())) || (volDone && slices.Contains(volumeNames(m), vol.GetName())) {
@@ -311,7 +334,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		// STALE_EPOCH into UNAVAILABLE.
 		_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: old.GetRef(), Interface: iface})
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "AttachInterface of the superseded machine")
-		_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol})
+		_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: old.GetRef(), Volume: vol, Order: s.nextOrder()})
 		expectReason(t, err, eristatus.ReasonStaleEpoch, "AttachVolume of the superseded machine")
 	})
 
@@ -326,7 +349,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		iface, vol := s.newInterface(t, "eth1"), s.newVolume(t, "data")
 		_, err = c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: req.GetRef(), Interface: iface})
 		expectOK(t, err, "AttachInterface")
-		_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: vol})
+		_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: vol, Order: s.nextOrder()})
 		expectOK(t, err, "AttachVolume")
 		s.eventuallyMachine(t, c, req, "the hot-plugged devices", func(m *machinev1alpha1.Machine) error {
 			if !slices.Contains(interfaceNames(m), iface.GetName()) || !slices.Contains(volumeNames(m), vol.GetName()) {
@@ -697,7 +720,7 @@ func (s *machineSuite) detachEventually(t *testing.T, c machinev1alpha1.MachineR
 			return err
 		},
 		func(ctx context.Context) error {
-			_, err := c.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: vol})
+			_, err := c.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: vol, Order: s.nextOrder()})
 			return err
 		})
 	if err != nil {

@@ -125,35 +125,36 @@ func (s *machineSuite) safeRetryRows(t *testing.T, caps map[string]string) {
 		kind string
 		op   string
 		// attach attaches the device of attachment under name: the same
-		// device for the same attachment, as a repeat sends it.
-		attach func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error
-		detach func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error
+		// device for the same attachment, as a repeat sends it. order is the
+		// call's number, which an interface has not.
+		attach func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, order uint64) error
+		detach func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, order uint64) error
 		names  func(*machinev1alpha1.Machine) []string
 	}
 	// devices are the devices built, by attachment id.
 	devices := map[string]proto.Message{}
 	for _, d := range []device{
 		{kind: "interface", op: capability.SafeRetryAttachInterface,
-			attach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error {
+			attach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, _ uint64) error {
 				i := proto.CloneOf(once(devices, attachment, func() *machinev1alpha1.Interface { return s.newInterface(t, name) }))
 				i.AttachmentId = attachment
 				_, err := c.AttachInterface(t.Context(), &machinev1alpha1.AttachInterfaceRequest{Ref: ref, Interface: i})
 				return err
 			},
-			detach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error {
+			detach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, _ uint64) error {
 				_, err := c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: ref, Name: name, AttachmentId: attachment})
 				return err
 			},
 			names: interfaceNames},
 		{kind: "volume", op: capability.SafeRetryAttachVolume,
-			attach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error {
+			attach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, order uint64) error {
 				v := proto.CloneOf(once(devices, attachment, func() *machinev1alpha1.Volume { return s.newVolume(t, name) }))
 				v.AttachmentId = attachment
-				_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v})
+				_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v, Order: order})
 				return err
 			},
-			detach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string) error {
-				_, err := c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name, AttachmentId: attachment})
+			detach: func(t *testing.T, c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef, name, attachment string, order uint64) error {
+				_, err := c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name, AttachmentId: attachment, Order: order})
 				return err
 			},
 			names: volumeNames},
@@ -184,22 +185,26 @@ func (s *machineSuite) safeRetryRows(t *testing.T, caps map[string]string) {
 		t.Run(fmt.Sprintf("safe retry: a delayed %s after a successful detach: the %s does not reappear", d.op, d.kind), func(t *testing.T) {
 			c, req := machine(t)
 			ref, att := req.GetRef(), unique("att")
-			expectOK(t, d.attach(t, c, ref, "dev1", att), d.op)
-			expectOK(t, d.attach(t, c, ref, "dev1", att), "the repeated "+d.op+" (one device)")
-			expectOK(t, d.detach(t, c, ref, "dev1", att), "the detach of the "+d.kind)
-			if err := d.attach(t, c, ref, "dev1", att); err == nil {
-				t.Fatalf("the delayed %s of the detached attachment succeeded", d.op)
+			first, repeat := s.nextOrder(), s.nextOrder()
+			expectOK(t, d.attach(t, c, ref, "dev1", att, first), d.op)
+			expectOK(t, d.attach(t, c, ref, "dev1", att, repeat), "the repeated "+d.op+" (one device)")
+			expectOK(t, d.detach(t, c, ref, "dev1", att, s.nextOrder()), "the detach of the "+d.kind)
+			for _, order := range []uint64{first, repeat} {
+				if err := d.attach(t, c, ref, "dev1", att, order); err == nil {
+					t.Fatalf("the delayed %s of the detached attachment succeeded", d.op)
+				}
 			}
 			absent(t, c, req, "dev1", "a delayed "+d.op+" of a detached attachment never attaches it")
 			// The name is the machine's to reuse, by another attachment.
-			expectOK(t, d.attach(t, c, ref, "dev1", unique("att")), d.op+" of another attachment under the name")
+			expectOK(t, d.attach(t, c, ref, "dev1", unique("att"), s.nextOrder()), d.op+" of another attachment under the name")
 		})
 		t.Run(fmt.Sprintf("safe retry: an %s that arrives only after the detach of its attachment never attaches it", d.op), func(t *testing.T) {
 			c, req := machine(t)
 			ref, att := req.GetRef(), unique("att")
 			// The original never reached the host before the detach.
-			expectOK(t, d.detach(t, c, ref, "dev1", att), "the detach of an attachment the machine does not have")
-			if err := d.attach(t, c, ref, "dev1", att); err == nil {
+			order := s.nextOrder()
+			expectOK(t, d.detach(t, c, ref, "dev1", att, s.nextOrder()), "the detach of an attachment the machine does not have")
+			if err := d.attach(t, c, ref, "dev1", att, order); err == nil {
 				t.Fatalf("the %s of the detached attachment succeeded", d.op)
 			}
 			absent(t, c, req, "dev1", "an attachment detached before it arrived is never attached")
@@ -207,15 +212,15 @@ func (s *machineSuite) safeRetryRows(t *testing.T, caps map[string]string) {
 		t.Run(fmt.Sprintf("safe retry: a detach naming another attachment of the %s's name is CONFLICT, and the %s stays", d.kind, d.kind), func(t *testing.T) {
 			c, req := machine(t)
 			ref, att := req.GetRef(), unique("att")
-			expectOK(t, d.attach(t, c, ref, "dev1", att), d.op)
-			expectReason(t, d.detach(t, c, ref, "dev1", unique("att")), eristatus.ReasonConflict, "a detach naming another attachment")
+			expectOK(t, d.attach(t, c, ref, "dev1", att, s.nextOrder()), d.op)
+			expectReason(t, d.detach(t, c, ref, "dev1", unique("att"), s.nextOrder()), eristatus.ReasonConflict, "a detach naming another attachment")
 			s.eventuallyMachine(t, c, req, "the "+d.kind+" a detach of another attachment left", func(m *machinev1alpha1.Machine) error {
 				if !slices.Contains(d.names(m), "dev1") {
 					return fmt.Errorf("the %s dev1 is gone after a detach of another attachment", d.kind)
 				}
 				return nil
 			})
-			expectOK(t, d.attach(t, c, ref, "dev1", att), "the repeated "+d.op+", after the refused detach")
+			expectOK(t, d.attach(t, c, ref, "dev1", att, s.nextOrder()), "the repeated "+d.op+", after the refused detach")
 		})
 	}
 }

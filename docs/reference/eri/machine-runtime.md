@@ -138,7 +138,9 @@ A guest that runs lets go of the device only after a while. Until it has, Detach
 
 ## AttachVolume { #attachvolume }
 
-AttachVolume adds a volume to a machine, also while it runs. A host that has no room for the device now answers `RESOURCE_EXHAUSTED` with reason `INSUFFICIENT_CAPACITY` and attaches nothing. ectobase reports that and tries again.
+AttachVolume adds a volume to a machine, also while it runs. A host that has no room for the device now, such as a machine without a free slot, answers `RESOURCE_EXHAUSTED` with reason `INSUFFICIENT_CAPACITY` and attaches nothing. ectobase reports that and tries again.
+
+A call that comes later than a `DetachVolume` with a higher order is `FAILED_PRECONDITION`, without a reason, and attaches nothing ([`AttachVolumeRequest.order`](#attachvolumerequest-order)): the device that it names may be another customer's disk by then.
 
 **Request:** `AttachVolumeRequest`{ #attachvolumerequest }
 
@@ -148,6 +150,11 @@ AttachVolume adds a volume to a machine, also while it runs. A host that has no 
 `volume`{ #attachvolumerequest-volume } [Volume](#volume)
 :   `volume` is the volume to add.
 
+`order`{ #attachvolumerequest-order } uint64
+:   `order` is the number of the call. The caller gives each `AttachVolume` and `DetachVolume` of a machine a number that is higher than those of all before it, also when it repeats a call. It must not be 0 (`INVALID_ARGUMENT`).
+
+    A runtime that lists `AttachVolume` in `eri.ectobase.dev/safe-retry` refuses a number that is lower than [`Machine.volume_order`](#machine-volume_order) with `FAILED_PRECONDITION` and attaches nothing, whatever volume the call names, also one that the machine has: the call was sent before a `DetachVolume` that has arrived. If the volume is still wanted, the caller repeats the call with a new number.
+
 **Response:** `AttachVolumeResponse`{ #attachvolumeresponse }, without fields
 
 ## DetachVolume { #detachvolume }
@@ -156,7 +163,7 @@ DetachVolume takes a volume away. It is idempotent: a volume that the machine do
 
 A guest that runs lets go of the device only after a while. Until it has, DetachVolume may answer UNAVAILABLE, and the volume has to stay in `GetMachine`. The caller tries again. It must not unstage the volume (VolumePlugin) before an OK.
 
-OK says that the machine no longer uses the device, not that every request to it has ended.
+OK says that the machine itself has the device no more, by the word of its hypervisor. That the runtime's own record lacks the volume is not enough: the runtime may have ended between the plug and its record. OK does not say that every request to the device has ended.
 
 **Request:** `DetachVolumeRequest`{ #detachvolumerequest }
 
@@ -167,7 +174,12 @@ OK says that the machine no longer uses the device, not that every request to it
 :   `name` of the volume.
 
 `attachment_id`{ #detachvolumerequest-attachment_id } string
-:   `attachment_id`, when set, is the `attachment_id` of the volume the call releases ([`Volume.attachment_id`](#volume-attachment_id)). A runtime listing `AttachVolume` in `eri.ectobase.dev/safe-retry` tombstones it before it answers, also when the machine does not have it. A volume of the name with another `attachment_id` is `CONFLICT`, and stays.
+:   `attachment_id`, when set, is the `attachment_id` of the volume the call releases ([`Volume.attachment_id`](#volume-attachment_id)). A volume of the name with another `attachment_id` is `CONFLICT`, and stays.
+
+`order`{ #detachvolumerequest-order } uint64
+:   `order` is the number of the call ([`AttachVolumeRequest.order`](#attachvolumerequest-order)). It must not be 0 (`INVALID_ARGUMENT`).
+
+    A runtime that lists `AttachVolume` in `eri.ectobase.dev/safe-retry` stores the highest one that it got for the machine, durably, before it unplugs anything and before it answers, also if the machine does not have the volume. So no `AttachVolume` that was sent before has an effect after it. It is kept until the machine is deleted. A `DetachVolume` with a lower number than the stored one is carried out like any other, and lowers nothing.
 
 **Response:** `DetachVolumeResponse`{ #detachvolumeresponse }, without fields
 
@@ -365,7 +377,10 @@ Volume is a disk of a machine.
 :   `encryption` is set when the hypervisor itself decrypts (native connections).
 
 `attachment_id`{ #volume-attachment_id } string
-:   `attachment_id` is the volume's immutable attachment identity (its VolumePlugin `attachment_id`), when its manager gives one: a name may be reused by another attachment, an `attachment_id` never is. A runtime listing `AttachVolume` in `eri.ectobase.dev/safe-retry` never attaches a detached `attachment_id` to the machine again.
+:   `attachment_id` is the volume's immutable attachment identity (its VolumePlugin `attachment_id`), when its manager gives one: a name may be reused by another attachment, an `attachment_id` never is. Every time that a machine gets a volume, also one that it had before, is an attachment of its own. What keeps a late call from bringing one back is [`AttachVolumeRequest.order`](#attachvolumerequest-order).
+
+`serial`{ #volume-serial } string
+:   `serial` is the serial number of the disk that the guest sees, by which it tells its disks apart: 1 to 20 printable ASCII characters without a space, as a virtio disk has room for 20 bytes. ectobase sets it on every volume, to the first 20 characters of the Volume's UID. The runtime shows it to the guest as it is, and keeps it when the machine starts again and when it moves live. A serial that is not of this form is `INVALID_ARGUMENT`. If it is empty, the runtime chooses.
 
 ### MachineSpec { #machinespec }
 
@@ -450,6 +465,9 @@ Machine is a machine as its host observes it.
 :   The guest is told that a write is done only once the volume's backend has it, on every volume of the machine, since the machine started. The runtime says so of the machine as it runs, by how it opened the disks.
 
     If the backend cuts such a machine's host off after its memory was sent to another host, the volumes still match that memory. False, or a runtime that does not know: a write the guest was told is done may be lost.
+
+`volume_order`{ #machine-volume_order } uint64
+:   `volume_order` is the highest order of a `DetachVolume` that the runtime has stored for the machine ([`DetachVolumeRequest.order`](#detachvolumerequest-order)), 0 for none. A caller whose own numbers are lower, as it lost its records, goes on above it.
 
 ### ConsoleStart { #consolestart }
 

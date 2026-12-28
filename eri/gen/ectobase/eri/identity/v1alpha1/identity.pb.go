@@ -165,15 +165,20 @@ type GetInfoResponse struct {
 	// deadline. If a later call has released, replaced or cancelled what it would
 	// set up, it stays without effect. How the endpoint makes sure of that is its
 	// own matter: it may store durably what was released, before it answers the
-	// release, or order the calls by their generation.
+	// release, or order the calls by a number that they carry. For UpdatePower and
+	// AttachVolume it is such a number: UpdatePowerRequest.generation and
+	// AttachVolumeRequest.order.
 	//
 	// What counts as a repeat depends on the call:
 	//
 	//   - CreateMachine: the same ref and spec. Other resources or another
 	//     ignition are a CONFLICT.
 	//   - UpdatePower: the same ref, power and generation.
-	//   - AttachInterface and AttachVolume: the same ref and the same
-	//     attachment_id of the device.
+	//   - AttachInterface: the same ref and the same attachment_id of the
+	//     device. One that was detached is never attached to the machine again.
+	//   - AttachVolume: the same ref and the same attachment_id of the volume. A
+	//     repeat has a higher order than the call before. One with a lower order than
+	//     the last DetachVolume of the machine is refused.
 	//   - Attach and Stage: the same attachment_id, epoch, and interface or
 	//     volume. An attachment_id that was released is never attached or staged
 	//     again.

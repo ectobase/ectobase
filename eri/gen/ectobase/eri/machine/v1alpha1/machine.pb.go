@@ -596,10 +596,19 @@ type Volume struct {
 	Encryption *v1alpha1.AtRestKey `protobuf:"bytes,6,opt,name=encryption,proto3" json:"encryption,omitempty"`
 	// attachment_id is the volume's immutable attachment identity (its
 	// VolumePlugin attachment_id), when its manager gives one: a name may be
-	// reused by another attachment, an attachment_id never is. A runtime
-	// listing AttachVolume in eri.ectobase.dev/safe-retry never attaches a
-	// detached attachment_id to the machine again.
-	AttachmentId  string `protobuf:"bytes,7,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	// reused by another attachment, an attachment_id never is. Every time that
+	// a machine gets a volume, also one that it had before, is an attachment of
+	// its own. What keeps a late call from bringing one back is
+	// AttachVolumeRequest.order.
+	AttachmentId string `protobuf:"bytes,7,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	// serial is the serial number of the disk that the guest sees, by which it
+	// tells its disks apart: 1 to 20 printable ASCII characters without a space, as
+	// a virtio disk has room for 20 bytes. ectobase sets it on every volume, to the
+	// first 20 characters of the Volume's UID. The runtime shows it to the guest as
+	// it is, and keeps it when the machine starts again and when it moves live. A
+	// serial that is not of this form is INVALID_ARGUMENT. If it is empty, the
+	// runtime chooses.
+	Serial        string `protobuf:"bytes,8,opt,name=serial,proto3" json:"serial,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -679,6 +688,13 @@ func (x *Volume) GetEncryption() *v1alpha1.AtRestKey {
 func (x *Volume) GetAttachmentId() string {
 	if x != nil {
 		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *Volume) GetSerial() string {
+	if x != nil {
+		return x.Serial
 	}
 	return ""
 }
@@ -941,6 +957,10 @@ type Machine struct {
 	// was sent to another host, the volumes still match that memory. False, or a
 	// runtime that does not know: a write the guest was told is done may be lost.
 	DurableWrites bool `protobuf:"varint,10,opt,name=durable_writes,json=durableWrites,proto3" json:"durable_writes,omitempty"`
+	// volume_order is the highest order of a DetachVolume that the runtime has
+	// stored for the machine (DetachVolumeRequest.order), 0 for none. A caller whose
+	// own numbers are lower, as it lost its records, goes on above it.
+	VolumeOrder   uint64 `protobuf:"varint,11,opt,name=volume_order,json=volumeOrder,proto3" json:"volume_order,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1043,6 +1063,13 @@ func (x *Machine) GetDurableWrites() bool {
 		return x.DurableWrites
 	}
 	return false
+}
+
+func (x *Machine) GetVolumeOrder() uint64 {
+	if x != nil {
+		return x.VolumeOrder
+	}
+	return 0
 }
 
 // CreateMachineRequest says which machine to create.
@@ -1730,7 +1757,17 @@ type AttachVolumeRequest struct {
 	// ref names the machine.
 	Ref *MachineRef `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
 	// volume is the volume to add.
-	Volume        *Volume `protobuf:"bytes,2,opt,name=volume,proto3" json:"volume,omitempty"`
+	Volume *Volume `protobuf:"bytes,2,opt,name=volume,proto3" json:"volume,omitempty"`
+	// order is the number of the call. The caller gives each AttachVolume and
+	// DetachVolume of a machine a number that is higher than those of all before
+	// it, also when it repeats a call. It must not be 0 (INVALID_ARGUMENT).
+	//
+	// A runtime that lists AttachVolume in eri.ectobase.dev/safe-retry refuses a
+	// number that is lower than Machine.volume_order with FAILED_PRECONDITION and
+	// attaches nothing, whatever volume the call names, also one that the machine
+	// has: the call was sent before a DetachVolume that has arrived. If the volume
+	// is still wanted, the caller repeats the call with a new number.
+	Order         uint64 `protobuf:"varint,3,opt,name=order,proto3" json:"order,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1779,6 +1816,13 @@ func (x *AttachVolumeRequest) GetVolume() *Volume {
 	return nil
 }
 
+func (x *AttachVolumeRequest) GetOrder() uint64 {
+	if x != nil {
+		return x.Order
+	}
+	return 0
+}
+
 type AttachVolumeResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1822,11 +1866,19 @@ type DetachVolumeRequest struct {
 	// name of the volume.
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	// attachment_id, when set, is the attachment_id of the volume the call
-	// releases (Volume.attachment_id). A runtime listing AttachVolume in
-	// eri.ectobase.dev/safe-retry tombstones it before it answers, also when
-	// the machine does not have it. A volume of the name with another
+	// releases (Volume.attachment_id). A volume of the name with another
 	// attachment_id is CONFLICT, and stays.
-	AttachmentId  string `protobuf:"bytes,3,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	AttachmentId string `protobuf:"bytes,3,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	// order is the number of the call (AttachVolumeRequest.order). It must not be 0
+	// (INVALID_ARGUMENT).
+	//
+	// A runtime that lists AttachVolume in eri.ectobase.dev/safe-retry stores the
+	// highest one that it got for the machine, durably, before it unplugs anything
+	// and before it answers, also if the machine does not have the volume. So no
+	// AttachVolume that was sent before has an effect after it. It is kept until
+	// the machine is deleted. A DetachVolume with a lower number than the stored one
+	// is carried out like any other, and lowers nothing.
+	Order         uint64 `protobuf:"varint,4,opt,name=order,proto3" json:"order,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1880,6 +1932,13 @@ func (x *DetachVolumeRequest) GetAttachmentId() string {
 		return x.AttachmentId
 	}
 	return ""
+}
+
+func (x *DetachVolumeRequest) GetOrder() uint64 {
+	if x != nil {
+		return x.Order
+	}
+	return 0
 }
 
 type DetachVolumeResponse struct {
@@ -2537,7 +2596,7 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x03mac\x18\x03 \x01(\tR\x03mac\x12\x10\n" +
 	"\x03mtu\x18\x04 \x01(\rR\x03mtu\x12A\n" +
 	"\x06device\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12#\n" +
-	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\"\x98\x02\n" +
+	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\"\xb0\x02\n" +
 	"\x06Volume\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03bus\x18\x02 \x01(\tR\x03bus\x12\x1d\n" +
@@ -2548,7 +2607,8 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\n" +
 	"encryption\x18\x06 \x01(\v2%.ectobase.eri.core.v1alpha1.AtRestKeyR\n" +
 	"encryption\x12#\n" +
-	"\rattachment_id\x18\a \x01(\tR\fattachmentId\"\xb8\x02\n" +
+	"\rattachment_id\x18\a \x01(\tR\fattachmentId\x12\x16\n" +
+	"\x06serial\x18\b \x01(\tR\x06serial\"\xb8\x02\n" +
 	"\vMachineSpec\x12F\n" +
 	"\tresources\x18\x01 \x01(\v2(.ectobase.eri.machine.v1alpha1.ResourcesR\tresources\x12:\n" +
 	"\x05power\x18\x02 \x01(\x0e2$.ectobase.eri.machine.v1alpha1.PowerR\x05power\x12\x1a\n" +
@@ -2567,7 +2627,7 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12)\n" +
 	"\x10transfer_started\x18\x04 \x01(\bR\x0ftransferStarted\x12\x1d\n" +
 	"\n" +
-	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xa3\x05\n" +
+	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xc6\x05\n" +
 	"\aMachine\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12A\n" +
@@ -2581,7 +2641,8 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x0fexecution_state\x18\b \x01(\x0e2-.ectobase.eri.machine.v1alpha1.ExecutionStateR\x0eexecutionState\x12I\n" +
 	"\areceive\x18\t \x01(\v2/.ectobase.eri.machine.v1alpha1.MigrationReceiveR\areceive\x12%\n" +
 	"\x0edurable_writes\x18\n" +
-	" \x01(\bR\rdurableWrites\"\xce\x01\n" +
+	" \x01(\bR\rdurableWrites\x12!\n" +
+	"\fvolume_order\x18\v \x01(\x04R\vvolumeOrder\"\xce\x01\n" +
 	"\x14CreateMachineRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12>\n" +
@@ -2614,15 +2675,17 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
 	"\rattachment_id\x18\x03 \x01(\tR\fattachmentId\"\x19\n" +
-	"\x17DetachInterfaceResponse\"\x91\x01\n" +
+	"\x17DetachInterfaceResponse\"\xa7\x01\n" +
 	"\x13AttachVolumeRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12=\n" +
-	"\x06volume\x18\x02 \x01(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\x06volume\"\x16\n" +
-	"\x14AttachVolumeResponse\"\x8b\x01\n" +
+	"\x06volume\x18\x02 \x01(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\x06volume\x12\x14\n" +
+	"\x05order\x18\x03 \x01(\x04R\x05order\"\x16\n" +
+	"\x14AttachVolumeResponse\"\xa1\x01\n" +
 	"\x13DetachVolumeRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
-	"\rattachment_id\x18\x03 \x01(\tR\fattachmentId\"\x16\n" +
+	"\rattachment_id\x18\x03 \x01(\tR\fattachmentId\x12\x14\n" +
+	"\x05order\x18\x04 \x01(\x04R\x05order\"\x16\n" +
 	"\x14DetachVolumeResponse\"u\n" +
 	"\x17PrepareMigrationRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x12\x1d\n" +

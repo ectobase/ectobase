@@ -67,8 +67,9 @@
 // # What the suites check
 //
 // Only contract errors are asserted: the ERI reasons of package eristatus, and
-// NotFound for unknown ids. Validation of a required enum value (e.g.
-// POWER_UNSPECIFIED) is the one InvalidArgument the contract fixes. State a
+// NotFound for unknown ids. The contract fixes InvalidArgument for a required
+// enum value (e.g. POWER_UNSPECIFIED), for a call on a volume without its order,
+// and for a serial number that no disk can have. State a
 // real provider reaches asynchronously, such as a machine's RUNNING state, is
 // checked by eventual assertions bounded by the fixture's tolerance.
 //

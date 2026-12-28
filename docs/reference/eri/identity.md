@@ -64,13 +64,14 @@ GetInfoResponse describes the endpoint.
 
     -   `eri.ectobase.dev/safe-retry`: the calls that can safely be repeated if no answer came, separated by commas. Possible are CreateMachine, UpdatePower, AttachInterface and AttachVolume of a MachineRuntime, Attach of a NetworkPlugin and Stage of a VolumePlugin.
 
-    To list a call there is a promise of two things. First, a repeat has the effect of one call, and its OK says that the effect is there. Second, a late copy of an earlier call changes nothing that came after it. Such a copy may still be in a buffer, or in a process that outlived the caller's deadline. If a later call has released, replaced or cancelled what it would set up, it stays without effect. How the endpoint makes sure of that is its own matter: it may store durably what was released, before it answers the release, or order the calls by their generation.
+    To list a call there is a promise of two things. First, a repeat has the effect of one call, and its OK says that the effect is there. Second, a late copy of an earlier call changes nothing that came after it. Such a copy may still be in a buffer, or in a process that outlived the caller's deadline. If a later call has released, replaced or cancelled what it would set up, it stays without effect. How the endpoint makes sure of that is its own matter: it may store durably what was released, before it answers the release, or order the calls by a number that they carry. For UpdatePower and AttachVolume it is such a number: [`UpdatePowerRequest.generation`](machine-runtime.md#updatepowerrequest-generation) and [`AttachVolumeRequest.order`](machine-runtime.md#attachvolumerequest-order).
 
     What counts as a repeat depends on the call:
 
     -   CreateMachine: the same ref and spec. Other resources or another ignition are a `CONFLICT`.
     -   UpdatePower: the same ref, power and generation.
-    -   AttachInterface and AttachVolume: the same ref and the same `attachment_id` of the device.
+    -   AttachInterface: the same ref and the same `attachment_id` of the device. One that was detached is never attached to the machine again.
+    -   AttachVolume: the same ref and the same `attachment_id` of the volume. A repeat has a higher order than the call before. One with a lower order than the last DetachVolume of the machine is refused.
     -   Attach and Stage: the same `attachment_id`, epoch, and interface or volume. An `attachment_id` that was released is never attached or staged again.
 
     ectobase resolves a call without an answer by a repeat or a release only if it is listed. Any other stays unresolved until the inventory of the runtime shows its effect, or an operator says what became of it. DeleteMachine resolves every call about its machine, listed or not.

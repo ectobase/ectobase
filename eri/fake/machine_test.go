@@ -85,6 +85,13 @@ func pausedFixture(t *testing.T, source, target *fake.MachineRuntime, f conforma
 		return source.Holding("CreateMachine", id), release
 	}
 	f.HoldRequest = holdRequest(source)
+	f.Disks = func(_ *testing.T, id string) map[string]string { return source.Disks(id) }
+	f.PlugUnrecorded = func(t *testing.T, id string, v *machinev1alpha1.Volume) {
+		if !source.PlugUnrecorded(id, v) {
+			t.Fatalf("the source host has no machine %s", id)
+		}
+	}
+	source.VolumeSlots, f.VolumeSlots = 4, 4
 	f.LoseExecution = func(t *testing.T, id string) {
 		if !target.SetTerminated(id, true) {
 			t.Fatalf("the target host has no machine %s", id)
@@ -274,7 +281,7 @@ func TestMachineRuntimeObservedState(t *testing.T) {
 	req.Spec.Interfaces = []*machinev1alpha1.Interface{{Name: "eth1"}, {Name: "eth0"}}
 	req.Spec.Volumes = []*machinev1alpha1.Volume{{Name: "root"}}
 	mustCreate(t, c, req)
-	if _, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "data"}}); err != nil {
+	if _, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "data"}, Order: 1}); err != nil {
 		t.Fatal(err)
 	}
 	m := getMachine(t, c, "a")
@@ -544,11 +551,11 @@ func TestMachineRuntimeHotplugConflict(t *testing.T) {
 	if err := attach("e1000"); eristatus.Reason(err) != eristatus.ReasonConflict {
 		t.Fatalf("re-attaching eth0 differently: got %v, want CONFLICT", err)
 	}
-	_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "root", Bus: "virtio"}})
+	_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "root", Bus: "virtio"}, Order: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "root", Bus: "scsi"}})
+	_, err = c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: req.GetRef(), Volume: &machinev1alpha1.Volume{Name: "root", Bus: "scsi"}, Order: 2})
 	if eristatus.Reason(err) != eristatus.ReasonConflict {
 		t.Fatalf("re-attaching root differently: got %v, want CONFLICT", err)
 	}
@@ -615,7 +622,7 @@ func TestMachineRuntimeEject(t *testing.T) {
 	const delay = 100 * time.Millisecond
 	detach := func(c machinev1alpha1.MachineRuntimeClient, ref *machinev1alpha1.MachineRef) (iface, vol error) {
 		_, iface = c.DetachInterface(t.Context(), &machinev1alpha1.DetachInterfaceRequest{Ref: ref, Name: "eth1"})
-		_, vol = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "data"})
+		_, vol = c.DetachVolume(t.Context(), &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "data", Order: 1})
 		return iface, vol
 	}
 	plug := func(t *testing.T, f *fake.MachineRuntime, power machinev1alpha1.Power) (machinev1alpha1.MachineRuntimeClient, *machinev1alpha1.MachineRef) {
@@ -638,7 +645,7 @@ func TestMachineRuntimeEject(t *testing.T) {
 		if m := getMachine(t, c, "a"); len(m.GetInterfaces()) != 1 || len(m.GetVolumes()) != 1 {
 			t.Fatalf("before the eject GetMachine shows %v and %v, want the devices still there", m.GetInterfaces(), m.GetVolumes())
 		}
-		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}})
+		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}, Order: 1})
 		if status.Code(err) != codes.Unavailable {
 			t.Fatalf("AttachVolume of a volume being removed: %v, want UNAVAILABLE", err)
 		}
@@ -663,7 +670,7 @@ func TestMachineRuntimeEject(t *testing.T) {
 		// A superseded machine's Attach of a device being removed is
 		// STALE_EPOCH, not UNAVAILABLE.
 		mustCreate(t, c, createMachine("b", "m", 2, active, machinev1alpha1.Power_POWER_ON))
-		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}})
+		_, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: &machinev1alpha1.Volume{Name: "data"}, Order: 1})
 		if eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
 			t.Fatalf("AttachVolume of the superseded machine: %v; want STALE_EPOCH", err)
 		}
