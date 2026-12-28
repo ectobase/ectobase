@@ -252,7 +252,8 @@ silently. The host's Lease keeps naming it (`runtime.ectobase.dev/journal`).
         somebody releases it at the storage. A restart of the host is the surest way.
 
 4. Stop the computelet (`kubectl -n <namespace> scale deployment <release>-computelet-H --replicas=0`). While
-    it runs, it writes the old name back.
+    it runs, it writes the old name back. Then restart the machine runtime: a call that the computelet made
+    before cannot take effect any more. The new journal knows of no such call.
 
 5. If the journal is there but cannot be used, move its files away: no journal is made in a directory that has
     one.

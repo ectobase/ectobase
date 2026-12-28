@@ -163,16 +163,23 @@ func (m *machines) create(ctx context.Context, v vm) *runtimev1alpha1.MachineIns
 	for _, nic := range v.nics {
 		m.addNIC(ctx, inst, nic, "p")
 	}
-	disk := &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: v.ns, Name: name + ".disk"},
-		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "disk"}, InstanceName: name,
-			InstanceUID: inst.UID, Volume: "disk", Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive}}
-	Expect(testenv.CreateGrant(ctx, m.c, disk)).To(Succeed())
-	Eventually(func(g Gomega) {
-		g.Expect(m.c.Get(ctx, client.ObjectKeyFromObject(disk), disk)).To(Succeed())
-		g.Expect(disk.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
-	}).Should(Succeed())
+	m.addDisk(ctx, inst, "disk")
 	return inst
+}
+
+// addDisk makes the grant of inst's volume disk, and waits until it is Ready.
+func (m *machines) addDisk(ctx context.Context, inst *runtimev1alpha1.MachineInstance, disk string) *runtimev1alpha1.VolumeAttachment {
+	GinkgoHelper()
+	va := &runtimev1alpha1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name + "." + disk},
+		Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: disk}, InstanceName: inst.Name,
+			InstanceUID: inst.UID, Volume: disk, Epoch: inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive}}
+	Expect(testenv.CreateGrant(ctx, m.c, va)).To(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(m.c.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+		g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+	}).Should(Succeed())
+	return va
 }
 
 // addNIC makes the grant of inst's interface nic, of plugin, Ready.

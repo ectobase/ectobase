@@ -14,6 +14,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -571,5 +572,94 @@ var _ = Describe("inventory and journal", Ordered, func() {
 			g.Expect(q.All()).To(ContainElement(runtimev1alpha1.QuarantineJournalMissing))
 			g.Expect(q.InventoryNonce).To(Equal(nonce), "no nonce churn while the journal stays missing")
 		}).WithTimeout(5 * time.Second).Should(Succeed())
+	})
+
+	It("gives a machine that lives on a disk, and takes it away, once the journal was lost and made anew without a restart of the host", func(ctx SpecContext) {
+		const (
+			host = "inv-39"
+			// high is the number of the lost journal's last DetachVolume. A new journal's
+			// own numbers do not get there within the spec.
+			high = 1_000_000
+		)
+		rt := fake.NewMachineRuntime()
+		dir := testenv.NewJournalDir()
+		o := options(host, net.ParseIP("10.251.0.39"), rt, dir)
+		first := run(o, nil)
+		inst := newInstance(ctx, "e39", "c39")
+		id := vms.id("e39")
+		has := func(state machinev1alpha1.MachineState, volumes ...string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				got, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(got.GetMachine().GetState()).To(Equal(state))
+				var names []string
+				for _, v := range got.GetMachine().GetVolumes() {
+					names = append(names, v.GetName())
+				}
+				g.Expect(names).To(ConsistOf(volumes))
+			}).WithTimeout(time.Minute).Should(Succeed())
+		}
+		has(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING, "disk")
+		got, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
+		Expect(err).NotTo(HaveOccurred())
+		ref := got.GetMachine().GetRef()
+		_, err = rt.DetachVolume(ctx, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: "before", AttachmentId: "before", Order: high})
+		Expect(err).NotTo(HaveOccurred())
+
+		By("the journal is lost, and an operator makes a new one")
+		first.Stop()
+		entries, err := os.ReadDir(dir)
+		Expect(err).NotTo(HaveOccurred())
+		for _, de := range entries {
+			Expect(os.RemoveAll(filepath.Join(dir, de.Name()))).To(Succeed())
+		}
+		l := &coordinationv1.Lease{}
+		Expect(c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, l)).To(Succeed())
+		lost := l.Annotations[runtimev1alpha1.AnnotationJournal]
+		Expect(lost).NotTo(BeEmpty())
+		delete(l.Annotations, runtimev1alpha1.AnnotationJournal)
+		Expect(c.Update(ctx, l)).To(Succeed())
+		_, err = computelet.InitJournal(dir, lost, "testenv", "boot-1")
+		Expect(err).NotTo(HaveOccurred())
+		run(o, nil)
+		Eventually(func(g Gomega) {
+			cond := meta.FindStatusCondition(hostOf(ctx, g, host).Status.Conditions, runtimev1alpha1.ConditionInventoryComplete)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		change := func(f func(*runtimev1alpha1.MachineInstanceSpec)) {
+			GinkgoHelper()
+			Eventually(func() error {
+				if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+					return err
+				}
+				f(&inst.Spec)
+				return c.Update(ctx, inst)
+			}).Should(Succeed())
+		}
+
+		By("the VM gets a disk with its next start")
+		change(func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOff })
+		has(machinev1alpha1.MachineState_MACHINE_STATE_STOPPED, "disk")
+		data := vms.addDisk(ctx, inst, "data")
+		change(func(s *runtimev1alpha1.MachineInstanceSpec) {
+			s.Power = runtimev1alpha1.PowerOn
+			s.Volumes = append(s.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: data.Name})
+		})
+		has(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING, "disk", "data")
+		got, err = rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(proto.Equal(got.GetMachine().GetRef(), ref)).To(BeTrue(), "it is the machine from before")
+
+		By("the disk is taken away, and the storage gets it back")
+		change(func(s *runtimev1alpha1.MachineInstanceSpec) { s.Volumes = s.Volumes[:1] })
+		Expect(c.Delete(ctx, data)).To(Succeed())
+		has(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING, "disk")
+		Eventually(func() bool { return apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(data), data)) }).WithTimeout(time.Minute).Should(BeTrue())
+		got, err = rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: id})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.GetMachine().GetVolumeOrder()).To(BeNumerically(">", high))
 	})
 })
