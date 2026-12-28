@@ -123,7 +123,7 @@ AttachInterface adds an interface to a machine, also while it runs. A host that 
 
 DetachInterface takes an interface away. It is idempotent: an interface that the machine does not have is no error.
 
-A guest that runs lets go of the device only after a while. Until it has, DetachInterface may answer UNAVAILABLE, and the interface has to stay in `GetMachine`. The caller tries again. It must not release what the device is made of, such as its attachment at the NetworkPlugin, before an OK.
+A guest that runs lets go of the device only after a while. Until it has, DetachInterface may answer UNAVAILABLE, and the interface has to stay in `GetMachine`. The caller tries again. If that takes long, it may detach the interface at the NetworkPlugin before an OK: the device in the guest then leads nowhere. DetachInterface still takes it away, once the guest lets go of it or the machine is off.
 
 **Request:** `DetachInterfaceRequest`{ #detachinterfacerequest }
 

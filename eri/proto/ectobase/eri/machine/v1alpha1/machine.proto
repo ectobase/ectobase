@@ -75,8 +75,10 @@ service MachineRuntime {
   //
   // A guest that runs lets go of the device only after a while. Until it has,
   // DetachInterface may answer UNAVAILABLE, and the interface has to stay in
-  // GetMachine. The caller tries again. It must not release what the device is
-  // made of, such as its attachment at the NetworkPlugin, before an OK.
+  // GetMachine. The caller tries again. If that takes long, it may detach the
+  // interface at the NetworkPlugin before an OK: the device in the guest then
+  // leads nowhere. DetachInterface still takes it away, once the guest lets go
+  // of it or the machine is off.
   rpc DetachInterface(DetachInterfaceRequest) returns (DetachInterfaceResponse);
   // AttachVolume adds a volume to a machine, also while it runs. A host that
   // has no room for the device now, such as a machine without a free slot,
