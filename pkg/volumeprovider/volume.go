@@ -375,7 +375,8 @@ func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume
 // delete deletes vol on the backend once no Machine is its holder any more, and
 // says until then which one is. Then it drops the finalizer. Central clears the holder
 // once no VolumeAttachment of vol is left, and gives a Volume that is being deleted to
-// nobody, so what the cache shows is enough.
+// nobody but its holder. One that has none gets none any more, so what the cache shows is
+// enough.
 //
 // ERI NotFound counts as done; IN_USE is retried after the resync interval, and
 // shown: no grant is left to say who still has the volume.

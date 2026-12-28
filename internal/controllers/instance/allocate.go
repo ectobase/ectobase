@@ -44,9 +44,13 @@ func (r *Reconciler) storageProviders(ctx context.Context, grants map[string]Vol
 }
 
 // allocate gives m a new attachment of the Volume that mv names. Past the cache, it
-// checks that the Volume exists, is the one that mv means, is not being deleted, and has
-// no other Machine as its holder. Then it takes the Volume's next attachment epoch, and the
-// Volume, by one status apply guarded by the resourceVersion it read (take).
+// checks that the Volume exists, is the one that mv means, and has no other Machine as
+// its holder. Then it takes the Volume's next attachment epoch, and the Volume, by one
+// status apply guarded by the resourceVersion it read (take).
+//
+// One that is being deleted is for its holder only: it stays until that Machine has let
+// it go, and until then the Machine moves and is recovered with it. Without a holder
+// it is nobody's any more, and the provider deletes it.
 //
 // A Volume that changed in between returns errEpochRace. An epoch whose
 // attachment is never created stays a gap, which ERI §7.2 allows: the
@@ -66,8 +70,8 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, m
 	if is := notThere(mv, vol); is != nil {
 		return VolumeGrant{}, is, nil
 	}
-	if !vol.DeletionTimestamp.IsZero() {
-		return VolumeGrant{}, notThere(mv, nil), nil
+	if !vol.DeletionTimestamp.IsZero() && !holds(m, vol) {
+		return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonVolumeNotFound, Message: fmt.Sprintf("Volume %s is being deleted", key.Name)}, nil
 	}
 
 	// Read after the Volume, whose resourceVersion guards the write below: an epoch

@@ -181,6 +181,9 @@ that cell. The volume is free afterwards.
 **You see** a Volume that is being deleted and says `Ready=False/InUse`.
 
 - **The message says "being deleted, once Machine … has let it go":** the Volume stays until that Machine lets it go. Then it goes by itself.
+  Until then nothing changes for the Machine: it can be powered off and on, it moves, and it is recovered, with
+  the disk. No other Machine gets the Volume. **A deletion cannot be taken back.** The data is deleted once
+  the Machine is deleted or no longer names the Volume. Copy what you still need before that, from inside the VM.
 - **The message begins with "deleting volume:"** and has the backend's words: no Machine has the Volume any more, but the backend still has a holder
   on record. The volume provider tries again by itself. If the holder stays, free the volume at the
   backend. ectobase has no order that cuts the holder off, as no Machine can use the Volume any more.

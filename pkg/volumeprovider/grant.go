@@ -148,10 +148,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// The Volume's events enqueue its grants.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	// A Volume being deleted takes no new publication: it waits for its
-	// grants to go. One published already is still unpublished on delete.
-	if string(vol.UID) != va.Labels[storagev1alpha1.LabelVolumeUID] || vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable ||
-		!vol.DeletionTimestamp.IsZero() {
+	if string(vol.UID) != va.Labels[storagev1alpha1.LabelVolumeUID] || vol.Status.Phase != storagev1alpha1.VolumePhaseAvailable || !standsFor(vol, va) {
 		return ctrl.Result{}, nil
 	}
 	if HeldGrant(va) {
@@ -164,6 +161,14 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, classErr
 	}
 	return result, err
+}
+
+// standsFor reports whether vol is still there for va, a grant in central. A Volume that is
+// being deleted waits for its holder to let it go, and that Machine's new grants still get
+// it: it may move, or lose its host. No other grant does.
+func standsFor(vol *storagev1alpha1.Volume, va *runtimev1alpha1.VolumeAttachment) bool {
+	return vol.DeletionTimestamp.IsZero() ||
+		vol.Status.Holder != nil && string(vol.Status.Holder.UID) == va.Labels[runtimev1alpha1.LabelMachineUID]
 }
 
 // ours reports whether va is this side's: in a cell the grants of its

@@ -546,20 +546,35 @@ func TestGrantOfAnEarlierVolumeIncarnationIsNotDelegated(t *testing.T) {
 	}
 }
 
-func TestGrantOfATerminatingVolumeWaits(t *testing.T) {
-	h := newHarness(t, deletingVolume(), placedGrant())
-	if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
-		t.Fatal(err)
-	}
+func TestGrantOfATerminatingVolumeIsForItsHolder(t *testing.T) {
+	for name, c := range map[string]struct {
+		holder *storagev1alpha1.VolumeHolder
+		calls  int
+	}{
+		"its Machine has the volume":     {&storagev1alpha1.VolumeHolder{Name: "web", UID: "m-web"}, 1},
+		"another Machine has the volume": {&storagev1alpha1.VolumeHolder{Name: "db", UID: "m-db"}, 0},
+		"an earlier Machine of its name": {&storagev1alpha1.VolumeHolder{Name: "web", UID: "m-earlier"}, 0},
+		"nobody has the volume":          {nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vol, va := deletingVolume(), placedGrant()
+			vol.Status.Holder = c.holder
+			va.Labels[runtimev1alpha1.LabelMachineUID] = "m-web"
+			h := newHarness(t, vol, va)
+			if _, err := h.backend.CreateVolume(t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
+				t.Fatal(err)
+			}
 
-	if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != 0 {
-		t.Fatalf("%d Delegate calls for a grant of a Volume being deleted", n)
-	}
-	if len(h.applies()) != 0 {
-		t.Fatalf("applied %v to a grant of a Volume being deleted", h.applies())
+			if _, err := h.grants.Reconcile(t.Context(), grantKey); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Delegate_FullMethodName); n != c.calls {
+				t.Fatalf("%d Delegate calls for a grant of a Volume being deleted, want %d", n, c.calls)
+			}
+			if c.calls == 0 && len(h.applies()) != 0 {
+				t.Fatalf("applied %v to a grant of a Volume being deleted", h.applies())
+			}
+		})
 	}
 }
 

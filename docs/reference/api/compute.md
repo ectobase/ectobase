@@ -1003,7 +1003,7 @@ The reasons of these conditions, by name. The message of a condition has the det
 :   Another Machine holds a Volume the Machine names.
 
 `VolumeNotFound`{ #reason-volumenotfound }
-:   A Volume the Machine names does not exist, or is being deleted.
+:   A Volume the Machine names does not exist, or is being deleted and the Machine does not have it.
 
 `VolumeReleasing`{ #reason-volumereleasing }
 :   An earlier attachment under the same name is still being released.

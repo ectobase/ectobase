@@ -417,6 +417,46 @@ var _ = Describe("instance controller", func() {
 		Expect(f.holder("web-root")).To(Equal("web"))
 	})
 
+	It("gives a Volume that is being deleted to its holder at each epoch, and to nobody once that let it go", func() {
+		vol := f.newVolume("data", f.pool)
+		Expect(k8sClient.Get(ctx, f.key("data"), vol)).To(Succeed())
+		vol.Finalizers = append(vol.Finalizers, "test.ectobase.dev/provider") // as its provider has
+		Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+		DeferCleanup(func() { f.letGo(vol) })
+		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
+		Expect(k8sClient.Delete(ctx, vol)).To(Succeed())
+		b := f.machine(func(m *computev1alpha1.Machine) {
+			m.Name, m.Spec.Volumes = "b", []computev1alpha1.MachineVolume{ref("data", "data")}
+		})
+		volumesSay(b, computev1alpha1.ReasonVolumeNotFound, "Volume data is being deleted")
+
+		By("the holder's next epoch")
+		f.advance(m, 2+w)
+		f.activeAt(2 + w)
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, f.key("web.e1002.data"), va)).To(Succeed())
+		Expect(va.Spec.Epoch).To(Equal(2 + w))
+		volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
+		f.goes(&runtimev1alpha1.NetworkAttachment{}, "web.e1.eth0")
+		f.goes(&runtimev1alpha1.VolumeAttachment{}, "web.e1.root")
+		f.goes(&runtimev1alpha1.VolumeAttachment{}, "web.e1.data")
+		f.goes(&runtimev1alpha1.MachineInstance{}, "web.e1")
+
+		By("the holder names it no more")
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = m.Spec.Volumes[:1] })
+		Eventually(f.holder).WithArguments("data").Should(BeEmpty())
+		was := f.counter("data")
+
+		By("and names it again")
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
+		volumesSay(m, computev1alpha1.ReasonVolumeNotFound, "Volume data is being deleted")
+		Consistently(func(g Gomega) {
+			g.Expect(f.holder("data")).To(BeEmpty())
+			g.Expect(f.counter("data")).To(Equal(was))
+			g.Expect(hasAttachment("b", "data")).To(BeFalse())
+		}).WithTimeout(holdsFor).Should(Succeed())
+	})
+
 	It("clears a holder of which nothing else is left", func() {
 		// The Machine went right after it took the epochs.
 		f.newVolume("data", f.pool)

@@ -15,7 +15,8 @@ const (
 	ConditionVolumesReady = "VolumesReady"
 	// ReasonVolumesReady: every volume has its attachment.
 	ReasonVolumesReady = "VolumesReady"
-	// ReasonVolumeNotFound: a Volume the Machine names does not exist, or is being deleted.
+	// ReasonVolumeNotFound: a Volume the Machine names does not exist, or is being deleted
+	// and the Machine does not have it.
 	ReasonVolumeNotFound = "VolumeNotFound"
 	// ReasonVolumeUIDMismatch: a Volume of the name that the Machine names exists, but has
 	// another UID than the Machine expects (volumeUID). It is not attached. The message has

@@ -665,6 +665,32 @@ var _ = Describe("a pass of the instance controller", func() {
 			dataUntaken()
 		})
 
+		It("does not take a Volume that is being deleted and was let go after the cache showed web as its holder", func() {
+			activate()
+			vol := &storagev1alpha1.Volume{}
+			Expect(k8sClient.Get(ctx, key("data"), vol)).To(Succeed())
+			vol.Finalizers = append(vol.Finalizers, "test.ectobase.dev/provider")
+			Expect(k8sClient.Update(ctx, vol)).To(Succeed())
+			DeferCleanup(func() { forced(vol) })
+			vol.Status.Holder = &storagev1alpha1.VolumeHolder{Name: "web", UID: m.UID}
+			vol.Status.AttachmentEpoch = 1
+			Expect(k8sClient.Status().Update(ctx, vol)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, vol)).To(Succeed())
+			namesData()
+			before := holdBack(ctx, ns)
+			Expect(k8sClient.Get(ctx, key("data"), vol)).To(Succeed())
+			vol.Status.Holder = nil
+			Expect(k8sClient.Status().Update(ctx, vol)).To(Succeed())
+
+			_, _, err := pass(ctx, ns, before, during{})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = grantOf("web.e1.data")
+			Expect(err).To(Satisfy(apierrors.IsNotFound))
+			Expect(k8sClient.Get(ctx, key("data"), vol)).To(Succeed())
+			Expect(vol.Status.Holder).To(BeNil())
+			Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
+		})
+
 		It("grants one range when two workers take the same free Volume together", func() {
 			activate()
 			namesData()
