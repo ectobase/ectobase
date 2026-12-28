@@ -71,7 +71,7 @@ pkg/computelet/execution.go                        Allocation Delegation
 pkg/computelet/generation.go                       ByBinding PowerOrder
 pkg/computelet/heartbeat.go                        HostLost
 pkg/computelet/instance.go                         Allocation AttachmentRelease LiveDisk PowerOrder
-pkg/computelet/journal.go                          JournalResolution PowerOrder
+pkg/computelet/journal.go                          JournalResolution LiveDisk PowerOrder
 pkg/computelet/letgo.go                            AttachmentRelease WriterHandoff
 pkg/computelet/migration.go                        CellLive Handover LiveDisk Migration WriterHandoff
 pkg/computelet/options.go                          -
@@ -95,6 +95,7 @@ eri/conformance/machine.go                         JournalResolution PowerOrder
 eri/conformance/migration.go                       Migration
 eri/conformance/pausedreceive.go                   Migration
 eri/conformance/saferetry.go                       JournalResolution LiveDisk
+eri/conformance/volumes.go                         JournalResolution LiveDisk
 eri/eristatus                                      JournalResolution
 eri/proto/ectobase/eri/machine                     JournalResolution LiveDisk Migration PowerOrder
 eri/proto/ectobase/eri/networkruntime              CellAnswers Delegation

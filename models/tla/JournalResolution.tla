@@ -120,7 +120,7 @@ None == [nonce |-> 0, unres |-> FALSE, foreign |-> FALSE, at |-> 0, valid |-> FA
 VARIABLES
     alloc,      \* "valid" | "released": central's allocation of the attachment
     device,     \* "absent" | "present": the attachment at the provider
-    tomb,       \* the provider tombstoned the attachment's identity
+    tomb,       \* the provider tombstoned the attachment's identity: for a volume, it has a release with a higher order on record
     orig,       \* the original attach: "none" | "sent" | "late" | "done" | "kept" (on disk, over a reboot or a restart)
     booted,     \* the host rebooted
     freed,      \* the plugin answered the release in the new boot; a runtime, in any
