@@ -238,7 +238,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	// Its MachineRuntime has the whole live-migration protocol (a spec takes
 	// it away with eps.setRuntime).
 	eps.setRuntime(liveRuntime)
-	h.machineC = machinev1alpha1.NewMachineRuntimeClient(machines)
+	h.machineC = machinev1alpha1.NewMachineRuntimeClient(&orderedConn{machines})
 	h.machineConn = &countingConn{ClientConnInterface: machines, log: h.calls}
 	h.networkC = networkpluginv1alpha1.NewNetworkPluginClient(network)
 	h.networkConn = network
@@ -250,7 +250,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		migrationPoll: DefaultMigrationPollInterval,
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
-		machines:      machinev1alpha1.NewMachineRuntimeClient(h.machineConn),
+		machines:      machinev1alpha1.NewMachineRuntimeClient(&orderedConn{h.machineConn}),
 		journal:       journal,
 	}
 	return h
@@ -342,6 +342,21 @@ type countingConn struct {
 func (c *countingConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	if err := c.log.called(method, args); err != nil {
 		return err
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+// orderedConn gives the calls on volumes that have none an order, as a session does with
+// its journal's numbers. A test of the numbers has a session of its own (harness.withSession).
+type orderedConn struct {
+	grpc.ClientConnInterface
+}
+
+var lastOrder atomic.Uint64
+
+func (c *orderedConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if r, ok := args.(interface{ GetOrder() uint64 }); ok && r.GetOrder() == 0 {
+		args = ordered(args, lastOrder.Add(1))
 	}
 	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 }

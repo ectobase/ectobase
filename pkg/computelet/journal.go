@@ -170,6 +170,9 @@ type JournalKey struct {
 
 // JournalEntry is one recorded call.
 type JournalEntry struct {
+	// ID is the entry's number, higher than that of every entry before it, also of
+	// those that were dropped. It is the order of an AttachVolume or a DetachVolume
+	// (AttachVolumeRequest.order).
 	ID      uint64 `json:"id"`
 	Session string `json:"session"`
 	HostUID string `json:"hostUID,omitempty"`
@@ -369,6 +372,9 @@ type journalHeader struct {
 	JournalID  string    `json:"journalID"`
 	Generation int64     `json:"generation"`
 	Created    time.Time `json:"created"`
+	// Next is the number of the next entry when the file was written: the entries in
+	// it may be older than others that were dropped.
+	Next uint64 `json:"next,omitempty"`
 }
 
 // journalLine is one line of the file: "<crc32 hex> <json>\n".
@@ -502,7 +508,8 @@ type Journal struct {
 	gen      int64
 	entries  map[uint64]*JournalEntry
 	audits   []JournalAudit
-	next     uint64
+	// next is the number of the next entry. It never goes back.
+	next uint64
 	// runtime is the provider name of the machine runtime that has machines, or
 	// may have, "" for none. made counts what may have given it one.
 	runtime string
@@ -542,7 +549,8 @@ func OpenJournal(dir string) *Journal {
 // reload reads the journal from disk afresh. The caller holds j.mu, or j is
 // not shared yet.
 func (j *Journal) reload() {
-	j.entries, j.audits, j.next, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, 1, false, nil, "", 0
+	// Not next: a number that this process gave is given to nothing else.
+	j.entries, j.audits, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, false, nil, "", 0
 	j.size, j.broken, j.runtime, j.generation = 0, nil, "", nil
 	j.disk = j.load()
 }
@@ -596,6 +604,7 @@ func (j *Journal) load() error {
 			return journalErr(ReasonJournalUnreadable, "the journal's line %d is a second header", i+1)
 		case l.Header != nil:
 			j.id, j.gen, j.found = l.Header.JournalID, l.Header.Generation, true
+			j.next = max(j.next, l.Header.Next)
 		case l.Entry != nil:
 			e := *l.Entry
 			j.entries[e.ID] = &e
@@ -819,6 +828,27 @@ func (j *Journal) begin(op JournalOp, key JournalKey, promised string) (uint64, 
 	return e.ID, nil
 }
 
+// Next is the number that the next entry gets, higher than that of every call made
+// before. It is the order of a DetachVolume that is made without an entry, as the journal
+// cannot be written: every AttachVolume sent before has a lower one, and is refused after
+// it. The next one has the same, and is not.
+func (j *Journal) Next() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.next
+}
+
+// Above lets the next entry have a higher number than order, the highest that the machine
+// runtime has on record (Machine.volume_order). It is higher than every number of this
+// journal if the journal is newer than the runtime's machines, because the one before it
+// was lost: the runtime would refuse each AttachVolume until the numbers got there. Nothing
+// is written: the next entry has the number, and until then the runtime says it again.
+func (j *Journal) Above(order uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.next = max(j.next, order+1)
+}
+
 // usable refuses a journal that is not verified. The caller holds j.mu.
 func (j *Journal) usable() error {
 	if j.verified != nil {
@@ -849,7 +879,8 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 //     it resolves an uncertain one only when safe or, at a plugin, when the
 //     attach is of another boot, and only of the attachment identity it names:
 //     otherwise a delayed copy of the attach may still set it up, and the entry
-//     stays open and unresolved;
+//     stays open and unresolved. A DetachVolume does so for an AttachVolume with a
+//     lower number only, as the runtime refuses no other;
 //   - a plugin's release answered NotFound (or NEVER_STAGED, see
 //     sessionConn.forgot) is no release. The plugin may have lost
 //     what it knew, while the host still has the device. It closes only an attach
@@ -860,7 +891,11 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 //   - an attach, create or power-on Completed and safe resolves every
 //     uncertain entry of the same op and key (retriable): its effect is
 //     established, and no delayed copy undoes a later release. A call that
-//     failed resolves nothing.
+//     failed resolves nothing. An AttachVolume does so although each repeat has a
+//     number of its own: a copy of the earlier call finds the volume there and
+//     changes nothing, as long as no release was sent. The entry stays open, so
+//     every release of it is recorded after it and has a higher number, and from
+//     then on the runtime refuses the copy.
 func (j *Journal) EndSafe(id uint64, state JournalState, message string, provider string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -1502,7 +1537,7 @@ func (j *Journal) Compact(named map[string]bool) error {
 // current one. The caller holds j.mu.
 func (j *Journal) rewrite() error {
 	var buf bytes.Buffer
-	lines := []journalLine{{Header: &journalHeader{JournalID: j.id, Generation: j.gen, Created: j.now()}}}
+	lines := []journalLine{{Header: &journalHeader{JournalID: j.id, Generation: j.gen, Created: j.now(), Next: j.next}}}
 	for i := range j.audits {
 		lines = append(lines, journalLine{Audit: &j.audits[i]})
 	}
@@ -1956,6 +1991,9 @@ func resolvedBy(o, e *JournalEntry, provider string) *JournalEntry {
 		if o.Op != attach || !releasedBy(o.Key, e.Key) || (!o.Open && !o.unresolved()) {
 			return nil
 		}
+		if attach == JournalAttachVolume && o.ID > e.ID {
+			return nil // it was sent after the release, and the runtime takes it
+		}
 		c := *o
 		if c.unresolved() {
 			if !otherBoot(o, e) && !promisedBy(o, provider) || o.Key.Attachment == "" || o.Key.Attachment != e.Key.Attachment {
@@ -2099,7 +2137,7 @@ func (j *Journal) Resolvable(id uint64, op JournalOp, key JournalKey) bool {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	probe := &JournalEntry{Op: op, Key: key}
+	probe := &JournalEntry{ID: id, Op: op, Key: key}
 	for oid, o := range j.entries {
 		if c := resolvedBy(o, probe, anyProvider); oid != id && c != nil && c.Resolved != "" {
 			return true

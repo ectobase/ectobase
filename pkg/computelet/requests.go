@@ -251,7 +251,11 @@ func Volumes(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1al
 // BootOrder is the ERI boot order of an instance's boot volume, its first.
 const BootOrder = 1
 
-// machineVolume is the machine volume of the instance volume v.
+// serialLen is the longest serial number that a disk can have (Volume.serial).
+const serialLen = 20
+
+// machineVolume is the machine volume of the instance volume v. Its serial number is the
+// beginning of its Volume's UID: the same on every host and in every instance.
 func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Volume, error) {
 	va, ok := vols[v.AttachmentName]
 	if !ok {
@@ -261,11 +265,11 @@ func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1a
 	if err != nil {
 		return nil, err
 	}
-	id, err := attachmentID(va)
+	id, uid, _, err := volumeGrantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &machinev1alpha1.Volume{Name: v.Name, AttachmentId: id, Device: &corev1alpha1.VolumeDevice{
+	return &machinev1alpha1.Volume{Name: v.Name, AttachmentId: id, Serial: uid[:min(len(uid), serialLen)], Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}}, nil
 }

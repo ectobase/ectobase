@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -62,9 +63,10 @@ func testNetworkGrant() *runtimev1alpha1.NetworkAttachment {
 
 func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 	return &runtimev1alpha1.VolumeAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.root"},
-		Spec:       runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "ci-uid", Volume: "root", Epoch: 3, AssignmentRef: ofAssignment("cv-uid")},
-		Status:     runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: context},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.root",
+			Labels: map[string]string{storagev1alpha1.LabelVolumeUID: "0b9d2a4e-6c1f-4f57-9a8e-3d2c1b0a9f8e"}},
+		Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e3", InstanceUID: "ci-uid", Volume: "root", Epoch: 3, AssignmentRef: ofAssignment("cv-uid")},
+		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: context},
 	}
 }
 
@@ -72,6 +74,7 @@ func testVolumeGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 func dataGrant(context []byte) *runtimev1alpha1.VolumeAttachment {
 	va := testVolumeGrant(context)
 	va.Name, va.Spec.AssignmentRef.GrantUID, va.Spec.Volume = "web.e3.data", "cd-uid", "data"
+	va.Labels[storagev1alpha1.LabelVolumeUID] = "vu-data"
 	return va
 }
 
@@ -159,12 +162,16 @@ func TestVolumes(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d volumes, want 2", len(got))
 	}
-	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid.3", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid.3", Serial: "0b9d2a4e-6c1f-4f57-9", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}})
-	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "data", AttachmentId: "cd-uid.3", Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "data", AttachmentId: "cd-uid.3", Serial: "vu-data", Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: data},
 	}})
+	vols["web.e3.data"].Labels = nil
+	if got, err := Volumes(testInstance(), vols); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a volume whose grant copy does not name its UID: %v, %v; want ErrInvalid", got, err)
+	}
 	delete(vols, "web.e3.data")
 	if got, err := Volumes(testInstance(), vols); err == nil {
 		t.Fatalf("a volume without its grant copy was passed over: %v", got)

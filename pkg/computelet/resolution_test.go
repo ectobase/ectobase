@@ -44,6 +44,7 @@ type lossyConn struct {
 	hold   map[string]bool
 	held   []heldCall
 	refuse map[string]error
+	see    func(args any) // told of every call that is made, unless nil
 }
 
 type heldCall struct {
@@ -57,6 +58,9 @@ func newLossy(inner grpc.ClientConnInterface) *lossyConn {
 
 func (l *lossyConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
 	l.mu.Lock()
+	if l.see != nil {
+		l.see(args)
+	}
 	if l.hold[method] {
 		delete(l.hold, method)
 		l.held = append(l.held, heldCall{method: method, args: proto.Clone(args.(proto.Message)), reply: reply})

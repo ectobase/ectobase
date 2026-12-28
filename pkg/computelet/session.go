@@ -146,6 +146,7 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	if !ok {
 		made := c.s.journal.Made()
 		err := conn.Invoke(ctx, method, args, reply, opts...)
+		c.goAbove(reply)
 		if listed, ok := reply.(*machinev1alpha1.ListMachinesResponse); ok && err == nil {
 			c.listed(conn, listed, made)
 		}
@@ -180,7 +181,7 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		}
 		// Cleanup never waits on the journal: the release is made, and its
 		// unrecorded outcome leaves the attachment open (over-counted).
-		callErr := conn.Invoke(ctx, method, args, reply, opts...)
+		callErr := conn.Invoke(ctx, method, ordered(args, c.s.journal.Next()), reply, opts...)
 		if _, lost := c.forgot(op, key, reply, callErr); lost != nil {
 			return lost
 		}
@@ -194,7 +195,7 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 			return fmt.Errorf("%s of %s is not made: %w", op, key.describe(), err)
 		}
 	}
-	callErr := conn.Invoke(ctx, method, args, reply, opts...)
+	callErr := conn.Invoke(ctx, method, ordered(args, id), reply, opts...)
 	state, message := c.outcome(ctx, conn, op, key, callErr)
 	absent, lost := c.forgot(op, key, reply, callErr)
 	if absent {
@@ -255,6 +256,36 @@ func (c *sessionConn) forgot(op JournalOp, key JournalKey, reply any, answer err
 func saysNeverStaged(s *corev1alpha1.SignedStatement) bool {
 	st := &corev1alpha1.ReleaseStatement{}
 	return s != nil && proto.Unmarshal(s.GetStatement(), st) == nil && st.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED
+}
+
+// ordered is args with its order, if it is an AttachVolume or a DetachVolume
+// (AttachVolumeRequest.order). The caller's own request stays as it is.
+func ordered(args any, order uint64) any {
+	switch a := args.(type) {
+	case *machinev1alpha1.AttachVolumeRequest:
+		a = proto.CloneOf(a)
+		a.Order = order
+		return a
+	case *machinev1alpha1.DetachVolumeRequest:
+		a = proto.CloneOf(a)
+		a.Order = order
+		return a
+	}
+	return args
+}
+
+// goAbove has the journal go on above the orders that the machines of reply have on
+// record (Journal.Above). Every pass reads its machine first, so it does so before it
+// plugs anything.
+func (c *sessionConn) goAbove(reply any) {
+	switch r := reply.(type) {
+	case *machinev1alpha1.GetMachineResponse:
+		c.s.journal.Above(r.GetMachine().GetVolumeOrder())
+	case *machinev1alpha1.ListMachinesResponse:
+		for _, m := range r.GetMachines() {
+			c.s.journal.Above(m.GetVolumeOrder())
+		}
+	}
 }
 
 // listed takes what the machine runtime at conn lists for the record of who has
