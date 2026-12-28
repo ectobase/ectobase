@@ -466,3 +466,70 @@ func TestPlaceStatusReflectsAChangeOfHostAddresses(t *testing.T) {
 		t.Fatalf("PlaceStatus = %+v, want the new addresses", got)
 	}
 }
+
+// TestAssignmentStatusReportsTheInterfaces: central hears that the VM has other interfaces than
+// its Machine: from its host, and from the cell itself of one that it has not given to the VM.
+// The word goes with what it says, and with the execution.
+func TestAssignmentStatusReportsTheInterfaces(t *testing.T) {
+	const plugged = runtimev1alpha1.ConditionInterfacesPlugged
+	named := func(names ...string) (out []runtimev1alpha1.InstanceInterface) {
+		for _, n := range names {
+			out = append(out, runtimev1alpha1.InstanceInterface{Name: n, AttachmentName: n})
+		}
+		return out
+	}
+	still := cond(plugged, metav1.ConditionFalse, runtimev1alpha1.ReasonInterfaceStillPlugged, 1, earlier)
+	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, "Ready", 1, earlier)
+	for name, tt := range map[string]struct {
+		has    []runtimev1alpha1.InstanceInterface
+		says   []metav1.Condition
+		shown  *metav1.Condition
+		state  runtimev1alpha1.InstanceState
+		no     string // "copy" or "execution": it is not there
+		reason string
+	}{
+		"it has all":                              {has: named("eth0", "eth1"), says: []metav1.Condition{ready}},
+		"it has all again":                        {has: named("eth0", "eth1"), says: []metav1.Condition{ready}, shown: &still},
+		"the cell has not given it one":           {has: named("eth0"), says: []metav1.Condition{ready}, reason: runtimev1alpha1.ReasonInterfaceNotPlugged},
+		"its host says that they differ":          {has: named("eth0", "eth1"), says: []metav1.Condition{ready, still}, reason: runtimev1alpha1.ReasonInterfaceStillPlugged},
+		"its host has not seen the change yet":    {has: named("eth0", "eth1"), shown: &still, reason: runtimev1alpha1.ReasonInterfaceStillPlugged},
+		"it does not run":                         {has: named("eth0"), state: runtimev1alpha1.InstanceStateStopped, shown: &still},
+		"the execution is over":                   {no: "execution", shown: &still},
+		"nobody knows what the cell has any more": {no: "copy", shown: &still, reason: runtimev1alpha1.ReasonInterfaceStillPlugged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			central := poolCopy(1)
+			central.Spec.Role, central.Spec.Interfaces = runtimev1alpha1.RoleAssignment, named("eth0", "eth1")
+			central.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2}
+			copied, runs := central.DeepCopy(), poolCopy(1)
+			runs.Spec.Interfaces, runs.Status.Conditions = tt.has, tt.says
+			if runs.Status.State = tt.state; tt.state == "" {
+				runs.Status.State = runtimev1alpha1.InstanceStateRunning
+			}
+			if tt.shown != nil {
+				central.Status.Conditions = append(central.Status.Conditions, *tt.shown)
+			}
+			switch tt.no {
+			case "copy":
+				copied, runs = nil, nil
+			case "execution":
+				runs = nil
+			}
+			got := AssignmentStatus(central, copied, runs, nil, "", later)
+			reason := ""
+			if got == nil {
+				t.Fatal("nothing to write")
+			}
+			for _, c := range got.Status.Conditions {
+				if *c.Type == plugged {
+					if reason = *c.Reason; *c.ObservedGeneration != central.Generation || c.LastTransitionTime.IsZero() {
+						t.Errorf("it is of generation %d, since %v", *c.ObservedGeneration, c.LastTransitionTime)
+					}
+				}
+			}
+			if reason != tt.reason {
+				t.Errorf("InterfacesPlugged is False with %q, want %q", reason, tt.reason)
+			}
+		})
+	}
+}

@@ -238,6 +238,7 @@ func (r *report) assignment(inst *runtimev1alpha1.MachineInstance) {
 			c.Type == runtimev1alpha1.ConditionDelivered && c.Status != metav1.ConditionTrue:
 			r.WaitsFor = append(r.WaitsFor, f)
 		case c.Type == runtimev1alpha1.ConditionLocalRecovery && c.Status == metav1.ConditionTrue,
+			c.Type == runtimev1alpha1.ConditionInterfacesPlugged && c.Status == metav1.ConditionFalse,
 			c.Type == runtimev1alpha1.ConditionReady && c.Status == metav1.ConditionTrue &&
 				(c.Reason == runtimev1alpha1.ReasonVolumeNotPlugged || c.Reason == runtimev1alpha1.ReasonVolumeDetachFailed):
 			r.Notes = append(r.Notes, f)

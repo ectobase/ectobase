@@ -119,6 +119,9 @@ var meanings = map[string]words{
 	"Ready/VolumeNotPlugged":           {"it runs without a disk that was added", "if the message says that the disk arrives with the next power cycle, restart it. If not, wait, or take the disk out again: a VM that is off does not start without it."},
 	"Ready/VolumeDetachFailed":         {"it runs, and a disk that was removed is not out of it yet", "wait. If the message says for long that it waits for the guest, restart the VM."},
 
+	"InterfacesPlugged/InterfaceNotPlugged":   {"it runs without an interface that was added, and does not move live", "move it offline: the interface comes with that. A restart is not enough."},
+	"InterfacesPlugged/InterfaceStillPlugged": {"its guest has not let go of the card of an interface that was removed, so it does not move live", "wait. If it stays, switch the VM off and on."},
+
 	// Of its volumes.
 	"Scheduled/NoFit":            {"no storage has room for this disk, or none is of its class", "take a smaller size, or " + operator},
 	"Scheduled/*":                {"this disk has no storage yet", "wait. If it stays, " + operator},

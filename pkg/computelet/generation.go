@@ -320,7 +320,7 @@ func (r *instanceReconciler) reconcileOver(ctx context.Context, inst *runtimev1a
 // letGoOver lets go of all that the host has attached and staged for inst, whose
 // machine is gone. The copies of what inst names no more are released.
 func (r *instanceReconciler) letGoOver(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
-	gone, err := r.releaseRemoved(ctx, inst)
+	gone, _, err := r.releaseRemoved(ctx, inst, nil, false)
 	if err != nil {
 		return err
 	}

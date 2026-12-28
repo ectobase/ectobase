@@ -1041,3 +1041,50 @@ func TestLiveMigratable(t *testing.T) {
 		}
 	}
 }
+
+// TestALiveMoveAndTheInterfacesOfTheGuest: with other interfaces than its Machine a guest
+// does not move live. One that was added never comes by waiting. The card of one that was
+// removed may be out in a moment, for which the move waits until DetachTime after the removal.
+func TestALiveMoveAndTheInterfacesOfTheGuest(t *testing.T) {
+	now := time.Now()
+	source := func(reason string) *runtimev1alpha1.MachineInstance {
+		x := sourceInstance(nil)
+		x.Status.Conditions = append(x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady},
+			metav1.Condition{Type: runtimev1alpha1.ConditionInterfacesPlugged, Status: metav1.ConditionFalse, Reason: reason, Message: "eth1"})
+		return x
+	}
+	nets := func(removed ...time.Duration) []runtimev1alpha1.NetworkAttachment {
+		out := []runtimev1alpha1.NetworkAttachment{{}}
+		for _, ago := range removed {
+			out = append(out, runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{Time: now.Add(-ago)}}})
+		}
+		for i := range out {
+			out[i].Spec.LiveMigration, out[i].Status.LiveMigration = true, true
+		}
+		return out
+	}
+	lacks, still := source(runtimev1alpha1.ReasonInterfaceNotPlugged), source(runtimev1alpha1.ReasonInterfaceStillPlugged)
+	noHost := source(runtimev1alpha1.ReasonInterfaceStillPlugged)
+	noHost.Status.HostMigrationGroup = ""
+	for name, tt := range map[string]struct {
+		inst   *runtimev1alpha1.MachineInstance
+		nets   []runtimev1alpha1.NetworkAttachment
+		wait   time.Duration
+		refuse bool
+	}{
+		"one was added":                          {inst: lacks, nets: nets(), refuse: true},
+		"one was added, and another removed":     {inst: lacks, nets: nets(time.Second), refuse: true},
+		"one was removed a moment ago":           {inst: still, nets: nets(3 * time.Second), wait: DetachTime - 3*time.Second},
+		"one was removed, and its grant is over": {inst: still, nets: nets(), refuse: true},
+		"one was removed too long ago":           {inst: still, nets: nets(DetachTime), refuse: true},
+		"nothing moves off its host live":        {inst: noHost, nets: nets(time.Second), refuse: true},
+	} {
+		if refusal, wait := LiveRefusal(tt.inst, tt.nets, nil, 0, now); wait != tt.wait || (refusal != "") != tt.refuse {
+			t.Errorf("%s: %q, and a wait of %s; want it refused: %t, and %s", name, refusal, wait, tt.refuse, tt.wait)
+		}
+	}
+	m := &computev1alpha1.Machine{}
+	if c := LiveMigratable(m, still, nil, 0); c == nil || !strings.Contains(c.Message, "the target would not have the interfaces of the guest: eth1") {
+		t.Errorf("the Machine says %+v", c)
+	}
+}

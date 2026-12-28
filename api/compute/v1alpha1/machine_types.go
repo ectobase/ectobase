@@ -37,9 +37,14 @@ type MachineSpec struct {
 	// the ComputeCells. Empty allows every cell.
 	// +optional
 	CellSelector *metav1.LabelSelector `json:"cellSelector,omitempty"`
-	// Interfaces are the network interfaces of the VM. One that is added to a running VM
-	// reaches it with its next epoch, for example when it moves. One that is removed is
-	// taken off the network at once.
+	// Interfaces are the network interfaces of the VM.
+	//
+	// One that is added to a running VM reaches it with its next epoch, for example when
+	// it moves. Until then the VM does not migrate live, only offline.
+	//
+	// One that is removed is unplugged from a running VM, and then taken off the network.
+	// If the guest does not let go of the card, the interface is off the network after
+	// about 10 seconds all the same, and the VM does not migrate live until the card is out.
 	// +optional
 	// +listType=map
 	// +listMapKey=name

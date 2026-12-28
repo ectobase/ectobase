@@ -203,6 +203,19 @@ const (
 	// ReasonDraining (False): instances are still bound to the host.
 	ReasonDraining = "Draining"
 
+	// ConditionInterfacesPlugged is there only while it is False, on an instance whose VM
+	// has other interfaces than its Machine. The VM stays Ready, and it does not migrate
+	// live meanwhile, as the target would have the interfaces of the Machine. It can
+	// still move offline.
+	ConditionInterfacesPlugged = "InterfacesPlugged"
+	// ReasonInterfaceNotPlugged: an interface was added while the VM ran. The VM gets it
+	// with its next epoch, for example when it moves.
+	ReasonInterfaceNotPlugged = "InterfaceNotPlugged"
+	// ReasonInterfaceStillPlugged: an interface was removed, and the guest has not let go
+	// of its card yet. After about 10 seconds the interface is taken off the network all
+	// the same. The card is out once the guest lets go of it, or the VM is off.
+	ReasonInterfaceStillPlugged = "InterfaceStillPlugged"
+
 	// ConditionNetworkPluginsReady reports, on a Host, whether every network plugin that
 	// the host is configured with passed its check.
 	//

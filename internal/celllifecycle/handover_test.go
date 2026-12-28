@@ -60,6 +60,9 @@ func TestAnOrderToSendTheGuest(t *testing.T) {
 		{name: "before the guest has a new disk is not", a: func(a *runtimev1alpha1.MachineInstance) {
 			a.Spec.Volumes = append(a.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "extra", AttachmentName: "web.e5.extra"})
 		}, state: runtimev1alpha1.HandoverStayed, saying: "does not have the volume extra yet"},
+		{name: "while the guest lacks an interface is not", a: func(a *runtimev1alpha1.MachineInstance) {
+			a.Spec.Interfaces = append(a.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: "web.e5.eth1"})
+		}, state: runtimev1alpha1.HandoverStayed, saying: "does not have the interface eth1 yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, x := sending(""), guest("")

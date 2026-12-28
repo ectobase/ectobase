@@ -398,7 +398,7 @@ func running(m *machinev1alpha1.MigrationStatus) bool {
 
 // MigrationHolds reports whether a live migration holds inst's machine, as
 // the host reports it in machine, as it is: the computelet then neither
-// corrects its power nor hot-unplugs a volume from it. It holds:
+// corrects its power nor unplugs a volume or an interface from it. It holds:
 //   - while the machine reports a migration Running or CancelRequested,
 //     whatever the instance's attempt
 //   - for good once the machine, or the instance's report, shows a migration

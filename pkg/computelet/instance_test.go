@@ -477,7 +477,9 @@ var _ = Describe("instance reconciler", func() {
 		Expect(detach.GetSubject().GetMachineId()).To(Equal("m-web"))
 		Expect(detach.GetSubject().GetInterface()).To(Equal("eth0"))
 
-		By("keeping the machine, which is not hot-unplugged")
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_DetachInterface_FullMethodName)).To(BeNumerically(">", 0))
+
+		By("keeping the machine")
 		Expect(h.machineCount()).To(Equal(1))
 		expectState("web.e2", runtimev1alpha1.InstanceStateRunning)
 	})

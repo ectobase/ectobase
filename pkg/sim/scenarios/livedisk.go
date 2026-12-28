@@ -50,7 +50,7 @@ var liveDisk = scenario("live-disk",
 		if err != nil {
 			return err
 		}
-		if err := w.givesBack(ctx, m, to, extraVolume, true, &runtimev1alpha1.VolumeAttachment{}, withoutExtra); err != nil {
+		if err := w.givesBack(ctx, m, to, extraVolume, &runtimev1alpha1.VolumeAttachment{}, withoutExtra); err != nil {
 			return err
 		}
 		if err := w.showsNoDisk(ctx, m); err != nil {
@@ -223,7 +223,7 @@ var moreDisksThanMoveLive = scenario("more-disks-than-move-live",
 		if err := w.devices(ctx, m, from, names, nil); err != nil {
 			return err
 		}
-		if err := w.saysLiveMigratable(ctx, m, false); err != nil {
+		if err := w.saysLiveMigratable(ctx, m, "volumes, and at most"); err != nil {
 			return err
 		}
 
@@ -248,7 +248,7 @@ var moreDisksThanMoveLive = scenario("more-disks-than-move-live",
 		if err := errors.Join(w.drained(ctx, c, from), w.undrain(ctx, c, from)); err != nil {
 			return err
 		}
-		if err := w.saysLiveMigratable(ctx, m, false); err != nil {
+		if err := w.saysLiveMigratable(ctx, m, "volumes, and at most"); err != nil {
 			return err
 		}
 
@@ -258,7 +258,7 @@ var moreDisksThanMoveLive = scenario("more-disks-than-move-live",
 		if err := w.devices(ctx, m, to, names[:len(names)-1], nil); err != nil {
 			return err
 		}
-		if err := w.saysLiveMigratable(ctx, m, true); err != nil {
+		if err := w.saysLiveMigratable(ctx, m, ""); err != nil {
 			return err
 		}
 		stops, err := w.watchStops(ctx, c.api)
@@ -275,16 +275,16 @@ var moreDisksThanMoveLive = scenario("more-disks-than-move-live",
 		return nil
 	}, TwoHosts)
 
-// saysLiveMigratable waits until the Machine m says that its VM cannot move live, for the
-// number of its disks, or until it says nothing of that.
-func (w *world) saysLiveMigratable(ctx context.Context, m *computev1alpha1.Machine, can bool) error {
-	return w.await(ctx, fmt.Sprintf("%s says that its VM can move live: %t", m.Name, can), func() error {
+// saysLiveMigratable waits until the Machine m says that its VM cannot move live, with why in
+// its message, or until it says nothing of that if why is "".
+func (w *world) saysLiveMigratable(ctx context.Context, m *computev1alpha1.Machine, why string) error {
+	return w.await(ctx, fmt.Sprintf("%s says why its VM cannot move live: %q", m.Name, why), func() error {
 		now := &computev1alpha1.Machine{}
 		if err := w.central.Get(ctx, w.key(m.Name), now); err != nil {
 			return err
 		}
 		says := meta.FindStatusCondition(now.Status.Conditions, computev1alpha1.ConditionLiveMigratable)
-		if can && says == nil || !can && says != nil && says.Status == metav1.ConditionFalse && strings.Contains(says.Message, "volumes, and at most") {
+		if why == "" && says == nil || why != "" && says != nil && says.Status == metav1.ConditionFalse && strings.Contains(says.Message, why) {
 			return nil
 		}
 		return fmt.Errorf("LiveMigratable: %+v", says)

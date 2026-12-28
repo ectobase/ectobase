@@ -150,6 +150,7 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 //     stand still longer. Those on their way in or out count
 //   - the disks of the guest, as its host compares them with the instance's
 //     (Ready with reason VolumeNotPlugged)
+//   - its interfaces, in the same way (InterfacesPlugged False)
 //   - the source host's live-migration capability, as the cell agent reflects
 //     its label, which its computelet sets only for a runtime with the whole
 //     protocol (live migration, durable cancellation, paused receive)
@@ -177,6 +178,9 @@ func LiveEligibility(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alph
 	}
 	if lacks := lacksVolume(inst); lacks != nil {
 		refused = append(refused, "the target would have a disk the guest lacks: "+lacks.Message)
+	}
+	if differ := interfacesDiffer(inst); differ != nil {
+		refused = append(refused, "the target would not have the interfaces of the guest: "+differ.Message)
 	}
 	if !slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration) {
 		refused = append(refused, fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s, %s or %s, or the newest CAs of its cell",
@@ -206,17 +210,45 @@ func volumeRefusal(va *runtimev1alpha1.VolumeAttachment) string {
 // LiveRefusal is LiveEligibility's levels, joined, or "" when Live is
 // possible: what ChooseMode takes. A volume that came a moment ago may be on its way to the
 // guest: its host says so, or has not answered inst's spec yet. A live move waits for it, wait
-// from now at most (PlugLeft), and it refuses nothing until then.
+// from now at most (PlugLeft), and it refuses nothing until then. So it does for a guest that
+// is to let go of an interface that was removed (DetachTime). For one that was added it does
+// not wait: only the next epoch brings that.
 func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment, maxVolumes int, now time.Time) (refusal string, wait time.Duration) {
 	refused := LiveEligibility(inst, nets, vols, maxVolumes)
 	ready := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
 	unanswered := ready == nil || ready.ObservedGeneration != inst.Generation
-	if lacks := lacksVolume(inst) != nil; len(refused) == 1 && lacks || len(refused) == 0 && unanswered {
-		if wait = PlugLeft(vols, now); wait > 0 {
-			return "", wait
-		}
+	var passing []time.Duration // how long each refusal that may pass by itself is given
+	if lacksVolume(inst) != nil || len(refused) == 0 && unanswered {
+		passing = append(passing, PlugLeft(vols, now))
+	}
+	if differ := interfacesDiffer(inst); differ != nil && differ.Reason == runtimev1alpha1.ReasonInterfaceStillPlugged {
+		passing = append(passing, detachLeft(nets, now))
+	}
+	if len(passing) > 0 && len(refused) <= len(passing) && slices.Min(passing) > 0 {
+		return "", slices.Min(passing)
 	}
 	return strings.Join(refused, "; "), 0
+}
+
+// interfacesDiffer is the word of inst's host, or of its cell, that the guest has other
+// interfaces than inst, nil if there is none.
+func interfacesDiffer(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionInterfacesPlugged); c != nil && c.Status != metav1.ConditionTrue {
+		return c
+	}
+	return nil
+}
+
+// detachLeft is how long from now the guest may take to let go of those of nets that its
+// Machine gave up: until DetachTime after the last one was.
+func detachLeft(nets []runtimev1alpha1.NetworkAttachment, now time.Time) time.Duration {
+	var left time.Duration
+	for i := range nets {
+		if at := nets[i].DeletionTimestamp; !at.IsZero() {
+			left = max(left, at.Add(DetachTime).Sub(now))
+		}
+	}
+	return left
 }
 
 // LiveMigratable is the condition of the Machine m that says why its VM, of the assignment a

@@ -88,7 +88,8 @@ func received(x *runtimev1alpha1.MachineInstance) *runtimev1alpha1.InstanceMigra
 // target would lack what the guest's memory knows. So a live move waits for that (wait), for as
 // long as one to another cell does, and then the Machine moves offline. It waits in the same way
 // for a disk that is on its way to the guest, which the target would have and the guest not
-// (lifecycle.PlugTime). The caller holds mu.
+// (lifecycle.PlugTime). It does not wait for an interface that was added, as nothing plugs
+// one into a guest that runs. The caller holds mu.
 func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (group, blocked string, wait time.Duration, err error) {
 	host, err := r.host(ctx, x.Spec.HostRef)
 	if err != nil {
@@ -102,7 +103,7 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 	inst.Status.Host, inst.Status.HostCapabilities, inst.Status.HostMigrationGroup = host.Name, facts.Capabilities, facts.MigrationGroup
 	var nets []runtimev1alpha1.NetworkAttachment
 	var vols []runtimev1alpha1.VolumeAttachment
-	leaves, arrives := "", ""
+	leaves, arrives, lacks := "", "", ""
 	for _, e := range entries(s.record()) {
 		if !s.wanted(e) {
 			leaves = e.String()
@@ -118,6 +119,9 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 			}
 		default:
 			nets = append(nets, *b.Object.(*runtimev1alpha1.NetworkAttachment))
+			if s.wanted(e) && !names(x, s.rename(b.GetName())) {
+				lacks = e.String()
+			}
 		}
 	}
 	now := time.Now()
@@ -126,6 +130,9 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 		if wait = lifecycle.PlugLeft(vols, now); wait == 0 {
 			refusal = fmt.Sprintf("the target would have the %s, which the guest lacks", arrives)
 		}
+	}
+	if refusal == "" && lacks != "" {
+		refusal = fmt.Sprintf("the target would have the %s, which the guest gets only with its next epoch", lacks)
 	}
 	if refusal == "" && s.nextEpoch() >= s.asg.Spec.Delegation.UpToEpoch {
 		refusal = "the cell has one epoch left, and none for a recovery while the guest is sent"

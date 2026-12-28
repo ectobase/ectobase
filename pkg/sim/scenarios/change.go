@@ -27,7 +27,7 @@ import (
 )
 
 var change = scenario("change",
-	"A running Machine gets another volume, imported from an image, and another interface, and gives them back. The VM runs on and has the volume at once, and the interface with its next epoch, on another host. The volume that the Machine gives back leaves the VM first, then the host, then the provider, and only then its grant goes; the interface leaves the host and the provider, and the VM is left with one that leads nowhere.",
+	"A running Machine gets another volume, imported from an image, and another interface, and gives them back. The VM runs on and has the volume at once, and the interface with its next epoch, on another host. The volume that the Machine gives back leaves the VM first, then the host, then the provider, and only then its grant goes, and so does the interface.",
 	func(ctx context.Context, w *world) error {
 		const more, second = "more", "eth1"
 		c := w.cells[0]
@@ -96,10 +96,10 @@ var change = scenario("change",
 		if runsOn, err = w.watchRunning(ctx, c, w.run(m, 2)); err != nil {
 			return err
 		}
-		if err := w.givesBack(ctx, m, h, more, true, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
+		if err := w.givesBack(ctx, m, h, more, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
 			return err
 		}
-		if err := w.givesBack(ctx, m, h, second, false, &runtimev1alpha1.NetworkAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Interfaces = s.Interfaces[:1] }); err != nil {
+		if err := w.givesBack(ctx, m, h, second, &runtimev1alpha1.NetworkAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Interfaces = s.Interfaces[:1] }); err != nil {
 			return err
 		}
 		if err := w.devices(ctx, m, h, []string{volumeName, interfaceName}, nil); err != nil {
@@ -355,8 +355,8 @@ func (w *world) whereIs(ctx context.Context, h *sim.Host, a attachment) (place, 
 }
 
 // givesBack takes a volume or an interface from m, whose VM runs on h, and checks the order
-// in which it goes. unplugged: it is taken from the running VM as well, before anything else.
-func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *sim.Host, name string, unplugged bool, grant client.Object, change func(*computev1alpha1.MachineSpec)) error {
+// in which it goes: the VM loses it before anything else.
+func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *sim.Host, name string, grant client.Object, change func(*computev1alpha1.MachineSpec)) error {
 	a, err := w.attachment(ctx, m, name)
 	if err != nil {
 		return err
@@ -376,7 +376,6 @@ func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *si
 		if err != nil {
 			return err
 		}
-		now.vm = now.vm && unplugged
 		if granted == nil && (now.backend || now.host || now.vm) || now.outOfOrder() {
 			early = fmt.Errorf("the grant is there: %t; the backend has it: %s; the host has it: %s; the VM has it: %t", granted != nil,
 				known(now.answers.backend, now.backend), known(now.answers.host, now.host), now.vm)
@@ -385,7 +384,7 @@ func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *si
 		return granted
 	}, w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml"))
 	if early != nil {
-		return w.unexpected(fmt.Sprintf("the Machine %s gives %s back: it leaves the VM (if it can), then the host, then the backend, and its grant goes last", m.Name, name), early, 0,
+		return w.unexpected(fmt.Sprintf("the Machine %s gives %s back: it leaves the VM, then the host, then the backend, and its grant goes last", m.Name, name), early, 0,
 			w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml"), "the computelet of "+h.Name())
 	}
 	return err

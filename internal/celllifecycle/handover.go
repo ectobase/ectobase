@@ -137,8 +137,9 @@ func (r *Reconciler) ordered(ctx context.Context, s *state, x *runtimev1alpha1.M
 	case s.lastEpoch():
 		e.Handover.Message = "the last epoch of the range runs, which only central ends"
 	case s.lacks(x) != "":
-		// The target has it. Central asks again, and waits for the guest to get it.
-		e.Handover.Message = fmt.Sprintf("the guest does not have the volume %s yet", s.lacks(x))
+		// The target has it. Central asks again, and waits for the guest to get a volume. The
+		// cell agent tells it of an interface, with which the guest does not move live.
+		e.Handover.Message = fmt.Sprintf("the guest does not have the %s yet", s.lacks(x))
 	default:
 		e.Handover.State = runtimev1alpha1.HandoverSending
 	}
@@ -146,11 +147,17 @@ func (r *Reconciler) ordered(ctx context.Context, s *state, x *runtimev1alpha1.M
 	return r.write(ctx, s, e, s.said())
 }
 
-// lacks is a volume of the assignment that x does not name, "" if it names all.
+// lacks is a volume or an interface of the assignment that x does not name, "" if it
+// names all.
 func (s *state) lacks(x *runtimev1alpha1.MachineInstance) string {
 	for _, v := range s.asg.Spec.Volumes {
 		if !names(x, s.rename(v.AttachmentName)) {
-			return v.Name
+			return "volume " + v.Name
+		}
+	}
+	for _, i := range s.asg.Spec.Interfaces {
+		if !names(x, s.rename(i.AttachmentName)) {
+			return "interface " + i.Name
 		}
 	}
 	return ""

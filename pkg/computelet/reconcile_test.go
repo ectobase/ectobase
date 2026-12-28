@@ -1052,6 +1052,7 @@ func TestAnUnreadableMachineDoesNotKeepARemovedInterface(t *testing.T) {
 		}
 		h.setInstance(t, boundInstance(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Interfaces = nil }))
 		h.calls.failWith(getMachine, unread)
+		h.r.now = func() time.Time { return time.Now().Add(2 * ejectTime) }
 
 		if _, err := h.reconcile(t); err == nil {
 			t.Errorf("%v: the pass succeeded", unread)

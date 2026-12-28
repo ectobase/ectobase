@@ -81,7 +81,7 @@ etcd that is restored to an older state, and certificates that are renewed.
 - **A message does not always name the provider.** If a provider answers but is ready for no host of a cell, central
   passes over the cell without saying which provider it is.
 - **Interfaces are not plugged into a VM that runs.** A new one arrives when the VM gets its next epoch, for example by
-  a move. A new disk is plugged at once, but only by a machine runtime that promises that the call may be repeated.
+  a move. Until then the VM does not move live, only offline. A new disk is plugged at once, but only by a machine runtime that promises that the call may be repeated.
   With another one it arrives with the next power cycle.
 
 ### Providers and credentials
@@ -113,7 +113,7 @@ etcd that is restored to an older state, and certificates that are renewed.
 | Networks | a second network provider: evpn is the only one, and the next is planned on OVN. Versions of a class. A condition that says that packets arrive |
 | Placement | GPUs and other devices, NUMA, hugepages, pinned CPUs. A reservation that central can ask a cell for before it assigns a Machine |
 | Availability | room kept free for recoveries, and rules for each VM about restart and recovery |
-| Changes to a running VM | plugging in disks and interfaces |
+| Changes to a running VM | plugging in interfaces |
 | Disks | encryption. ERI has a draft for the keys (`KeyManagement`), which nothing uses |
 | Size | one central over several etcds or API servers |
 | Backups | a way to [take over VMs](../operate/restore.md#restoring-centrals-database) that a central restored from an older backup does not know |

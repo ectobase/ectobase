@@ -2080,6 +2080,9 @@ The types in `status.conditions` of the kinds above.
 `Drained`{ #condition-drained }
 :   `Drained` reports whether a Host with `spec.drain` is empty. It is there only while `spec.drain` is set.
 
+`InterfacesPlugged`{ #condition-interfacesplugged }
+:   `InterfacesPlugged` is there only while it is False, on an instance whose VM has other interfaces than its Machine. The VM stays Ready, and it does not migrate live meanwhile, as the target would have the interfaces of the Machine. It can still move offline.
+
 `NetworkPluginsReady`{ #condition-networkpluginsready }
 :   `NetworkPluginsReady` reports, on a Host, whether every network plugin that the host is configured with passed its check.
 
@@ -2326,6 +2329,12 @@ The reasons of these conditions, by name. The message of a condition has the det
 :   An open integrity incident covers the volume, the host or the provider: the provider is not sure that it can keep an old writer out.
 
     On Ready of a VolumeAttachment that was not Ready before: the provider refuses to publish it for that. On `HostScheduled`: the instance waits for such a grant.
+
+`InterfaceNotPlugged`{ #reason-interfacenotplugged }
+:   An interface was added while the VM ran. The VM gets it with its next epoch, for example when it moves.
+
+`InterfaceStillPlugged`{ #reason-interfacestillplugged }
+:   An interface was removed, and the guest has not let go of its card yet. After about 10 seconds the interface is taken off the network all the same. The card is out once the guest lets go of it, or the VM is off.
 
 `Invalid`{ #reason-invalid }
 :   A request was invalid or is not supported, or could not be built from what the grant contains.

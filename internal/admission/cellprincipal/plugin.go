@@ -289,9 +289,10 @@ var instanceConditions = append([]string{runtimev1alpha1.ConditionDelivered}, ru
 // reports alone, never RecoveryRequested, which asks the cell to act and which
 // central would take for a request to end the whole delegation; how far the cell
 // can still run the Machine itself, what a recovery of its waits for, and that a
-// provider refuses its host a volume; that its controller is to evict it; and that it has no place for the Machine (MigrationRequested, of that reason only:
-// the drain of a host is the cell's own to act on).
-var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady,
+// provider refuses its host a volume; that the VM has other interfaces than the Machine;
+// that its controller is to evict it; and that it has no place for the Machine
+// (MigrationRequested, of that reason only: the drain of a host is the cell's own to act on).
+var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionInterfacesPlugged,
 	runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ConditionMigrationRequested,
 	runtimev1alpha1.ConditionVolumesAuthorized, runtimev1alpha1.ConditionEvictionRequested, runtimev1alpha1.ConditionStopOverdue}
 

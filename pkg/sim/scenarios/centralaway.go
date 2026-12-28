@@ -251,7 +251,7 @@ var centralAway = scenario("central-away",
 		if err := w.devices(ctx, m, h, []string{volumeName, more, interfaceName}, nil); err != nil {
 			return err
 		}
-		if err := w.givesBack(ctx, m, h, more, true, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
+		if err := w.givesBack(ctx, m, h, more, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
 			return err
 		}
 		return w.runsAt(ctx, m, 1)

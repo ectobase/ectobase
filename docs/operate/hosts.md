@@ -206,7 +206,7 @@ Limits to know:
 - **Give a plugin no attribute that differs from host to host**, such as a host name or a serial number. Each
   host would then have a set of its own, and the ComputeCell's status would grow with the cell.
 - **An interface that is added to a running VM** arrives with the VM's next epoch, for example when it moves.
-  Until then its host is asked for a slot only.
+  Until then its host is asked for a slot only, and the VM does not move live: a drain moves it offline.
 - After a change of the scheduler's leader, a plugin's room can be given out twice for a short time, as can
   CPU and memory.
 

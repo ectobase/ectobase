@@ -144,26 +144,23 @@ func Rejected(inst *runtimev1alpha1.MachineInstance) bool {
 // the condition go by an apply of nothing.
 const PluginsFieldManager = "ectobase-computelet-plugins"
 
-// PluginsStatus returns the status PluginsFieldManager owns on inst, whole:
-// NetworkPluginsReady=False/PluginUnavailable while problems name an
-// interface the host holds through a network plugin it no longer serves
-// (problems joined as its message), and no condition otherwise. The
-// condition never flips Ready: a running machine keeps its interfaces (spec
-// §4.1). It keeps its lastTransitionTime while inst shows it False, and
-// PluginsStatus returns nil when inst already shows exactly that. The
-// message does not depend on the order of problems (see pluginsMessage), so
-// a pass that finds the same problems in another order applies nothing, and
-// its own apply does not enqueue the instance again at once.
-func PluginsStatus(inst *runtimev1alpha1.MachineInstance, problems []string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
-	prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+// InterfacesFieldManager is the field manager under which the computelet writes an
+// instance's InterfacesPlugged condition, by itself for the reasons of PluginsFieldManager.
+const InterfacesFieldManager = "ectobase-computelet-interfaces"
+
+// whileFalse is the status that the field manager of the condition t of inst owns, whole, for
+// a condition that is there only while it is False: that condition with reason and message, or
+// none if reason is "". It keeps its lastTransitionTime while inst shows it False. nil: inst
+// shows exactly that already.
+func whileFalse(inst *runtimev1alpha1.MachineInstance, t, reason, message string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+	prev := meta.FindStatusCondition(inst.Status.Conditions, t)
 	status := runtimeac.MachineInstanceStatus()
-	if len(problems) == 0 {
+	if reason == "" {
 		if prev == nil {
 			return nil
 		}
 	} else {
-		c := metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionFalse,
-			Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(problems),
+		c := metav1.Condition{Type: t, Status: metav1.ConditionFalse, Reason: reason, Message: message,
 			ObservedGeneration: inst.Generation, LastTransitionTime: now}
 		if prev != nil && prev.Status == c.Status {
 			c.LastTransitionTime = prev.LastTransitionTime

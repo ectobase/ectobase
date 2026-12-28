@@ -216,10 +216,21 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.letGoMigrated(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
-	gone, err := r.releaseRemoved(ctx, inst)
+	gone, again, err := r.releaseRemoved(ctx, inst, read, errors.Is(unobserved, errMachineUnread))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	res, err := r.reconcileRest(ctx, inst, read, unobserved, disks, gone)
+	if err == nil && again > 0 && (res.RequeueAfter == 0 || again < res.RequeueAfter) {
+		res.RequeueAfter = again
+	}
+	return res, err
+}
+
+// reconcileRest is the pass for inst after what it does not name any more of its interfaces
+// was let go. read is its machine, or unobserved why nobody knows it, and gone are the
+// interfaces that stay held for want of their plugin.
+func (r *instanceReconciler) reconcileRest(ctx context.Context, inst *runtimev1alpha1.MachineInstance, read *machinev1alpha1.Machine, unobserved error, disks *onTheWay, gone []string) (ctrl.Result, error) {
 	if unobserved != nil {
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
@@ -283,7 +294,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	report, migrateErr := r.migrateSource(ctx, inst, machine, cmp.Or(disks.String(), openPlug(r.openPlugs(machine.GetRef())), disksDiffer(volumes, machine)))
+	report, migrateErr := r.migrateSource(ctx, inst, machine, cmp.Or(disks.String(), openPlug(r.openPlugs(machine.GetRef())), disksDiffer(volumes, machine), interfacesDiffer(nets, inst, machine)))
 	report = withDurableWrites(report, inst.Status.Migration, machine)
 	if res, ok := lagging(migrateErr, r.resync); ok {
 		return res, nil
@@ -431,7 +442,7 @@ func (r *instanceReconciler) clock() time.Time {
 // (see keeps). Nothing is attached or detached for it; the machine is read
 // instead of created, and its power is still corrected, so the machine is
 // observed as before. realize returns
-// one message per such interface (see PluginsStatus). Any other interface
+// one message per such interface (see setPlugins). Any other interface
 // whose plugin is missing (a new instance or interface, a migration target)
 // fails the pass with errPluginUnavailable. A volume the running machine has
 // is kept in the same way while its volume plugin is out (see
@@ -552,7 +563,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 			continue
 		}
 		actx := ctx
-		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return m.GetName() == iface.Name }) {
+		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return networks(nets).isCard(m, iface) }) {
 			var err error
 			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); err != nil {
 				return nil, nil, err
@@ -634,6 +645,13 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	// was powered off at the start of the pass (see observe).
 	if on := machinev1alpha1.Power_POWER_ON; Power(inst.Spec.Power) == on && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget &&
 		!MigrationHolds(inst, machine) && machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != on {
+		if machine, err = r.unplugRemoved(ctx, inst, nets, machine); err != nil {
+			return nil, nil, err
+		}
+		if left := networks(nets).leftover(inst, machine); len(left) > 0 {
+			return nil, nil, &gateRefusal{Reason: runtimev1alpha1.ReasonPending, Waits: true,
+				Message: fmt.Sprintf("the VM starts once the card of interface %s, which was removed, is out of it", cardNames(left))}
+		}
 		pctx, err := g.check(ctx, opPowerOn, "", "")
 		if err != nil {
 			return nil, nil, err
@@ -1207,7 +1225,7 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 // errPluginGone), and so does the instance's own finalizer, while the rest
 // is released: the machine is deleted first, so no other interface or
 // volume is in use any more. The instance then reports
-// NetworkPluginsReady=False/PluginUnavailable (see PluginsStatus), naming
+// NetworkPluginsReady=False/PluginUnavailable (see setPlugins), naming
 // each such interface and how to free it, and release returns errPluginGone.
 // A volume whose plugin is out stays held in the same way; the instance
 // then reports Ready=False/PluginUnavailable, unless its Ready already says
@@ -1545,46 +1563,6 @@ func bootVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.Volum
 	return len(inst.Spec.Volumes) > 0 && inst.Spec.Volumes[0].AttachmentName == va.Name
 }
 
-// releaseRemoved detaches, while the instance lives, every interface removed
-// from it whose grant copy is being deleted (see removed). Without it the
-// computelet's finalizer would hold the copy, and the host its attachment,
-// forever.
-//
-// Decision: this is the node-side Detach and the finalizer release only. The
-// running machine keeps its interface: hot-unplugging it through
-// MachineRuntime.DetachInterface is out of scope for now, so the guest keeps
-// a NIC whose device is gone. A copy being deleted that the instance still
-// names is not a removed interface: the instance waits for its grants (see
-// readyAt), and the finalizer stays until the instance releases.
-//
-// The cache suffices here: a copy whose finalizer it has not seen yet
-// enqueues the instance again once it does, and release reads past it.
-//
-// A removed interface whose plugin the host no longer serves stays held
-// (see errPluginGone) without stopping the pass: the instance's other
-// interfaces and its machine are reconciled as before, and releaseRemoved
-// returns one message per such interface (see PluginsStatus).
-func (r *instanceReconciler) releaseRemoved(ctx context.Context, inst *runtimev1alpha1.MachineInstance) ([]string, error) {
-	list := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
-		return nil, fmt.Errorf("listing grant copies: %w", err)
-	}
-	var gone []string
-	for i := range list.Items {
-		if na := &list.Items[i]; !na.DeletionTimestamp.IsZero() && removed(inst, na) {
-			err := r.detach(ctx, inst, na.Spec.Interface, na)
-			if errors.Is(err, errPluginGone) {
-				gone = append(gone, problem(err, errPluginGone))
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return gone, nil
-}
-
 // removed reports whether na is a grant copy of inst that the computelet holds
 // but inst no longer names: an interface removed after it was attached. The
 // cell agent deletes such a copy, and only the computelet can release it.
@@ -1602,7 +1580,7 @@ func removed(inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkA
 // own plugin, and the plugin's absence does not prove the attachment gone.
 // For an interface:
 // Its grant copy keeps the computelet's finalizer, and the instance reports
-// NetworkPluginsReady=False/PluginUnavailable (see PluginsStatus) until the
+// NetworkPluginsReady=False/PluginUnavailable (see setPlugins) until the
 // plugin is back or an operator removes that finalizer by hand. The pass is
 // retried after the resync interval: the plugin coming back enqueues
 // nothing.
@@ -1707,8 +1685,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 
 // readyAt reports whether a grant copy is usable for an instance at epoch. A
 // copy being deleted is not: nothing is (re-)attached through it. Its
-// finalizer stays until the instance releases, since detaching a live
-// machine's interface would be a hot-unplug.
+// finalizer stays until the instance releases, as its machine has the interface.
 func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
 	return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
 }
@@ -1836,25 +1813,36 @@ func (r *instanceReconciler) setStatusAndVolumes(ctx context.Context, inst *runt
 	return nil
 }
 
-// setPlugins applies the NetworkPluginsReady condition (see PluginsStatus)
-// under PluginsFieldManager, problems naming each interface the host holds
-// through a plugin it no longer serves, and records on inst what it wrote.
-// An instance gone meanwhile is done.
+// setPlugins applies the NetworkPluginsReady condition under PluginsFieldManager:
+// False/PluginUnavailable while problems name an interface that the host holds through a
+// network plugin it no longer serves, and none otherwise. It never flips Ready: a running
+// machine keeps its interfaces (spec §4.1). The message does not depend on the order of
+// problems, so a pass that finds the same ones applies nothing, and does not enqueue the
+// instance again at once.
 func (r *instanceReconciler) setPlugins(ctx context.Context, inst *runtimev1alpha1.MachineInstance, problems []string) error {
+	if len(problems) == 0 {
+		return r.setWhileFalse(ctx, inst, PluginsFieldManager, runtimev1alpha1.ConditionNetworkPluginsReady, "", "")
+	}
+	return r.setWhileFalse(ctx, inst, PluginsFieldManager, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ReasonPluginUnavailable, pluginsMessage(problems))
+}
+
+// setWhileFalse applies the condition t of inst, which is there only while it is False (see
+// whileFalse), under manager, and records on inst what it wrote. An instance gone meanwhile
+// is done.
+func (r *instanceReconciler) setWhileFalse(ctx context.Context, inst *runtimev1alpha1.MachineInstance, manager, t, reason, message string) error {
 	now := metav1.Now()
-	obj := PluginsStatus(inst, problems, now)
+	obj := whileFalse(inst, t, reason, message, now)
 	if obj == nil {
 		return nil
 	}
-	if err := r.Status().Apply(ctx, obj, client.FieldOwner(PluginsFieldManager), client.ForceOwnership); err != nil {
-		return ignoreGone(fmt.Errorf("writing the network plugins condition: %w", err))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(manager), client.ForceOwnership); err != nil {
+		return ignoreGone(fmt.Errorf("writing the condition %s: %w", t, err))
 	}
-	if len(problems) == 0 {
-		meta.RemoveStatusCondition(&inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
+	if reason == "" {
+		meta.RemoveStatusCondition(&inst.Status.Conditions, t)
 		return nil
 	}
-	meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady,
-		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(problems),
+	meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionFalse, Reason: reason, Message: message,
 		ObservedGeneration: inst.Generation, LastTransitionTime: now})
 	return nil
 }

@@ -149,7 +149,9 @@ func TestInstanceStatus(t *testing.T) {
 			i.Status.Volumes = []runtimeapi.InstanceVolumeStatus{{Name: "data", VolumeUID: "v", Epoch: 3, Attached: true}}
 		}, true},
 		{"status.host names another host", hypervisor("a"), boundInstance("a"), func(i *runtimeapi.MachineInstance) { i.Status.Host = "b" }, false},
-		{"PluginsStatus", hypervisor("a"), boundInstance("a"),
+		{"InterfacesPlugged", hypervisor("a"), boundInstance("a"),
+			setCondition(condition(runtimev1alpha1.ConditionInterfacesPlugged, metav1.ConditionFalse, runtimev1alpha1.ReasonInterfaceStillPlugged)), true},
+		{"NetworkPluginsReady", hypervisor("a"), boundInstance("a"),
 			setCondition(condition(runtimev1alpha1.ConditionNetworkPluginsReady, metav1.ConditionTrue, runtimev1alpha1.ReasonNetworkPluginsReady)), true},
 		{"MigrationReport", hypervisor("a"), boundInstance("a"), func(i *runtimeapi.MachineInstance) {
 			i.Status.Migration = &runtimeapi.InstanceMigrationStatus{Endpoint: "e", Phase: "Running"}

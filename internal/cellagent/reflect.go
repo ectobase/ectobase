@@ -4,6 +4,7 @@
 package cellagent
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -131,12 +132,13 @@ var (
 //     central's present spec only once the execution has the power that asks for, and,
 //     if that is on, its volumes: until then its state may change yet, whatever it is now;
 //   - LocalEpochsAvailable, LocalRecovery, MigrationRequested, VolumesAuthorized,
-//     EvictionRequested and StopOverdue are the copy's, and go when it no longer has them.
+//     EvictionRequested and StopOverdue are the copy's, and go when it no longer has them;
+//   - InterfacesPlugged is the execution's (interfacesPlugged), and goes with it.
 func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, facts *HostFacts, waiting string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	conditions := []metav1.Condition{deliveredCondition(central, waiting, now)}
 	host, state, execution := central.Status.Host, central.Status.State, central.Status.Execution
 	if copied == nil {
-		for _, t := range slices.Concat(executionConditions, assignmentConditions) {
+		for _, t := range slices.Concat(executionConditions, assignmentConditions, []string{runtimev1alpha1.ConditionInterfacesPlugged}) {
 			if c := meta.FindStatusCondition(central.Status.Conditions, t); c != nil {
 				conditions = append(conditions, *c)
 			}
@@ -184,6 +186,9 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 			conditions = append(conditions, *c)
 		}
 	}
+	if c := interfacesPlugged(central, runs, now); c != nil {
+		conditions = append(conditions, *c)
+	}
 	for _, t := range assignmentConditions {
 		c := meta.FindStatusCondition(copied.Status.Conditions, t)
 		if c == nil {
@@ -203,6 +208,40 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 		conditions = append(conditions, *c)
 	}
 	return statusApply(central, copied, host, state, volumes, facts, execution, conditions)
+}
+
+// interfacesPlugged is the condition InterfacesPlugged of central, whose VM is that of the
+// execution runs: nil if it has the interfaces of its Machine, or no VM runs. An interface of
+// central that runs does not name yet, as the cell does not have it ready, is one that the VM
+// lacks. Of the others the host's word counts, once it knows runs as it is.
+func interfacesPlugged(central, runs *runtimev1alpha1.MachineInstance, now metav1.Time) *metav1.Condition {
+	if runs == nil || runs.Status.State != runtimev1alpha1.InstanceStateRunning && runs.Status.State != runtimev1alpha1.InstanceStatePaused {
+		return nil
+	}
+	shown := meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionInterfacesPlugged)
+	var lacks []string
+	for _, i := range central.Spec.Interfaces {
+		if !slices.ContainsFunc(runs.Spec.Interfaces, func(o runtimev1alpha1.InstanceInterface) bool { return o.Name == i.Name }) {
+			lacks = append(lacks, i.Name)
+		}
+	}
+	var c *metav1.Condition
+	if len(lacks) > 0 {
+		c = &metav1.Condition{Type: runtimev1alpha1.ConditionInterfacesPlugged, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonInterfaceNotPlugged,
+			Message: fmt.Sprintf("the VM does not have interface %s, which it gets only with its next epoch, for example when it moves", strings.Join(lacks, ", "))}
+	} else if ready := meta.FindStatusCondition(runs.Status.Conditions, runtimev1alpha1.ConditionReady); ready == nil || ready.ObservedGeneration != runs.Generation {
+		return shown
+	} else if c = meta.FindStatusCondition(runs.Status.Conditions, runtimev1alpha1.ConditionInterfacesPlugged).DeepCopy(); c == nil {
+		return nil
+	}
+	c.ObservedGeneration = central.Generation
+	switch {
+	case shown != nil && shown.Status == c.Status:
+		c.LastTransitionTime = shown.LastTransitionTime
+	case c.LastTransitionTime.IsZero():
+		c.LastTransitionTime = now
+	}
+	return c
 }
 
 // hasVolumes: inst has every volume of spec, by the name that the VM knows it by.
@@ -365,7 +404,8 @@ func shows(have, want []metav1.Condition) bool {
 func reflectedCount(have []metav1.Condition) int {
 	n := 0
 	for _, c := range have {
-		if c.Type == runtimev1alpha1.ConditionDelivered || slices.Contains(placeConditions, c.Type) || slices.Contains(executionConditions, c.Type) || slices.Contains(assignmentConditions, c.Type) {
+		if c.Type == runtimev1alpha1.ConditionDelivered || slices.Contains(placeConditions, c.Type) || slices.Contains(executionConditions, c.Type) || slices.Contains(assignmentConditions, c.Type) ||
+			c.Type == runtimev1alpha1.ConditionInterfacesPlugged {
 			n++
 		}
 	}

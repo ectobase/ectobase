@@ -26,6 +26,10 @@ import (
 // sets (terminated.go): every other reason belongs to another writer.
 var hypervisorRecoveryReasons = []string{runtimev1alpha1.ReasonTerminated, runtimev1alpha1.ReasonBindingChanged, runtimev1alpha1.ReasonMemoryDropped}
 
+// hostConditions are what a host says of an instance.
+var hostConditions = []string{runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionInterfacesPlugged,
+	runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ConditionMigrationTargetReady}
+
 // instance admits a host's write to an instance the boundary found bound to
 // it: a finalizer-only update of the main resource, or its own status.
 func (p *Plugin) instance(host string, a admission.Attributes, cur *runtimeapi.MachineInstance) error {
@@ -94,13 +98,11 @@ func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstanc
 	want.Status.Volumes = cur.Status.Volumes
 	want.Status.Migration = cur.Status.Migration
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
-		runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
-		runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ConditionMigrationTargetReady)
+		hostConditions...)
 	if !fieldallow.SameAfter(want, cur) {
-		return errors.New("a host reports only status.host, state, volumes and migration, and the conditions Ready, NetworkPluginsReady, Promoted, MigrationTargetReady and its own RecoveryRequested")
+		return errors.New("a host reports only status.host, state, volumes and migration, and the conditions Ready, NetworkPluginsReady, InterfacesPlugged, Promoted, MigrationTargetReady and its own RecoveryRequested")
 	}
-	return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
-		runtimev1alpha1.ConditionPromoted, runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ConditionMigrationTargetReady),
+	return ownership(old, cur, append(fieldallow.ConditionPaths(hostConditions...),
 		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "volumes"), fieldallow.Path("status", "migration")))
 }
 
