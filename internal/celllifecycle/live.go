@@ -90,9 +90,8 @@ func received(x *runtimev1alpha1.MachineInstance) *runtimev1alpha1.InstanceMigra
 // The Machine may have given up a disk or an interface that its host has not let go of. Its
 // target would lack what the guest's memory knows. So a live move waits for that (wait), for as
 // long as one to another cell does, and then the Machine moves offline. It waits in the same way
-// for a disk that is on its way to the guest, which the target would have and the guest not
-// (lifecycle.PlugTime). It does not wait for an interface that was added, as nothing plugs
-// one into a guest that runs. The caller holds mu.
+// for a disk or an interface that is on its way to the guest, which the target would have and the
+// guest not (lifecycle.PlugTime). The caller holds mu.
 func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (group, blocked string, wait time.Duration, err error) {
 	host, err := r.host(ctx, x.Spec.HostRef)
 	if err != nil {
@@ -106,36 +105,31 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 	inst.Status.Host, inst.Status.HostCapabilities, inst.Status.HostMigrationGroup = host.Name, facts.Capabilities, facts.MigrationGroup
 	var nets []runtimev1alpha1.NetworkAttachment
 	var vols []runtimev1alpha1.VolumeAttachment
-	leaves, arrives, lacks := "", "", ""
+	leaves, arrives := "", ""
 	for _, e := range entries(s.record()) {
 		if !s.wanted(e) {
 			leaves = e.String()
 		}
 		// The providers in central know the classes, and the cell agent brings their word.
-		switch b := s.baseOf(e); {
+		b := s.baseOf(e)
+		switch {
 		case b == nil:
 			return "", "", 0, fmt.Errorf("the copy of the assignment's grant of the recorded %s is missing", e.subject)
 		case e.volume != "":
 			vols = append(vols, *b.Object.(*runtimev1alpha1.VolumeAttachment))
-			if s.wanted(e) && !names(x, s.rename(b.GetName())) {
-				arrives = e.String()
-			}
 		default:
 			nets = append(nets, *b.Object.(*runtimev1alpha1.NetworkAttachment))
-			if s.wanted(e) && !names(x, s.rename(b.GetName())) {
-				lacks = e.String()
-			}
+		}
+		if s.wanted(e) && !names(x, s.rename(b.GetName())) {
+			arrives = e.String()
 		}
 	}
 	now := time.Now()
 	refusal, wait := lifecycle.LiveRefusal(inst, nets, vols, r.MaxLiveVolumes, now)
 	if refusal == "" && wait == 0 && arrives != "" { // its host does not know of it yet
-		if wait = lifecycle.PlugLeft(vols, now); wait == 0 {
+		if wait = lifecycle.PlugLeft(nets, vols, now); wait == 0 {
 			refusal = fmt.Sprintf("the target would have the %s, which the guest lacks", arrives)
 		}
-	}
-	if refusal == "" && lacks != "" {
-		refusal = fmt.Sprintf("the target would have the %s, which the guest gets only with its next epoch", lacks)
 	}
 	if refusal == "" && s.nextEpoch() >= s.asg.Spec.Delegation.UpToEpoch {
 		refusal = "the cell has one epoch left, and none for a recovery while the guest is sent"

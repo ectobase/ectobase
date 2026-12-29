@@ -208,12 +208,12 @@ const (
 	// live meanwhile, as the target would have the interfaces of the Machine. It can
 	// still move offline.
 	ConditionInterfacesPlugged = "InterfacesPlugged"
-	// ReasonInterfaceNotPlugged: an interface was added while the VM ran. The VM gets it
-	// with its next epoch, for example when it moves.
+	// ReasonInterfaceNotPlugged: an interface was added, and the VM does not have it yet.
+	// The message says what it waits for.
 	ReasonInterfaceNotPlugged = "InterfaceNotPlugged"
 	// ReasonInterfaceStillPlugged: an interface was removed, and the guest has not let go
 	// of its card yet. After about 10 seconds the interface is taken off the network all
-	// the same. The card is out once the guest lets go of it, or the VM is off.
+	// the same, unless the host does not know whether the VM has the card. The card is out once the guest lets go of it, or the VM is off.
 	ReasonInterfaceStillPlugged = "InterfaceStillPlugged"
 
 	// ConditionNetworkPluginsReady reports, on a Host, whether every network plugin that

@@ -209,21 +209,25 @@ func volumeRefusal(va *runtimev1alpha1.VolumeAttachment) string {
 }
 
 // LiveRefusal is LiveEligibility's levels, joined, or "" when Live is
-// possible: what ChooseMode takes. A volume that came a moment ago may be on its way to the
-// guest: its host says so, or has not answered inst's spec yet. A live move waits for it, wait
-// from now at most (PlugLeft), and it refuses nothing until then. So it does for a guest that
-// is to let go of an interface that was removed (DetachTime). For one that was added it does
-// not wait: only the next epoch brings that.
+// possible: what ChooseMode takes. A volume or an interface that came a moment ago may be on its
+// way to the guest: its host says so, or has not answered inst's spec yet. A live move waits for
+// it, wait from now at most (PlugLeft), and it refuses nothing until then. So it does for a guest
+// that is to let go of an interface that was removed (DetachTime).
 func LiveRefusal(inst *runtimev1alpha1.MachineInstance, nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment, maxVolumes int, now time.Time) (refusal string, wait time.Duration) {
 	refused := LiveEligibility(inst, nets, vols, maxVolumes)
 	ready := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
 	unanswered := ready == nil || ready.ObservedGeneration != inst.Generation
 	var passing []time.Duration // how long each refusal that may pass by itself is given
-	if lacksVolume(inst) != nil || len(refused) == 0 && unanswered {
-		passing = append(passing, PlugLeft(vols, now))
+	if len(refused) == 0 && unanswered {
+		passing = append(passing, PlugLeft(nets, vols, now))
+	}
+	if lacksVolume(inst) != nil {
+		passing = append(passing, PlugLeft(nil, vols, now))
 	}
 	if differ := interfacesDiffer(inst); differ != nil && differ.Reason == runtimev1alpha1.ReasonInterfaceStillPlugged {
 		passing = append(passing, detachLeft(nets, now))
+	} else if differ != nil {
+		passing = append(passing, PlugLeft(nets, nil, now))
 	}
 	if len(passing) > 0 && len(refused) <= len(passing) && slices.Min(passing) > 0 {
 		return "", slices.Min(passing)
@@ -285,19 +289,25 @@ func LiveMigratable(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstan
 		Reason: computev1alpha1.ReasonLiveRefused, Message: strings.Join(refused, "; ")}
 }
 
-// PlugTime is within what a guest that runs gets a volume, from when its VM got it. A live
-// move waits no longer, and the Machine then moves without the guest's memory: that only
+// PlugTime is within what a guest that runs gets a volume or an interface, from when its VM got
+// it. A live move waits no longer, and the Machine then moves without the guest's memory: that only
 // takes longer.
 const PlugTime = time.Minute
 
-// PlugLeft is how much of PlugTime is left at now for the newest of the volume grants vols, 0
+// PlugLeft is how much of PlugTime is left at now for the newest of the grants nets and vols, 0
 // for none.
-func PlugLeft(vols []runtimev1alpha1.VolumeAttachment, now time.Time) time.Duration {
+func PlugLeft(nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment, now time.Time) time.Duration {
 	left := time.Duration(0)
-	for i := range vols {
-		if vols[i].DeletionTimestamp.IsZero() {
-			left = max(left, vols[i].CreationTimestamp.Add(PlugTime).Sub(now))
+	add := func(m *metav1.ObjectMeta) {
+		if m.DeletionTimestamp.IsZero() {
+			left = max(left, m.CreationTimestamp.Add(PlugTime).Sub(now))
 		}
+	}
+	for i := range nets {
+		add(&nets[i].ObjectMeta)
+	}
+	for i := range vols {
+		add(&vols[i].ObjectMeta)
 	}
 	return min(left, PlugTime)
 }

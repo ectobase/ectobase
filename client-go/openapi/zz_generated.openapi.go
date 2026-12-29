@@ -1844,7 +1844,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineSpec(ref common.ReferenceCallba
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Interfaces are the network interfaces of the VM.\n\nOne that is added to a running VM reaches it with its next epoch, for example when it moves. Until then the VM does not migrate live, only offline.\n\nOne that is removed is unplugged from a running VM, and then taken off the network. If the guest does not let go of the card, the interface is off the network after about 10 seconds all the same, and the VM does not migrate live until the card is out.",
+							Description: "Interfaces are the network interfaces of the VM.\n\nOne that is added is plugged into a running VM. If the machine runtime of its host cannot do that, it arrives with the next power cycle. Until the VM has it, it does not migrate live, only offline.\n\nOne that is removed is unplugged from a running VM, and then taken off the network. It can be added again under the same name. If the guest does not let go of the card, the interface is off the network after about 10 seconds all the same, and the VM does not migrate live until the card is out.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

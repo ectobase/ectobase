@@ -228,7 +228,7 @@ func interfacesPlugged(central, runs *runtimev1alpha1.MachineInstance, now metav
 	var c *metav1.Condition
 	if len(lacks) > 0 {
 		c = &metav1.Condition{Type: runtimev1alpha1.ConditionInterfacesPlugged, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonInterfaceNotPlugged,
-			Message: fmt.Sprintf("the VM does not have interface %s, which it gets only with its next epoch, for example when it moves", strings.Join(lacks, ", "))}
+			Message: fmt.Sprintf("the VM does not have interface %s yet: its cell does not have it ready", strings.Join(lacks, ", "))}
 	} else if ready := meta.FindStatusCondition(runs.Status.Conditions, runtimev1alpha1.ConditionReady); ready == nil || ready.ObservedGeneration != runs.Generation {
 		return shown
 	} else if c = meta.FindStatusCondition(runs.Status.Conditions, runtimev1alpha1.ConditionInterfacesPlugged).DeepCopy(); c == nil {

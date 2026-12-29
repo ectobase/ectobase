@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
@@ -96,12 +97,26 @@ func TestAVMStartsAgainAfterItGaveUpAnInterface(t *testing.T) {
 	}
 }
 
-// differs is what the reconciler last said of the interfaces, "" if nothing.
+// differs is what the reconciler last said of the interfaces, "" if nothing. It takes that
+// back with a status that is empty (whileFalse).
 func (h *harness) differs() (reason, message string) {
-	if c := h.conditionApplied(runtimev1alpha1.ConditionInterfacesPlugged); c != nil {
-		return *c.Reason, *c.Message
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, obj := range h.applied {
+		inst, ok := obj.(*runtimeac.MachineInstanceApplyConfiguration)
+		if !ok || inst.Status == nil {
+			continue
+		}
+		if len(inst.Status.Conditions) == 0 && inst.Status.State == nil && inst.Status.Migration == nil {
+			reason, message = "", ""
+		}
+		for _, c := range inst.Status.Conditions {
+			if *c.Type == runtimev1alpha1.ConditionInterfacesPlugged {
+				reason, message = *c.Reason, *c.Message
+			}
+		}
 	}
-	return "", ""
+	return reason, message
 }
 
 func (h *harness) attached() bool { return len(h.network.AttachmentIDs()) > 0 }
@@ -231,25 +246,6 @@ func TestAVMWaitsForACardBeforeItStarts(t *testing.T) {
 	h.expectReady(t)
 }
 
-// TestAVMThatLacksAnInterfaceDoesNotMoveLive: an interface was added to a VM that runs, and
-// nothing plugs it. The VM is Ready, its host says so, and refuses to send it.
-func TestAVMThatLacksAnInterfaceDoesNotMoveLive(t *testing.T) {
-	eth1 := eth1On("evpn")
-	h := newHarness(t, boundInstance(withEth1), boundGrant(withFinalizer), eth1)
-	h.running(t)
-	h.reconcileOK(t)
-	h.expectReady(t)
-	if reason, message := h.differs(); reason != runtimev1alpha1.ReasonInterfaceNotPlugged || !strings.Contains(message, "eth1") || strings.Contains(message, "eth0") {
-		t.Fatalf("it says %q: %q", reason, message)
-	}
-	if n := h.calls.count(attachInterfaceMethod); n != 0 {
-		t.Errorf("%d AttachInterface calls", n)
-	}
-	h.setInstance(t, boundInstance(withEth1, migratingTo(testEndpoint)))
-	h.reconcileOK(t)
-	h.expectRefusedMove(t)
-}
-
 func TestInterfacesDiffer(t *testing.T) {
 	card := func(name, attachment string) *machinev1alpha1.Interface {
 		return &machinev1alpha1.Interface{Name: name, AttachmentId: attachment}
@@ -263,18 +259,20 @@ func TestInterfacesDiffer(t *testing.T) {
 		cards []*machinev1alpha1.Interface
 		state machinev1alpha1.MachineState
 		want  string
+		late  map[string]string
 	}{
-		"the same":                             {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1)}, running, ""},
-		"the same, in another order":           {nets, []*machinev1alpha1.Interface{card("eth1", id1), card("eth0", id0)}, running, ""},
-		"the runtime does not say which":       {nets, []*machinev1alpha1.Interface{card("eth0", ""), card("eth1", "")}, running, ""},
-		"the grants are not known":             {nil, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1)}, running, ""},
-		"one was added":                        {nets, []*machinev1alpha1.Interface{card("eth0", id0)}, running, lacks},
-		"one was removed":                      {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1), card("eth2", "x")}, running, still},
-		"one was replaced under the same name": {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", "x")}, running, lacks},
-		"the guest is over":                    {nets, nil, terminated, ""},
+		"the same":                             {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1)}, running, "", nil},
+		"the same, in another order":           {nets, []*machinev1alpha1.Interface{card("eth1", id1), card("eth0", id0)}, running, "", nil},
+		"the runtime does not say which":       {nets, []*machinev1alpha1.Interface{card("eth0", ""), card("eth1", "")}, running, "", nil},
+		"the grants are not known":             {nil, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1)}, running, "", nil},
+		"one was added":                        {nets, []*machinev1alpha1.Interface{card("eth0", id0)}, running, lacks, nil},
+		"one was removed":                      {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1), card("eth2", "x")}, running, still, nil},
+		"one was replaced under the same name": {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", "x")}, running, lacks, nil},
+		"the guest is over":                    {nets, nil, terminated, "", nil},
+		"the call for one is open":             {nets, []*machinev1alpha1.Interface{card("eth0", id0), card("eth1", id1)}, running, lacks, map[string]string{"eth1": "no answer"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, message := tt.nets.differ(boundInstance(withEth1), &machinev1alpha1.Machine{State: tt.state, Interfaces: tt.cards})
+			got, message := tt.nets.differ(boundInstance(withEth1), &machinev1alpha1.Machine{State: tt.state, Interfaces: tt.cards}, tt.late)
 			if got != tt.want || (message == "") != (got == "") {
 				t.Errorf("%q: %q, want %q", got, message, tt.want)
 			}
