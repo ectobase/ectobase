@@ -28,20 +28,16 @@ type HostGrant struct {
 	Kind          string
 	Object        metav1.Object
 	AssignmentRef *runtimeapi.AssignmentReference
-	// Volume is what a Fence has to name to cut off the grant of a volume, which has epochs of
-	// its own. It is nil for an interface.
-	Volume *runtimeapi.FenceVolume
 }
 
 // HostGrants are nets and vols.
 func HostGrants(nets []runtimeapi.NetworkAttachment, vols []runtimeapi.VolumeAttachment) []HostGrant {
 	out := make([]HostGrant, 0, len(nets)+len(vols))
 	for i := range vols {
-		out = append(out, HostGrant{"VolumeAttachment", &vols[i], assignment(vols[i].Spec.AssignmentRef), &runtimeapi.FenceVolume{
-			VolumeUID: types.UID(vols[i].Labels[storagev1alpha1.LabelVolumeUID]), Pool: vols[i].Labels[storagev1alpha1.LabelVolumePool], UpToEpoch: vols[i].Spec.Epoch}})
+		out = append(out, HostGrant{"VolumeAttachment", &vols[i], assignment(vols[i].Spec.AssignmentRef)})
 	}
 	for i := range nets {
-		out = append(out, HostGrant{"NetworkAttachment", &nets[i], assignment(nets[i].Spec.AssignmentRef), nil})
+		out = append(out, HostGrant{"NetworkAttachment", &nets[i], assignment(nets[i].Spec.AssignmentRef)})
 	}
 	return out
 }
@@ -262,15 +258,15 @@ func (p *Plugin) grantCutOff(ctx context.Context, g HostGrant, orphans bool) (bo
 	if err != nil {
 		epoch = math.MaxInt64
 	}
-	return p.cutOff(ctx, g.Object.GetNamespace(), g.AssignmentRef, epoch, g.Volume, orphans)
+	return p.cutOff(ctx, g.Object.GetNamespace(), g.AssignmentRef, epoch, g.Object, orphans)
 }
 
 // cutOff: what a lost host has of epoch of the assignment ref is cut off at every backend. The
 // Machine is at a later epoch, for which the cell asked for that (delegation, advance), or the
-// epoch's Fence is Complete, and names volume if that is given, or central ended the whole range
+// epoch's Fence is Complete, and names grant if that is given, or central ended the whole range
 // (Revoked). An assignment that is not there says nothing, as the cell may have been restored
 // without it: orphans is the answer then.
-func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.AssignmentReference, epoch int64, volume *runtimeapi.FenceVolume, orphans bool) (bool, error) {
+func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.AssignmentReference, epoch int64, grant metav1.Object, orphans bool) (bool, error) {
 	if ref == nil {
 		return orphans, nil
 	}
@@ -294,13 +290,25 @@ func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.A
 	if err != nil {
 		return false, readFailed("the Fence of epoch "+fmt.Sprint(epoch)+" of "+asg.Name, err)
 	}
-	return f != nil && f.Spec.AssignmentRef != nil && f.Spec.AssignmentRef.UID == ref.UID && f.Spec.Epoch == epoch && (volume == nil || names(f, *volume)) &&
+	return f != nil && f.Spec.AssignmentRef != nil && f.Spec.AssignmentRef.UID == ref.UID && f.Spec.Epoch == epoch && (grant == nil || names(f, grant)) &&
 		meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete), nil
 }
 
-// names: f cuts v off, up to its epoch.
-func names(f *runtimeapi.Fence, v runtimeapi.FenceVolume) bool {
-	return slices.ContainsFunc(f.Spec.Volumes, func(o runtimeapi.FenceVolume) bool {
-		return o.VolumeUID == v.VolumeUID && o.Pool == v.Pool && o.UpToEpoch >= v.UpToEpoch
-	})
+// names: f cuts the volume or the interface of grant off, up to the grant's epoch. Each has
+// epochs of its own.
+func names(f *runtimeapi.Fence, grant metav1.Object) bool {
+	switch g := grant.(type) {
+	case *runtimeapi.VolumeAttachment:
+		uid, pool := types.UID(g.Labels[storagev1alpha1.LabelVolumeUID]), g.Labels[storagev1alpha1.LabelVolumePool]
+		return slices.ContainsFunc(f.Spec.Volumes, func(v runtimeapi.FenceVolume) bool {
+			return v.VolumeUID == uid && v.Pool == pool && v.UpToEpoch >= g.Spec.Epoch
+		})
+	case *runtimeapi.NetworkAttachment:
+		return f.Spec.Network != nil && slices.ContainsFunc(f.Spec.Network.Plugins, func(p runtimeapi.FenceNetworkPlugin) bool {
+			return p.Plugin == g.Spec.PluginName() && slices.ContainsFunc(p.Interfaces, func(i runtimeapi.FenceInterface) bool {
+				return i.Name == g.Spec.Interface && i.UpToEpoch >= g.Spec.Epoch
+			})
+		})
+	}
+	return false
 }

@@ -290,6 +290,47 @@ func TestALostHostHasAVolume(t *testing.T) {
 	}
 }
 
+// TestALostHostHasAnInterface: an interface that was added later counts by epochs of its own
+// too. Its grant, whose instance is gone, is cut off by a Fence that names the interface up to
+// the epoch of the grant.
+func TestALostHostHasAnInterface(t *testing.T) {
+	const run, epoch = 1, 1006
+	named := func(plugin, name string, upTo int64) *runtimeapi.FenceNetwork {
+		return &runtimeapi.FenceNetwork{MachineUID: "m1", Plugins: []runtimeapi.FenceNetworkPlugin{{Plugin: plugin,
+			Interfaces: []runtimeapi.FenceInterface{{Name: "eth0", UpToEpoch: 9999}, {Name: name, UpToEpoch: upTo}}}}}
+	}
+	for name, tc := range map[string]struct {
+		has  func(*onHost)
+		goes bool
+	}{
+		"it runs":                                      {has: func(*onHost) {}},
+		"the Machine is at a later run":                {has: func(o *onHost) { o.assignment.Status.Execution.Epoch = run + 1 }, goes: true},
+		"the Fence names the interface":                {has: func(o *onHost) { o.fences[0].Spec.Network = named("evpn", "eth1", epoch) }, goes: true},
+		"the Fence names one that had its name before": {has: func(o *onHost) { o.fences[0].Spec.Network = named("evpn", "eth1", epoch-1) }},
+		"the Fence names another interface":            {has: func(o *onHost) { o.fences[0].Spec.Network = named("evpn", "eth2", epoch) }},
+		"the Fence names it at another plugin":         {has: func(o *onHost) { o.fences[0].Spec.Network = named("flat", "eth1", epoch) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := &onHost{host: &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "hu-a"}}, record: &runtimeapi.HostAllocation{}}
+			o.withVM()
+			o.lost()
+			o.withFence(true, runtimev1alpha1.ReasonLifted)
+			o.instances = nil
+			na := o.grants[1].Object.(*runtimeapi.NetworkAttachment)
+			na.Name, na.Spec.Interface, na.Spec.PluginRef, na.Spec.Epoch = "web.e1.eth1", "eth1", &runtimeapi.NetworkPluginReference{Name: "evpn"}, epoch
+			o.grants = o.grants[1:]
+			tc.has(o)
+			err := o.plugin().Validate(context.Background(), del(admin, o.host), nil)
+			if (err == nil) != tc.goes {
+				t.Errorf("the Host goes: %t, want %t: %v", err == nil, tc.goes, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "NetworkAttachment tenant-a/web.e1.eth1") {
+				t.Errorf("%v\ndoes not name the grant", err)
+			}
+		})
+	}
+}
+
 // TestAForcedHostGoes: a Host that is deleted by force goes once all that it had is cut off,
 // whatever stands of the Fences. What gets no Fence any more does not keep it.
 func TestAForcedHostGoes(t *testing.T) {
