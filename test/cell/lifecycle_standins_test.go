@@ -1365,5 +1365,5 @@ func (m *labMachine) volumesOf(ctx context.Context) []types.UID {
 
 // indexed is c, which has no cache, for a controller that lists by an index.
 func indexed(c client.Client) client.Client {
-	return indextest.Client(c, append(celllifecycle.Indexes, index.VolumeUID)...)
+	return indextest.Client(c, append(celllifecycle.Indexes, index.VolumeUID, index.InstanceName)...)
 }
