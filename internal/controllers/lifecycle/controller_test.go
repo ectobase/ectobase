@@ -176,7 +176,8 @@ var _ = Describe("lifecycle controller", func() {
 
 		annotate(m, "1")
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Network).To(HaveValue(HaveField("Interfaces", ConsistOf("eth0", "eth1"))))
+			g.Expect(fenceOf(g, "web.e1").Spec.Network).To(HaveValue(HaveField("Plugins", Equal([]runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []runtimev1alpha1.FenceInterface{
+				{Name: "eth0", UpToEpoch: 1 + w}, {Name: "eth1", UpToEpoch: 1 + w}}}}))))
 		}).Should(Succeed())
 		gone("web.e1.eth1", &runtimev1alpha1.NetworkAttachment{})
 		active(1 + w + 1)
