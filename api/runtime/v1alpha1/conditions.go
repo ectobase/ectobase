@@ -213,7 +213,8 @@ const (
 	ReasonInterfaceNotPlugged = "InterfaceNotPlugged"
 	// ReasonInterfaceStillPlugged: an interface was removed, and the guest has not let go
 	// of its card yet. After about 10 seconds the interface is taken off the network all
-	// the same, unless the host does not know whether the VM has the card. The card is out once the guest lets go of it, or the VM is off.
+	// the same, unless the host does not know whether the VM has the card. The card is
+	// out once the guest lets go of it, or the VM is off.
 	ReasonInterfaceStillPlugged = "InterfaceStillPlugged"
 
 	// ConditionNetworkPluginsReady reports, on a Host, whether every network plugin that
