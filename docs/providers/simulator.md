@@ -240,6 +240,9 @@ During the next update the host of the VM is lost. The cell must fence the old e
 before the VM starts on a host of the new group. This checks how a cell uses the groups.
 Only a test on the hardware can tell whether a provider chose them well.
 
+`only-live` drains a host whose VM may only move live, while no other host is in its group. The
+Host has to name the Machine and the reason. The VM moves once another host comes into the group.
+
 **With your own provider** run them from Go. A `Fixture` makes the network and the VolumeClass that the
 Machines use, and `run` has no flag for it. In a program use `scenarios.Run`:
 

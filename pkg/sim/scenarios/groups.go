@@ -9,7 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
@@ -119,6 +123,70 @@ var mixedGroups = withLoss("mixed-groups",
 			return err
 		}
 		return w.fenced(ctx, m, m.Name, loss)
+	}, TwoHosts, LiveNetwork)
+
+// onlyLive loses no host, so a fence in it is a fault.
+var onlyLive = scenario("only-live",
+	"A VM that may only move live is on a drained host, and no other host is in its group. It runs on, and the Host names it and says why it stays. Then another host comes into the group, and the VM moves there live.",
+	func(ctx context.Context, w *world) error {
+		c := w.cells[0]
+		before := groups{}
+		for _, h := range c.Hosts() {
+			group, err := h.MigrationGroup(ctx)
+			if err != nil {
+				return err
+			}
+			before[h] = group
+		}
+		w.atTheEnd(func(ctx context.Context) error { return w.setGroups(ctx, c, before) })
+		own := w.ns + "-own"
+		if err := w.setGroups(ctx, c, otherGroups(c, nil, own)); err != nil {
+			return err
+		}
+		stops, err := w.watchStops(ctx, c.api)
+		if err != nil {
+			return err
+		}
+		class, err := w.class(ctx, "only-live", smallVM, computev1alpha1.MigrationModeLive)
+		if err != nil {
+			return err
+		}
+		m := w.machine("vm", w.cells[:1], ofClass(class))
+		if err := w.create(ctx, m); err != nil {
+			return err
+		}
+		if err := w.liveNetwork(ctx); err != nil {
+			return err
+		}
+		_, from, err := w.cellOf(ctx, m)
+		if err != nil {
+			return err
+		}
+		if err := w.setGroups(ctx, c, otherGroups(c, from, w.ns+"-other")); err != nil {
+			return err
+		}
+		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
+		if err := w.setDrain(ctx, c, from, true); err != nil {
+			return err
+		}
+		if err := w.drainSays(ctx, c, from, "names the Machine that cannot move, and says why", func(d *metav1.Condition) bool {
+			return d != nil && d.Status == metav1.ConditionFalse && strings.Contains(d.Message, m.Namespace+"/"+m.Name+" ("+runtimev1alpha1.ReasonNoPlaceInCell)
+		}); err != nil {
+			return err
+		}
+		if err := w.runs(ctx, m, 1); err != nil {
+			return fmt.Errorf("while no other host is in its group:\n%w", err)
+		}
+		if err := w.setGroups(ctx, c, otherGroups(c, from, own)); err != nil {
+			return err
+		}
+		if _, _, err := w.wentLive(ctx, c, m, from, stops); err != nil {
+			return fmt.Errorf("another host came into the group:\n%w", err)
+		}
+		if err := w.drained(ctx, c, from); err != nil {
+			return err
+		}
+		return w.leftEmpty(ctx, c, from)
 	}, TwoHosts, LiveNetwork)
 
 // freshRun checks that the next execution did not receive another VM's memory.
