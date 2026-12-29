@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 )
 
@@ -253,5 +254,39 @@ func TestDisksInTheVM(t *testing.T) {
 	}
 	if got := r.Disks[1].line(false); got != "data: volume web-data, Bound 1Gi" {
 		t.Errorf("a VM without a host: %q", got)
+	}
+}
+
+// TestDeletedDisk: the VM that has a Volume that is being deleted waits for nothing, and is
+// told what becomes of the data. For another one nothing is promised.
+func TestDeletedDisk(t *testing.T) {
+	now := metav1.Now()
+	v := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "web-data", DeletionTimestamp: &now}}
+	v.Status.Phase = storagev1alpha1.VolumePhaseAvailable
+	v.Status.Holder = &storagev1alpha1.VolumeHolder{Name: "web", UID: "u-web"}
+	v.Status.Conditions = []metav1.Condition{
+		{Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: storagev1alpha1.ReasonInUse, Message: "being deleted, once Machine web has let it go"},
+		{Type: storagev1alpha1.ConditionFenceIntegrity, Status: metav1.ConditionFalse, Reason: "Broken"},
+	}
+	if got := diskState(v, "u-web"); got != "Deleting" {
+		t.Errorf("its disk is %q", got)
+	}
+	if got := diskState(v, "u-other"); got != "Deleting, Machine web has it" {
+		t.Errorf("the disk of another one is %q", got)
+	}
+
+	r := &report{}
+	r.volume(v, "data", "u-web")
+	if len(r.WaitsFor) != 1 || r.WaitsFor[0].Condition != storagev1alpha1.ConditionFenceIntegrity {
+		t.Errorf("the VM waits for %+v, want only what is wrong with the storage", r.WaitsFor)
+	}
+	if len(r.Notes) != 1 || r.Notes[0].Object != "volume web-data" || !strings.Contains(r.Notes[0].Means, "its data goes with the VM") {
+		t.Errorf("the notes are %+v", r.Notes)
+	}
+
+	r = &report{}
+	r.volume(v, "data", "u-other")
+	if len(r.WaitsFor) != 2 || len(r.Notes) != 0 {
+		t.Errorf("another VM waits for %+v, with the notes %+v", r.WaitsFor, r.Notes)
 	}
 }

@@ -12,12 +12,18 @@ import (
 
 	"github.com/ectobase/ectobase/api/compute"
 	"github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/api/storage"
 )
 
 func TestTables(t *testing.T) {
 	now := metav1.NewTime(time.Now().Add(-3 * time.Minute))
 	m := &compute.Machine{ObjectMeta: metav1.ObjectMeta{Name: "web", CreationTimestamp: now},
 		Status: compute.MachineStatus{State: "Running", Host: "h1", Epoch: 1, Responsible: &compute.MachineResponsibility{MovingTo: "b"}}}
+	at := metav1.Now()
+	v := &storage.Volume{ObjectMeta: metav1.ObjectMeta{Name: "data", CreationTimestamp: now},
+		Status: storage.VolumeStatus{Phase: storage.VolumePhaseAvailable, Holder: &storage.VolumeHolder{Name: "web"}, AttachmentEpoch: 3}}
+	gone := v.DeepCopy()
+	gone.DeletionTimestamp = &at
 	i := &runtime.MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e2", CreationTimestamp: now},
 		Spec:   runtime.MachineInstanceSpec{Role: runtime.RoleAssignment, Epoch: 2, CellRef: &runtime.CellObjectReference{Name: "a"}, HostRef: &runtime.HostReference{Name: "h2"}},
 		Status: runtime.MachineInstanceStatus{Responsible: &runtime.Responsibility{Name: "a"}}}
@@ -31,6 +37,12 @@ func TestTables(t *testing.T) {
 		"an instance": {func(ctx context.Context, o *metav1.TableOptions) (*metav1.Table, error) {
 			return i.ConvertToTable(ctx, o)
 		}, []any{"web.e2", string(runtime.RoleAssignment), "", "a", "h2", "a", int64(2), "3m"}},
+		"a Volume": {func(ctx context.Context, o *metav1.TableOptions) (*metav1.Table, error) {
+			return v.ConvertToTable(ctx, o)
+		}, []any{"data", "Available", "web", int64(3), "3m"}},
+		"a Volume that is being deleted": {func(ctx context.Context, o *metav1.TableOptions) (*metav1.Table, error) {
+			return gone.ConvertToTable(ctx, o)
+		}, []any{"data", "Deleting", "web", int64(3), "3m"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := tc.table(t.Context(), &metav1.TableOptions{})

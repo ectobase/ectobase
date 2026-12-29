@@ -264,22 +264,16 @@ func (t *target) disks(ctx context.Context, m *computev1alpha1.Machine, r *repor
 			return err
 		default:
 			uids[i] = volume.UID
-			d.State = string(volume.Status.Phase)
-			if d.State == "" {
-				d.State = string(storagev1alpha1.VolumePhasePending)
-			}
+			d.State = diskState(volume, m.UID)
 			size := volume.Spec.Size
 			if volume.Status.Capacity != nil {
 				size = *volume.Status.Capacity
 			}
 			d.Size = size.String()
-			if h := volume.Status.Holder; h != nil && h.UID != m.UID {
-				d.State += ", Machine " + h.Name + " has it"
-			}
 			if v.VolumeUID != "" && v.VolumeUID != volume.UID {
 				d.State += ", not the one that is expected"
 			} else {
-				r.volume(volume)
+				r.volume(volume, d.Name, m.UID)
 			}
 		}
 		r.Disks = append(r.Disks, d)
@@ -304,6 +298,21 @@ func (r *report) inVM(m *computev1alpha1.Machine, uids []types.UID) {
 			r.Disks = append(r.Disks, disk{Name: v.Name, State: diskRemoved, Serial: v.Serial, Attached: v.Attached, Message: v.Message})
 		}
 	}
+}
+
+// diskState is the state of the Volume v as a disk of the Machine with the UID machine.
+func diskState(v *storagev1alpha1.Volume, machine types.UID) string {
+	state := string(v.Status.Phase)
+	switch {
+	case !v.DeletionTimestamp.IsZero():
+		state = "Deleting"
+	case state == "":
+		state = string(storagev1alpha1.VolumePhasePending)
+	}
+	if h := v.Status.Holder; h != nil && h.UID != machine {
+		state += ", Machine " + h.Name + " has it"
+	}
+	return state
 }
 
 // diskRemoved is the state of a disk that is not in spec.volumes any more.
@@ -334,10 +343,20 @@ func (d disk) line(runs bool) string {
 	return text
 }
 
-func (r *report) volume(v *storagev1alpha1.Volume) {
+// volume takes over what the Volume v says, which is the disk name of the Machine with the UID
+// machine.
+func (r *report) volume(v *storagev1alpha1.Volume, name string, machine types.UID) {
 	object := "volume " + v.Name
+	// The Machine that has it uses it as before, and waits for nothing.
+	kept := !v.DeletionTimestamp.IsZero() && v.Status.Holder != nil && v.Status.Holder.UID == machine
+	if kept {
+		r.Notes = append(r.Notes, finding{Object: object,
+			Means: "its disk " + name + " is being deleted. The VM keeps it, and its data goes with the VM, or once the VM no longer names it in spec.volumes",
+			Do:    "copy what you still need from inside the VM. A deletion cannot be taken back."})
+	}
 	for _, c := range v.Status.Conditions {
 		switch {
+		case kept && c.Type == storagev1alpha1.ConditionReady && c.Reason == storagev1alpha1.ReasonInUse:
 		case c.Type == storagev1alpha1.ConditionLastWritesMissing:
 			if c.Status == metav1.ConditionTrue {
 				r.Notes = append(r.Notes, explain(object, c))

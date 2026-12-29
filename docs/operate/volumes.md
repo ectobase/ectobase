@@ -178,7 +178,9 @@ that cell. The volume is free afterwards.
 
 ## A Volume that cannot be deleted
 
-**You see** a Volume that is being deleted and says `Ready=False/InUse`.
+**You see** a Volume that is being deleted and says `Ready=False/InUse`. `kubectl get volumes` shows
+`Deleting` in `PHASE`, and who has it in `HOLDER`. `ectoctl status` of that Machine notes that the data of the disk
+goes with the VM.
 
 - **The message says "being deleted, once Machine … has let it go":** the Volume stays until that Machine lets it go. Then it goes by itself.
   Until then nothing changes for the Machine: it can be powered off and on, it moves, and it is recovered, with
