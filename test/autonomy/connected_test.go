@@ -418,6 +418,11 @@ func skipTo(ctx context.Context, m *machine, epoch int64) {
 		for i := range x.Subjects.Volumes {
 			x.Subjects.Volumes[i].UpToEpoch += epoch - x.Epoch
 		}
+		for _, p := range x.Subjects.Plugins {
+			for i := range p.Interfaces {
+				p.Interfaces[i].UpToEpoch += epoch - x.Epoch
+			}
+		}
 		x.Epoch = epoch
 		raw, err := json.Marshal(stored)
 		g.Expect(err).NotTo(HaveOccurred())
