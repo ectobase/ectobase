@@ -27,7 +27,7 @@ import (
 )
 
 var change = scenario("change",
-	"A running Machine gets another volume, imported from an image, and another interface, and gives them back. The VM runs on and has the volume at once, and the interface with its next epoch, on another host. The volume that the Machine gives back leaves the VM first, then the host, then the provider, and only then its grant goes, and so does the interface.",
+	"A running Machine gets another volume, imported from an image, and another interface, and gives them back. The VM runs on and has both at once, and also on another host, to which it moves without its memory. The volume that the Machine gives back leaves the VM first, then the host, then the provider, and only then its grant goes, and so does the interface.",
 	func(ctx context.Context, w *world) error {
 		const more, second = "more", "eth1"
 		c := w.cells[0]
@@ -37,7 +37,7 @@ var change = scenario("change",
 		if err := w.imported(ctx, "image"); err != nil {
 			return err
 		}
-		// It is moved without its memory: that is how an interface gets into a VM.
+		// It is moved without its memory. The live moves are in other scenarios.
 		class, err := w.class(ctx, "offline", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")}, computev1alpha1.MigrationModeOffline)
 		if err != nil {
 			return err
@@ -55,14 +55,14 @@ var change = scenario("change",
 			return err
 		}
 
-		// It gets both. Only a volume is plugged into a guest that runs.
+		// It gets both while it runs.
 		if err := w.edit(ctx, m, func(s *computev1alpha1.MachineSpec) {
 			s.Volumes = append(s.Volumes, computev1alpha1.MachineVolume{Name: more, VolumeRef: computev1alpha1.LocalObjectReference{Name: "image"}})
 			s.Interfaces = append(s.Interfaces, computev1alpha1.MachineInterface{Name: second, Attachment: *w.network.DeepCopy()})
 		}); err != nil {
 			return err
 		}
-		if err := w.devices(ctx, m, h, []string{volumeName, more, interfaceName}, []string{second}); err != nil {
+		if err := w.devices(ctx, m, h, []string{volumeName, more, interfaceName, second}, nil); err != nil {
 			return err
 		}
 
@@ -73,7 +73,7 @@ var change = scenario("change",
 			return err
 		}
 
-		// The next epoch brings the interface, here on another host, as this one is drained.
+		// The host is drained: the next epoch, on another host, has both too.
 		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, h, false) })
 		from := h
 		if err := w.setDrain(ctx, c, from, true); err != nil {
