@@ -21,17 +21,18 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
-// onTheWay are the disks that a guest does not have yet though its instance names them,
-// and those that it still has though its instance names them no more. The trouble of such
-// a disk stays its own: the VM is Ready and says what the disk waits for, and its power,
-// its migration and its recovery are handled as without the disk.
+// onTheWay are the disks and interfaces that a guest does not have yet though its instance
+// names them, and the disks that it still has though its instance names them no more. The
+// trouble of each stays its own: the VM is Ready and says what it waits for, and its power,
+// its migration and its recovery are handled as without it.
 //
 // It exists only while the pass starts no guest (see disksOnTheWay). A nil one takes no
-// trouble: a guest starts with every disk that its instance names, and without any other.
+// trouble: a guest starts with everything that its instance names, and nothing else.
 type onTheWay struct {
 	machine *machinev1alpha1.Machine
-	// late is why the guest does not have a new disk yet, by the volume's name.
-	late map[string]string
+	// late is why the guest does not have a new disk yet, by the volume's name, and
+	// lateCards the same for an interface.
+	late, lateCards map[string]string
 	// leaving are those that the VM gave up.
 	leaving []leaving
 	// taken are the names of those that the machine may still have: no other gets the name.
@@ -64,16 +65,18 @@ func disksOnTheWay(inst *runtimev1alpha1.MachineInstance, machine *machinev1alph
 	default:
 		return nil
 	}
-	return &onTheWay{machine: machine, late: map[string]string{}, taken: map[string]bool{}}
+	return &onTheWay{machine: machine, late: map[string]string{}, lateCards: map[string]string{}, taken: map[string]bool{}}
 }
 
-func (d *onTheWay) any() bool { return d != nil && len(d.late)+len(d.leaving) > 0 }
+func (d *onTheWay) any() bool { return d.anyDisk() || d != nil && len(d.lateCards) > 0 }
+
+func (d *onTheWay) anyDisk() bool { return d != nil && len(d.late)+len(d.leaving) > 0 }
 
 // waits takes err as what the volume name of inst waits for, whose grant copy is va (nil:
 // the host has none), and reports whether it did. It does so only for a disk that the
 // guest does not have, never for the boot volume, and only for an error of that disk alone.
 func (d *onTheWay) waits(inst *runtimev1alpha1.MachineInstance, name string, va *runtimev1alpha1.VolumeAttachment, err error) bool {
-	if d == nil || inst.Spec.Volumes[0].Name == name || !ofOneDisk(err) {
+	if d == nil || inst.Spec.Volumes[0].Name == name || !ofOneDevice(err) {
 		return false
 	}
 	attachment := ""
@@ -96,15 +99,40 @@ func (d *onTheWay) note(name string, va *runtimev1alpha1.VolumeAttachment, err e
 	}
 }
 
-// ofOneDisk reports whether err, of what a Stage or an AttachVolume needs or of the call,
-// says something of that disk only. That the epoch is over says something of the VM, and a journal that
-// cannot be written, or a computelet that ends, something of the host.
-func ofOneDisk(err error) bool {
+// waitsForCard is waits for iface, an interface of the VM, whose grant copy is na.
+func (d *onTheWay) waitsForCard(iface runtimev1alpha1.InstanceInterface, na *runtimev1alpha1.NetworkAttachment, err error) bool {
+	if d == nil || !ofOneDevice(err) || (networks{iface.AttachmentName: na}).hasCard(d.machine, iface) {
+		return false
+	}
+	d.noteCard(iface.Name, na, err)
+	return true
+}
+
+func (d *onTheWay) noteCard(name string, na *runtimev1alpha1.NetworkAttachment, err error) {
+	d.lateCards[name] = err.Error()
+	if na != nil {
+		d.since(na.CreationTimestamp)
+	}
+}
+
+// whyLate says of each new interface of the VM that waits for something what that is.
+func (d *onTheWay) whyLate() map[string]string {
+	if d == nil {
+		return nil
+	}
+	return d.lateCards
+}
+
+// ofOneDevice reports whether err, of what it takes to give a guest a disk or an interface or
+// of a call for it, says something of that one only. That the epoch is over says something of
+// the VM, and a journal that cannot be written, or a computelet that ends, something of the host.
+func ofOneDevice(err error) bool {
 	if _, refused := errors.AsType[*gateRefusal](err); refused ||
 		errors.Is(err, errPluginUnavailable) || errors.Is(err, errAmbiguousDriver) || errors.Is(err, ErrInvalid) {
 		return true
 	}
-	return (errors.Is(err, errStage) || errors.Is(err, errPlug)) && Classify(err) != Superseded && !sessionRefused(err) &&
+	return (errors.Is(err, errStage) || errors.Is(err, errPlug) || errors.Is(err, errAttach) || errors.Is(err, errPlugCard)) &&
+		Classify(err) != Superseded && !sessionRefused(err) &&
 		!errors.Is(err, ErrJournalUnwritable) && !errors.Is(err, ErrJournalUnverified)
 }
 
@@ -145,12 +173,16 @@ func (d *onTheWay) since(at metav1.Time) {
 	}
 }
 
-// without is inst without the new disks that wait for something.
+// without is inst without the new disks and interfaces that wait for something.
 func (d *onTheWay) without(inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
-	if d == nil || len(d.late) == 0 {
+	if d == nil || len(d.late)+len(d.lateCards) == 0 {
 		return inst
 	}
 	inst = inst.DeepCopy()
+	inst.Spec.Interfaces = slices.DeleteFunc(inst.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool {
+		_, late := d.lateCards[i.Name]
+		return late
+	})
 	inst.Spec.Volumes = slices.DeleteFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool {
 		_, late := d.late[v.Name]
 		return late
@@ -172,6 +204,15 @@ func (d *onTheWay) String() string {
 	if !d.any() {
 		return ""
 	}
+	out := d.ofDisks()
+	for _, name := range slices.Sorted(maps.Keys(d.lateCards)) {
+		out = append(out, fmt.Sprintf("its guest does not have interface %s yet: %s", name, d.lateCards[name]))
+	}
+	return strings.Join(out, "; ")
+}
+
+// ofDisks says what the disks among them wait for.
+func (d *onTheWay) ofDisks() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(d.late)) {
 		out = append(out, fmt.Sprintf("its guest does not have volume %s yet: %s", name, d.late[name]))
@@ -179,7 +220,7 @@ func (d *onTheWay) String() string {
 	for _, l := range d.leaving {
 		out = append(out, l.why)
 	}
-	return strings.Join(out, "; ")
+	return out
 }
 
 // volumeStatus is what machine, inst's as the pass left it, has of the volumes of inst, whose
@@ -217,22 +258,23 @@ func (d *onTheWay) volumeStatus(inst *runtimev1alpha1.MachineInstance, vols map[
 	return out
 }
 
-// nextPowerCycle is when a volume comes to a guest whose runtime cannot plug it.
+// nextPowerCycle is when a disk or an interface comes to a guest whose runtime cannot plug it.
 const nextPowerCycle = "arrives with the next power cycle"
 
-// say has ready, of a guest that runs, tell of them, and of lacks: the disks that are
-// staged for the guest, and that it gets only as it starts, as its runtime cannot plug them.
+// say has ready, of a guest that runs, tell of the disks among them, and of lacks: those that
+// are staged for the guest, and that it gets only as it starts, as its runtime cannot plug
+// them. Of the interfaces InterfacesPlugged tells.
 func (d *onTheWay) say(ready *metav1.Condition, lacks []*machinev1alpha1.Volume) {
 	if len(lacks) > 0 {
 		ready.Message += fmt.Sprintf("; its guest does not have %s, which %s", volumeNames(lacks), nextPowerCycle)
 	}
-	if d.any() {
-		ready.Message += "; " + d.String()
+	if d.anyDisk() {
+		ready.Message += "; " + strings.Join(d.ofDisks(), "; ")
 	}
 	switch {
-	case len(lacks) > 0 || d.any() && len(d.late) > 0:
+	case len(lacks) > 0 || d.anyDisk() && len(d.late) > 0:
 		ready.Reason = runtimev1alpha1.ReasonVolumeNotPlugged
-	case d.any():
+	case d.anyDisk():
 		ready.Reason = runtimev1alpha1.ReasonVolumeDetachFailed
 	}
 }

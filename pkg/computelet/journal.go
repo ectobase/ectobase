@@ -324,8 +324,8 @@ const (
 	// is retired, and no call names the attempt again.
 	resolvedRetired = "retired"
 	// resolvedListed: the runtime lists what the call would have done: the
-	// machine a create made, the attempt a Migrate started, the volume an
-	// AttachVolume plugged or the machine a power-on started (ResolveListed).
+	// machine a create made, the attempt a Migrate started, the device an AttachVolume or
+	// AttachInterface plugged or the machine a power-on started (ResolveListed).
 	resolvedListed = "listed"
 	// resolvedRetried: a repeat of the call with the same key was answered
 	// OK by an endpoint that lists the operation in
@@ -1265,8 +1265,8 @@ func (j *Journal) Abandon() error {
 	return nil
 }
 
-// effect is what the runtime lists of an AttachVolume's or a power-on's key: the
-// machine's volume and attachment, or the machine.
+// effect is what the runtime lists of the key of a call that plugs a device, or of a
+// power-on: the machine's device and attachment, or the machine.
 func (k JournalKey) effect() JournalKey {
 	k.Intent, k.Generation = "", 0
 	return k
@@ -1295,14 +1295,14 @@ type MachineKey struct {
 //   - a PrepareMigration whose target reports a receive of the call's
 //     attempt, in any state: the machine of the call's ERI id, Machine UID
 //     and epoch is prepared for it, and is accounted as the target it is.
-//   - an AttachVolume whose machine, of the call's ERI id, Machine UID and epoch,
-//     has the volume of the call's name and attachment, and a power-on whose
+//   - an AttachVolume or AttachInterface whose machine, of the call's ERI id, Machine UID and
+//     epoch, has the device of the call's name and attachment, and a power-on whose
 //     machine is on. The call took effect and its answer was lost. Of two such power-ons
 //     of a machine the list does not tell which one did, and it resolves neither: a
 //     power-off that is answered does (PoweredOff). While it is on no pass makes the call again, but a copy of it may still be on its way.
 //     So the runtime's provider must have promised safe retry of the call when it
-//     was made, and still promise it: then no copy undoes a later DetachVolume
-//     (models/tla, JournalResolution) or a power-off that was sent, which has a
+//     was made, and still promise it: then no copy undoes a later DetachVolume or
+//     DetachInterface (models/tla, JournalResolution) or a power-off that was sent, which has a
 //     higher generation (PowerOrder). given are the entries that were
 //     unresolved before the list was asked for: the list tells nothing of a call that
 //     was given up later.
@@ -1318,7 +1318,7 @@ type MachineKey struct {
 func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine, given []JournalEntry, promises func(JournalOp) string) error {
 	provider, before := map[JournalOp]string{}, map[uint64]bool{}
 	for _, e := range given {
-		if e.Op != JournalAttachVolume && e.Op != JournalUpdatePower {
+		if e.Op != JournalAttachVolume && e.Op != JournalAttachInterface && e.Op != JournalUpdatePower {
 			continue
 		}
 		before[e.ID] = true
@@ -1336,6 +1336,10 @@ func (j *Journal) ResolveListed(machines []*machinev1alpha1.Machine, given []Jou
 		inEffect[key] = m.GetPower() == machinev1alpha1.Power_POWER_ON
 		for _, v := range m.GetVolumes() {
 			key.Name, key.Attachment = v.GetName(), v.GetAttachmentId()
+			inEffect[key] = true
+		}
+		for _, i := range m.GetInterfaces() {
+			key.Name, key.Attachment = i.GetName(), i.GetAttachmentId()
 			inEffect[key] = true
 		}
 		if a := m.GetMigration().GetAttemptId(); a != "" {
@@ -2135,16 +2139,16 @@ func (j *Journal) PoweredOff(ref *machinev1alpha1.MachineRef, generation int64, 
 	return nil
 }
 
-// openAttachVolume says whether an AttachVolume of ref's machine, of the volume name and
-// the ERI attachment id, has no known outcome, and whether it may still take effect: one
-// of an earlier boot does not.
-func (j *Journal) openAttachVolume(ref *machinev1alpha1.MachineRef, name, attachment string) (open, mayCome bool) {
+// openPlug says whether a call of op, an AttachVolume or an AttachInterface, of ref's
+// machine, of the device name and the ERI attachment id, has no known outcome, and whether
+// it may still take effect: one of an earlier boot does not.
+func (j *Journal) openPlug(op JournalOp, ref *machinev1alpha1.MachineRef, name, attachment string) (open, mayCome bool) {
 	key := machineCallKey(ref)
 	key.Name, key.Attachment = name, attachment
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, e := range j.entries {
-		if e.Op == JournalAttachVolume && e.unresolved() && e.Key.effect() == key {
+		if e.Op == op && e.unresolved() && e.Key.effect() == key {
 			open, mayCome = true, mayCome || !j.earlierBoot(e)
 		}
 	}

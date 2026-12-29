@@ -22,6 +22,7 @@ func TestHoldsHost(t *testing.T) {
 		host bool
 	}{
 		"AttachVolume":                           {UnresolvedOperation{Op: "AttachVolume", MachineUID: "vm", Epoch: 2}, false},
+		"AttachInterface":                        {UnresolvedOperation{Op: "AttachInterface", MachineUID: "vm", Epoch: 2}, false},
 		"UpdatePower":                            {UnresolvedOperation{Op: "UpdatePower", MachineUID: "vm", Epoch: 2}, false},
 		"Stage":                                  {UnresolvedOperation{Op: "Stage", MachineUID: "vm", Epoch: 2}, false},
 		"Migrate":                                {UnresolvedOperation{Op: "Migrate", MachineUID: "vm", Epoch: 2}, false},

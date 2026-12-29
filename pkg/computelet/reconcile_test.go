@@ -321,6 +321,11 @@ func (l *methodLog) failWith(method string, err error) {
 	l.faults[method] = err
 }
 
+// failFor is failWith for the calls of one attachment.
+func (l *methodLog) failFor(method, attachment string, err error) {
+	l.failWith(method+" "+attachment, err)
+}
+
 func (l *methodLog) called(method string, req any) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -331,6 +336,11 @@ func (l *methodLog) called(method string, req any) error {
 	l.order = append(l.order, method)
 	if msg, ok := req.(proto.Message); ok {
 		l.last[method] = proto.Clone(msg)
+	}
+	if of, ok := req.(interface{ GetAttachmentId() string }); ok {
+		if err := l.faults[method+" "+of.GetAttachmentId()]; err != nil {
+			return err
+		}
 	}
 	return l.faults[method]
 }

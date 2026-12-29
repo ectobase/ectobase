@@ -216,11 +216,11 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.letGoMigrated(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
-	gone, again, err := r.releaseRemoved(ctx, inst, read, errors.Is(unobserved, errMachineUnread))
+	copies, gone, again, err := r.releaseRemoved(ctx, inst, read, errors.Is(unobserved, errMachineUnread))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	res, err := r.reconcileRest(ctx, inst, read, unobserved, disks, gone)
+	res, err := r.reconcileRest(ctx, inst, read, unobserved, disks, copies, gone)
 	if err == nil && again > 0 && (res.RequeueAfter == 0 || again < res.RequeueAfter) {
 		res.RequeueAfter = again
 	}
@@ -229,8 +229,8 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 
 // reconcileRest is the pass for inst after what it does not name any more of its interfaces
 // was let go. read is its machine, or unobserved why nobody knows it, and gone are the
-// interfaces that stay held for want of their plugin.
-func (r *instanceReconciler) reconcileRest(ctx context.Context, inst *runtimev1alpha1.MachineInstance, read *machinev1alpha1.Machine, unobserved error, disks *onTheWay, gone []string) (ctrl.Result, error) {
+// interfaces that stay held for want of their plugin. copies are the grant copies of all.
+func (r *instanceReconciler) reconcileRest(ctx context.Context, inst *runtimev1alpha1.MachineInstance, read *machinev1alpha1.Machine, unobserved error, disks *onTheWay, copies networks, gone []string) (ctrl.Result, error) {
 	if unobserved != nil {
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
@@ -294,7 +294,12 @@ func (r *instanceReconciler) reconcileRest(ctx context.Context, inst *runtimev1a
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	report, migrateErr := r.migrateSource(ctx, inst, machine, cmp.Or(disks.String(), openPlug(r.openPlugs(machine.GetRef())), disksDiffer(volumes, machine), interfacesDiffer(nets, inst, machine)))
+	differ, err := r.sayInterfaces(ctx, inst, copies, machine, disks.whyLate(), true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	report, migrateErr := r.migrateSource(ctx, inst, machine, cmp.Or(disks.String(), openPlug("volume", r.openPlugs(machine.GetRef(), JournalAttachVolume)),
+		openPlug("interface", r.openPlugs(machine.GetRef(), JournalAttachInterface)), disksDiffer(volumes, machine), differ))
 	report = withDurableWrites(report, inst.Status.Migration, machine)
 	if res, ok := lagging(migrateErr, r.resync); ok {
 		return res, nil
@@ -453,9 +458,9 @@ func (r *instanceReconciler) clock() time.Time {
 // started, created or powered on, only with every volume staged under its
 // authorization in the same pass (see authorizeStart).
 //
-// A guest that runs gets the volumes that it lacks (see plugRunning). What such a volume
-// waits for is noted in disks, and ends the pass for no other (see onTheWay). Nothing is
-// started in such a pass.
+// A guest that runs gets the volumes and the interfaces that it lacks (see plugRunning and
+// plugCards). What such a one waits for is noted in disks, and ends the pass for no other (see
+// onTheWay). Nothing is started in such a pass.
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment, disks *onTheWay) (*machinev1alpha1.Machine, []string, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -501,10 +506,10 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		g.attachments = append(g.attachments, va.BackendAttachmentID())
 	}
 	// attaches[i] is nil for an interface kept without its plugin.
-	attaches := make([]*networkpluginv1alpha1.AttachRequest, len(inst.Spec.Interfaces))
-	via := make([]pluginConn, len(inst.Spec.Interfaces))
+	attaches := make([]*networkpluginv1alpha1.AttachRequest, len(named.Spec.Interfaces))
+	via := make([]pluginConn, len(named.Spec.Interfaces))
 	var kept []string
-	for i, iface := range inst.Spec.Interfaces {
+	for i, iface := range named.Spec.Interfaces {
 		na := nets[iface.AttachmentName]
 		p, kinds, err := r.pluginFor(iface.Name, na)
 		if errors.Is(err, errPluginUnavailable) && isExecution(inst) &&
@@ -515,11 +520,14 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 				continue
 			}
 		}
-		if err != nil {
-			return nil, nil, err
+		var req *networkpluginv1alpha1.AttachRequest
+		if err == nil {
+			req, err = AttachRequest(inst, iface.Name, na, kinds)
 		}
-		req, err := AttachRequest(inst, iface.Name, na, kinds)
 		if err != nil {
+			if disks.waitsForCard(iface, na, err) {
+				continue
+			}
 			return nil, nil, err
 		}
 		attaches[i], via[i] = req, p
@@ -546,7 +554,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	// Volume, until the machine no longer uses the disk and it is unstaged.
 	// Every copy gets it before the first ERI call, so a copy that is gone
 	// stops the sequence with nothing acquired.
-	for _, iface := range inst.Spec.Interfaces {
+	for _, iface := range disks.without(named).Spec.Interfaces {
 		if err := r.setFinalizer(ctx, nets[iface.AttachmentName], true); err != nil {
 			return nil, nil, err
 		}
@@ -557,26 +565,23 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 
-	attachedBy := make(map[string]*networkpluginv1alpha1.AttachResponse, len(inst.Spec.Interfaces))
-	for i, iface := range inst.Spec.Interfaces {
+	attachedBy := make(map[string]*networkpluginv1alpha1.AttachResponse, len(named.Spec.Interfaces))
+	for i, iface := range named.Spec.Interfaces {
 		if attaches[i] == nil {
 			continue
 		}
-		actx := ctx
-		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return networks(nets).isCard(m, iface) }) {
-			var err error
-			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); err != nil {
-				return nil, nil, err
-			}
-			if err := r.authorizeAttach(ctx, inst, nets[iface.AttachmentName]); err != nil {
-				return nil, nil, err
+		na := nets[iface.AttachmentName]
+		attached, err := r.attach(ctx, g, inst, iface, na, via[i], attaches[i], own && networks(nets).hasCard(existing, iface))
+		if err == nil && disks != nil && !networks(nets).hasCard(existing, iface) {
+			// The VM is not recovered for an interface that its guest never had.
+			if msg := Rebound(na, attached); msg != "" {
+				err = &gateRefusal{Reason: runtimev1alpha1.ReasonPending, Message: msg}
 			}
 		}
-		attached, err := eriCall(actx, r, via[i].endpoint, via[i].client.Attach, attaches[i])
 		if err != nil {
-			return nil, nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
-		}
-		if err := CheckBinding(iface.Name, attached); err != nil {
+			if disks.waitsForCard(iface, na, err) {
+				continue
+			}
 			return nil, nil, err
 		}
 		attachedBy[iface.AttachmentName] = attached
@@ -659,7 +664,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
 			return nil, nil, err
 		}
-		if err := r.plug(pctx, ref, machine, create.Spec.Volumes); err != nil {
+		if err := r.plug(pctx, ref, machine, create.Spec.Volumes, create.Spec.Interfaces); err != nil {
 			return nil, nil, err
 		}
 		if machine, err = r.updatePower(pctx, inst, ref, on); err != nil {
@@ -670,9 +675,32 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if machine, err = r.plugRunning(ctx, g, inst, machine, create.Spec.Volumes, staged, vols, disks); err != nil {
 			return nil, nil, err
 		}
+		if machine, err = r.plugCards(ctx, g, inst, machine, create.Spec.Interfaces, nets, disks); err != nil {
+			return nil, nil, err
+		}
 	}
 	r.bind(ctx, inst, nets, attachedBy)
 	return machine, kept, nil
+}
+
+// attach makes the Attach of iface, inst's, through p. held: the machine has it already, so
+// the call is a repeat. Any other is gated, and needs its live grant.
+func (r *instanceReconciler) attach(ctx context.Context, g *gate, inst *runtimev1alpha1.MachineInstance, iface runtimev1alpha1.InstanceInterface, na *runtimev1alpha1.NetworkAttachment,
+	p pluginConn, req *networkpluginv1alpha1.AttachRequest, held bool) (*networkpluginv1alpha1.AttachResponse, error) {
+	if !held {
+		var err error
+		if ctx, err = g.check(ctx, opAttach, iface.Name, na.Spec.PluginName()); err != nil {
+			return nil, err
+		}
+		if err := r.authorizeAttach(ctx, inst, na); err != nil {
+			return nil, err
+		}
+	}
+	attached, err := eriCall(ctx, r, p.endpoint, p.client.Attach, req)
+	if err != nil {
+		return nil, fmt.Errorf("%w %s: %w", errAttach, iface.Name, err)
+	}
+	return attached, CheckBinding(iface.Name, attached)
 }
 
 // ownMachine reports whether machine is the one of ref.
@@ -766,18 +794,35 @@ func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1
 	return nil
 }
 
-// plug gives machine, of ref, which is about to be powered on, those of volumes
-// that it lacks: a guest starts with every volume its instance names, or not at
-// all. That is how a volume reaches a machine that is off; a guest that runs gets it by
-// plugRunning, and nothing is plugged into a machine that still stops. A repeat
-// after a lost answer, or by the next computelet, finds the volume plugged or
+// plug gives machine, of ref, which is about to be powered on, those of volumes and
+// of cards that it lacks: a guest starts with all that its instance names, or not at
+// all. That is how one reaches a machine that is off; a guest that runs gets it by
+// plugRunning and plugCards, and nothing is plugged into a machine that still stops. A
+// repeat after a lost answer, or by the next computelet, finds it plugged or
 // plugs it again, which is the same call. Under the quarantine that a lost answer
 // brings, only that call is made (repeatOf), and the start waits for its end.
-func (r *instanceReconciler) plug(ctx context.Context, ref *machinev1alpha1.MachineRef, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) error {
+func (r *instanceReconciler) plug(ctx context.Context, ref *machinev1alpha1.MachineRef, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume, cards []*machinev1alpha1.Interface) error {
 	lacks := lacking(machine, volumes)
-	if len(lacks) > 0 && !stopped(machine) {
+	cards = slices.DeleteFunc(slices.Clone(cards), func(card *machinev1alpha1.Interface) bool {
+		return slices.ContainsFunc(machine.GetInterfaces(), func(has *machinev1alpha1.Interface) bool {
+			return has.GetName() == card.GetName() && (has.GetAttachmentId() == "" || has.GetAttachmentId() == card.GetAttachmentId())
+		})
+	})
+	if len(lacks)+len(cards) > 0 && !stopped(machine) {
+		var with []string
+		if len(lacks) > 0 {
+			with = append(with, volumeNames(lacks))
+		}
+		if len(cards) > 0 {
+			with = append(with, "interface "+cardNames(cards))
+		}
 		return &gateRefusal{Reason: runtimev1alpha1.ReasonPending, Waits: true,
-			Message: fmt.Sprintf("the machine is still being stopped; it starts again with %s", volumeNames(lacks))}
+			Message: fmt.Sprintf("the machine is still being stopped; it starts again with %s", strings.Join(with, " and "))}
+	}
+	for _, card := range cards {
+		if _, err := eriCall(repeatOf(ctx, JournalAttachInterface), r, endpointMachineRuntime, r.machines.AttachInterface, &machinev1alpha1.AttachInterfaceRequest{Ref: ref, Interface: card}); err != nil {
+			return fmt.Errorf("%w %s: %w", errPlugCard, card.GetName(), err)
+		}
 	}
 	for _, v := range lacks {
 		if _, err := eriCall(repeatOf(ctx, JournalAttachVolume), r, endpointMachineRuntime, r.machines.AttachVolume, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v}); err != nil {
@@ -1111,11 +1156,14 @@ func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1a
 
 // errCreateMachine and errStage mark an error of CreateMachine and of Stage, which
 // realize returns wrapped: a host that cannot fit a new machine, or a disk it makes
-// locally for one, rejects it (see fail). errPlug marks one of AttachVolume.
+// locally for one, rejects it (see fail). errPlug marks one of AttachVolume, errAttach
+// of Attach, and errPlugCard of AttachInterface.
 var (
 	errCreateMachine = errors.New("creating machine")
 	errStage         = errors.New("staging volume")
 	errPlug          = errors.New("plugging volume")
+	errAttach        = errors.New("attaching interface")
+	errPlugCard      = errors.New("plugging interface")
 )
 
 // fail reacts to an error of realize as its Outcome says (spec §7). A
@@ -1473,7 +1521,7 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 			continue
 		}
 		attachment := va.BackendAttachmentID()
-		open, _ := r.journal.openAttachVolume(ref, name, attachment)
+		open, _ := r.journal.openPlug(JournalAttachVolume, ref, name, attachment)
 		var unplug []string
 		switch has := disk.GetAttachmentId(); {
 		case isPlugged && has == "":
@@ -1495,7 +1543,7 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 			detachFailed(va, true, unplugError(name, err))
 			continue
 		}
-		if _, mayCome := r.journal.openAttachVolume(ref, name, attachment); mayCome {
+		if _, mayCome := r.journal.openPlug(JournalAttachVolume, ref, name, attachment); mayCome {
 			disks.takes(name)
 			detachFailed(va, true, fmt.Errorf("volume %s may still be plugged by a call that the runtime did not answer; its grant copy %s stays held until the machine is deleted", name, va.Name))
 			continue
@@ -1642,8 +1690,8 @@ func (r *instanceReconciler) detachHeld(ctx context.Context, inst *runtimev1alph
 // grants loads the grant copies inst names, by name. waits names the first
 // interface or volume whose copy is missing, being deleted or not Ready, or of another
 // instance;
-// "" when all are there. A volume that disks takes note of is not among them, and is
-// not waited for.
+// "" when all are there. A volume or an interface that disks takes note of is not among
+// them, and is not waited for.
 func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, disks *onTheWay) (nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment, waits string, err error) {
 	nets = map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
@@ -1653,6 +1701,12 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 			return nil, nil, "", err
 		}
 		if !found || !networkReady(na) || !grantOf(na, inst) {
+			if !found {
+				na = nil
+			}
+			if disks.waitsForCard(iface, na, &gateRefusal{Reason: runtimev1alpha1.ReasonWaitingForGrants, Waits: true, Message: "it waits for its grant to be Ready"}) {
+				continue
+			}
 			return nil, nil, "interface " + iface.Name, nil
 		}
 		nets[na.Name] = na

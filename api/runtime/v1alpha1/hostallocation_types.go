@@ -304,7 +304,7 @@ type AllocationResources struct {
 // vmOperations are the calls that change nothing but what their own VM has: its machine,
 // which exists, or a volume or an interface set up for it. The others make a machine
 // (CreateMachine, PrepareMigration), or let one go on (Promote).
-var vmOperations = []string{"AttachVolume", "UpdatePower", "Migrate", "CancelMigration", "Stage", "Attach"}
+var vmOperations = []string{"AttachVolume", "AttachInterface", "UpdatePower", "Migrate", "CancelMigration", "Stage", "Attach"}
 
 // HoldsHost says whether op, of which nobody knows what it did, keeps new VMs off the
 // host: what it may still bring is not counted in s. An op that can change its own VM

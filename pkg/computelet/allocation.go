@@ -154,6 +154,8 @@ const (
 	opPowerOn
 	// opPlug: AttachVolume of a volume that a guest gets while it runs.
 	opPlug
+	// opPlugCard: AttachInterface of an interface that a guest gets while it runs.
+	opPlugCard
 	// opPrepare: a target's PrepareMigration.
 	opPrepare
 	// opPromote: a Promote (network, volume or runtime).
@@ -161,7 +163,7 @@ const (
 )
 
 func (o gatedOp) String() string {
-	return [...]string{"CreateMachine", "Attach", "Stage", "UpdatePower on", "AttachVolume", "PrepareMigration", "Promote"}[o]
+	return [...]string{"CreateMachine", "Attach", "Stage", "UpdatePower on", "AttachVolume", "AttachInterface", "PrepareMigration", "Promote"}[o]
 }
 
 // gateRefusal is a gated operation the gate refused: the instance reports
@@ -210,8 +212,8 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     inventory of its incarnation reports no foreign machine: none of
 //     them gains a bypass;
 //   - only for an execution's Attach, Stage, CreateMachine,
-//     AttachVolume or power-on: a migration target's calls belong to their attempt,
-//     and wait;
+//     AttachVolume, AttachInterface or power-on: a migration target's calls belong to
+//     their attempt, and wait;
 //   - every other check (the entry, its epoch, the slot, Overcommitted)
 //     still applies: a repeat that may create what is absent is an
 //     activation;
@@ -219,8 +221,8 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     key) of an uncertain one, or of an Attach or a Stage that inst's VM has
 //     here already while a call for it is uncertain, at an endpoint promising
 //     its safe retry (sessionConn.retryOnly): anything new, a reservation, a
-//     machine or an attachment, is refused. The AttachVolume before a power-on
-//     is such a call of its own (repeatOf).
+//     machine or an attachment, is refused. The AttachVolume and the AttachInterface
+//     before a power-on are such calls of their own (repeatOf).
 func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, iface, plugin string) (retryOnly bool, refusal *gateRefusal) {
 	refuse := func(reason, format string, args ...any) *gateRefusal {
 		return &gateRefusal{Reason: reason, Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
@@ -259,7 +261,7 @@ func (a allocation) decide(inst *runtimev1alpha1.MachineInstance, op gatedOp, if
 	}
 	if meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted) {
 		target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
-		if target || op == opCreate || op == opAttach || op == opPowerOn || op == opPrepare {
+		if target || op == opCreate || op == opAttach || op == opPlugCard || op == opPowerOn || op == opPrepare {
 			return false, refuse(runtimev1alpha1.ReasonOvercommitted, "the host's allocation record is Overcommitted")
 		}
 	}
@@ -276,7 +278,7 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 		}
 	}
 	if _, ok := retryOps[op]; !ok || !isExecution(inst) {
-		return "only an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume or power-on is made"
+		return "only an execution's repeat of an unresolved Attach, Stage, CreateMachine, AttachVolume, AttachInterface or power-on is made"
 	}
 	var inv *runtimev1alpha1.HostInventory
 	if a.host != nil {
@@ -295,7 +297,8 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 
 // retryOps are the gated operations an UnresolvedOperations quarantine
 // admits as the exact repeat of an unresolved one, with their journal op.
-var retryOps = map[gatedOp]JournalOp{opAttach: JournalAttach, opStage: JournalStage, opCreate: JournalCreateMachine, opPowerOn: JournalUpdatePower, opPlug: JournalAttachVolume}
+var retryOps = map[gatedOp]JournalOp{opAttach: JournalAttach, opStage: JournalStage, opCreate: JournalCreateMachine, opPowerOn: JournalUpdatePower,
+	opPlug: JournalAttachVolume, opPlugCard: JournalAttachInterface}
 
 // reasonNames are reasons as strings.
 func reasonNames(reasons []runtimev1alpha1.QuarantineReason) []string {

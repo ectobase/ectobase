@@ -1052,7 +1052,7 @@ func TestLiveMigratable(t *testing.T) {
 }
 
 // TestALiveMoveAndTheInterfacesOfTheGuest: with other interfaces than its Machine a guest
-// does not move live. One that was added never comes by waiting. The card of one that was
+// does not move live. One that was added may be in within PlugTime. The card of one that was
 // removed may be out in a moment, for which the move waits until DetachTime after the removal.
 func TestALiveMoveAndTheInterfacesOfTheGuest(t *testing.T) {
 	now := time.Now()
@@ -1075,13 +1075,22 @@ func TestALiveMoveAndTheInterfacesOfTheGuest(t *testing.T) {
 	lacks, still := source(runtimev1alpha1.ReasonInterfaceNotPlugged), source(runtimev1alpha1.ReasonInterfaceStillPlugged)
 	noHost := source(runtimev1alpha1.ReasonInterfaceStillPlugged)
 	noHost.Status.HostMigrationGroup = ""
+	added := func(ago time.Duration) []runtimev1alpha1.NetworkAttachment {
+		out := nets()
+		out[0].CreationTimestamp = metav1.NewTime(now.Add(-ago))
+		return out
+	}
+	unanswered := sourceInstance(nil)
+	unanswered.Generation = 7
 	for name, tt := range map[string]struct {
 		inst   *runtimev1alpha1.MachineInstance
 		nets   []runtimev1alpha1.NetworkAttachment
 		wait   time.Duration
 		refuse bool
 	}{
-		"one was added":                          {inst: lacks, nets: nets(), refuse: true},
+		"one was added a moment ago":             {inst: lacks, nets: added(20 * time.Second), wait: PlugTime - 20*time.Second},
+		"one was added too long ago":             {inst: lacks, nets: added(PlugTime), refuse: true},
+		"its host has not answered":              {inst: unanswered, nets: added(20 * time.Second), wait: PlugTime - 20*time.Second},
 		"one was added, and another removed":     {inst: lacks, nets: nets(time.Second), refuse: true},
 		"one was removed a moment ago":           {inst: still, nets: nets(3 * time.Second), wait: DetachTime - 3*time.Second},
 		"one was removed, and its grant is over": {inst: still, nets: nets(), refuse: true},

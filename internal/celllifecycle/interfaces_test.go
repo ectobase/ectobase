@@ -87,8 +87,8 @@ func TestAnInterfaceHasEpochsOfItsOwn(t *testing.T) {
 }
 
 // TestADrainOfAVMThatLacksAnInterface: the target of a live move has every interface of the
-// Machine, and nothing plugs one into the guest. So the VM moves without its memory, at once:
-// no place is looked for that is then given up, again and again.
+// Machine. If the guest did not get one within lifecycle.PlugTime, the VM moves without its
+// memory, at once: no place is looked for that is then given up, again and again.
 func TestADrainOfAVMThatLacksAnInterface(t *testing.T) {
 	says := func(reason string) func(*runtimev1alpha1.MachineInstance, *runtimev1alpha1.NetworkAttachment) {
 		return func(x *runtimev1alpha1.MachineInstance, _ *runtimev1alpha1.NetworkAttachment) {
@@ -136,6 +136,36 @@ func TestADrainOfAVMThatLacksAnInterface(t *testing.T) {
 			}
 			if places != 1 {
 				t.Errorf("it looked for a place %d times, want once", places)
+			}
+		})
+	}
+}
+
+// TestADrainWaitsForAnInterfaceThatComes: it was added a moment ago. The live move waits for it,
+// for as long as for a disk.
+func TestADrainWaitsForAnInterfaceThatComes(t *testing.T) {
+	young := func(_ *runtimev1alpha1.MachineInstance, base *runtimev1alpha1.NetworkAttachment) {
+		base.CreationTimestamp = metav1.Now()
+	}
+	for name, r := range map[string]*Reconciler{
+		"its host does not know of it": withEth0(t, false, young),
+		"its host says that the guest does not have it": withEth0(t, true, func(x *runtimev1alpha1.MachineInstance, base *runtimev1alpha1.NetworkAttachment) {
+			young(x, base)
+			meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionInterfacesPlugged, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonInterfaceNotPlugged})
+		}),
+		"its host has not said what it makes of it": withEth0(t, true, func(x *runtimev1alpha1.MachineInstance, base *runtimev1alpha1.NetworkAttachment) {
+			young(x, base)
+			x.Generation++
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := readStateOf(t, r)
+			m, err := r.drain(t.Context(), s, s.current())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := readStateOf(t, r); m.off || m.after <= 0 || m.after > lifecycle.PlugTime || s.target() != nil {
+				t.Errorf("%+v and the target %+v, want it to wait", m, s.target())
 			}
 		})
 	}

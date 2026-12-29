@@ -175,22 +175,6 @@ func eth1On(plugin string) *runtimev1alpha1.NetworkAttachment {
 	})
 }
 
-// An interface the running machine does not have yet (here one added
-// after it was created) is not kept without its plugin: the pass fails
-// PluginUnavailable, as for a new instance.
-func TestANewInterfaceWithoutItsPluginIsPluginUnavailable(t *testing.T) {
-	h := newHarness(t, boundInstance(withEth1), boundGrant(withFinalizer), eth1On("routed.test"))
-	h.acquire(t)
-
-	h.reconcileOK(t)
-	if got := h.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable {
-		t.Errorf("Ready reason %q, want PluginUnavailable", got)
-	}
-	if c, applied := h.pluginsApplied(); applied {
-		t.Errorf("NetworkPluginsReady applied (%+v), want nothing kept", c)
-	}
-}
-
 // A removed interface whose plugin is gone stays held, and does not stop the
 // pass: the machine is still observed and Ready, and the instance names the
 // interface in NetworkPluginsReady.
@@ -312,8 +296,10 @@ func (h *harness) expectKept(t *testing.T, kept bool) {
 	t.Helper()
 	c, applied := h.pluginsApplied()
 	if !kept {
-		if got := h.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable {
-			t.Errorf("Ready reason %q, want PluginUnavailable", got)
+		// The machine is another one, or the interface a new one (TestTheTroubleOfANewInterfaceIsItsOwn).
+		reason, message := h.differs()
+		if got := h.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable && (reason != runtimev1alpha1.ReasonInterfaceNotPlugged || !strings.Contains(message, "routed.test")) {
+			t.Errorf("Ready reason %q, and it says %q, want the plugin to be missed", got, message)
 		}
 		if applied {
 			t.Errorf("NetworkPluginsReady applied (%+v), want nothing kept", c)
