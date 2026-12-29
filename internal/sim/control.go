@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -450,6 +451,14 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 				room = len(h.ephemeral.Disks())
 			}
 			h.ephemeral.SetRoom(room)
+		}, nil
+	case wire.HostTakesInterfaces:
+		if r.Count < 0 {
+			return nil, fmt.Errorf("a host cannot take %d interfaces", r.Count)
+		}
+		return func() {
+			h.network.SetCapability(capability.Capacity, strconv.Itoa(r.Count))
+			h.network.Restart() // what a process says of itself stands
 		}, nil
 	case wire.HostKeepsCAs:
 		return func() { h.trust.hold(r.On) }, nil

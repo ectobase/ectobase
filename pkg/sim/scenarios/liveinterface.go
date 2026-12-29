@@ -13,9 +13,12 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -348,6 +351,61 @@ var stuckInterface = scenario("stuck-interface",
 			return w.unexpected("the VM starts without the card", fmt.Errorf("it has %q (%w)", have, err), 0, look)
 		}
 		return w.saysLiveMigratable(ctx, m, "")
+	})
+
+var lastInterfaceSlot = scenario("last-interface-slot",
+	"The network of a host takes two interfaces there. A VM that runs has one of them, and gets the other. The host counts both as the VM's, and nothing else, so it is not overcommitted. The VM is switched off and on, and starts again on its host with both.",
+	func(ctx context.Context, w *world) error {
+		if w.network.ClassName != sim.NetworkClass {
+			leaveOut(ctx, "not checked: the last interface that a host takes, as the network is not simulated")
+			return nil
+		}
+		c, m, h, _, err := w.runsForDisks(ctx, "fills")
+		if err != nil {
+			return err
+		}
+		look := w.in(c, "get host,hostallocation "+h.Name()+" -o yaml")
+		// counts is an error unless the host takes two interfaces, and has n in use, all of
+		// them the VM's.
+		counts := func(n int) func() error {
+			return func() error {
+				rec := &runtimev1alpha1.HostAllocation{}
+				if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, rec); err != nil {
+					return err
+				}
+				used := 0
+				for _, e := range rec.Spec.Entries {
+					used += len(e.Interfaces)
+				}
+				over := meta.FindStatusCondition(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted)
+				if takes := rec.Spec.Capacity.NICs[wire.NetworkPlugin]; takes != 2 || used != n || len(rec.Spec.ForeignUsage.NICs) > 0 || over == nil || over.Status != metav1.ConditionFalse {
+					return fmt.Errorf("it takes %d, its VMs have %d, and nobody's are %v; Overcommitted: %+v", takes, used, rec.Spec.ForeignUsage.NICs, over)
+				}
+				return nil
+			}
+		}
+		w.atTheEnd(func(ctx context.Context) error { return h.TakesInterfaces(ctx, 0) })
+		if err := h.TakesInterfaces(ctx, 2); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "the host "+h.Name()+" takes two interfaces, and has one", counts(1), look); err != nil {
+			return err
+		}
+		if err := errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, h, withExtraInterface, nil)); err != nil {
+			return err
+		}
+		// The host reports what it has only after the VM got the interface.
+		if err := w.stays(ctx, 5*time.Second, "the host "+h.Name()+" has two interfaces, both of the VM", counts(2), look); err != nil {
+			return err
+		}
+
+		if err := errors.Join(w.power(ctx, m, computev1alpha1.PowerOff), w.isAt(ctx, m, computev1alpha1.MachineStateStopped, 1)); err != nil {
+			return err
+		}
+		if err := errors.Join(w.power(ctx, m, computev1alpha1.PowerOn), w.runsAt(ctx, m, 1), w.devices(ctx, m, h, withExtraInterface, nil)); err != nil {
+			return fmt.Errorf("the VM was switched off and on:\n%w", err)
+		}
+		return w.stays(ctx, 5*time.Second, "the host "+h.Name()+" has two interfaces, both of the VM", counts(2), look)
 	})
 
 var networkChanges = scenario("network-changes",

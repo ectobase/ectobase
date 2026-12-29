@@ -265,7 +265,7 @@ type Request struct {
 	Name string `json:",omitempty"`
 
 	Method string `json:",omitempty"` // HostLoseAnswers, HostDelaysCalls, HostFailsCheck
-	Count  int    `json:",omitempty"` // HostLoseAnswers
+	Count  int    `json:",omitempty"` // HostLoseAnswers, HostTakesInterfaces
 	Point  string `json:",omitempty"` // HostCrashAt, HostTransfers
 	Group  string `json:",omitempty"` // HostMigrationGroup
 	On     bool   `json:",omitempty"` // HostDelaysCalls, HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes, ProviderLosesBackend, ProviderReleases
@@ -329,6 +329,8 @@ const (
 	// of pkg/sim.
 	HostEphemeralDisks = "host ephemeral-disks"
 	HostFullOfDisks    = "host full-of-disks"
+	// HostTakesInterfaces is Host.TakesInterfaces of pkg/sim.
+	HostTakesInterfaces = "host takes-interfaces"
 	// CellAdd is answered with the new cell.
 	CellAdd = "cell add"
 	// CellAddCA and CellUseCA are Cell.AddCA and Cell.UseNewCA of pkg/sim.

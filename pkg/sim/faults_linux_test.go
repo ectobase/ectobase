@@ -75,6 +75,7 @@ func TestFaults(t *testing.T) {
 		refused(host.DelaysCalls(ctx, "GetMachine", true), "only those of CreateMachine")
 		refused(host.Transfers(ctx, "backwards"), `cannot go "backwards"`)
 		refused(host.CrashAt(ctx, "later"), `no crash point "later"`)
+		refused(host.TakesInterfaces(ctx, -1), "cannot take -1 interfaces")
 	})
 
 	leases := kube(t, central.Config()).CoordinationV1().Leases(computev1alpha1.CellNamespace)
