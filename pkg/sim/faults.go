@@ -169,6 +169,12 @@ func (h *Host) FailsCheck(ctx context.Context, plugin Plugin, fails bool) error 
 	return h.env.ask(ctx, wire.Request{Do: wire.HostFailsCheck, Name: h.name, Method: string(plugin), On: fails})
 }
 
+// TakesInterfaces has the host's plugin of the simulated network take n interfaces from now
+// on, those that it has included. With 0 it takes any number, as at the start.
+func (h *Host) TakesInterfaces(ctx context.Context, n int) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostTakesInterfaces, Name: h.name, Count: n})
+}
+
 // LacksDriver says whether the host's volume plugin serves another storage than the simulated
 // one from now on, as on a host without the plugin that a volume needs. That does not end by
 // itself, and central does not know it: it counts the room of such a host.

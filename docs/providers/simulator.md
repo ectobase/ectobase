@@ -109,6 +109,7 @@ environment that another process started. Some things can only be done from Go:
 | `Host.PowerOff` | ends a host as the loss of its power does, until `Start` or `Reboot` |
 | `Host.FailsCheck` | one of the host's plugins fails its check for a while |
 | `Host.LacksDriver` | the host has no plugin for the simulated storage |
+| `Host.TakesInterfaces` | limits how many interfaces the simulated network takes on the host |
 | `Host.LoseAnswers` | the machine runtime does what it is asked for, and the answer is lost |
 | `Host.DelaysCalls` | a call arrives only after its caller gave up |
 | `Host.CrashAt` | ends the computelet between a call to a provider and the record of its result |
