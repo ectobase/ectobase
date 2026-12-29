@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -202,13 +204,16 @@ func (r *instanceReconciler) letGoMigrated(ctx context.Context, inst *runtimev1a
 }
 
 // letGoVolumes lets go of the volumes of inst, which its machine uses no more, and
-// says so on their grant copies, once each. The copies stay held.
+// says so on their grant copies, once each. The copies stay held. Every volume is
+// tried, whatever becomes of the others: a target's guest stands still until all are
+// let go, and one that takes too long is cut off.
 func (r *instanceReconciler) letGoVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	list := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
 	}
 	var host *corev1alpha1.HostIncarnation
+	var held []*runtimev1alpha1.VolumeAttachment
 	for i := range list.Items {
 		va := &list.Items[i]
 		if !heldVolume(inst, va) {
@@ -220,23 +225,56 @@ func (r *instanceReconciler) letGoVolumes(ctx context.Context, inst *runtimev1al
 				return err
 			}
 		}
-		if saidAt(va, boundHere(va, host)) {
-			continue
-		}
-		// What it said is written once: the cache may not show it yet.
-		if err := r.reader.Get(ctx, client.ObjectKeyFromObject(va), va); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		opts, err := r.saying(ctx, va, host)
-		if err != nil {
-			return fmt.Errorf("letting go of volume %s: %w", va.Spec.Volume, err)
-		}
-		if len(opts) == 0 {
-			continue
-		}
-		if err := applyutil.AnnotateHeld(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet, opts...); err != nil {
-			return fmt.Errorf("saying that volume %s was let go: %w", va.Spec.Volume, err)
+		if !saidAt(va, boundHere(va, host)) {
+			held = append(held, va)
 		}
 	}
+	return eachDisk(len(held), func(i int) error { return r.letGoVolume(ctx, held[i], host) })
+}
+
+// letGoVolume lets go of the volume grant copy va, and says so on it. Other volumes are
+// let go at the same time, with the same host, which is only read.
+func (r *instanceReconciler) letGoVolume(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) error {
+	// What it said is written once: the cache may not show it yet.
+	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(va), va); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	opts, err := r.saying(ctx, va, host)
+	if err != nil {
+		return fmt.Errorf("letting go of volume %s: %w", va.Spec.Volume, err)
+	}
+	if len(opts) == 0 {
+		return nil
+	}
+	if err := applyutil.AnnotateHeld(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet, opts...); err != nil {
+		return fmt.Errorf("saying that volume %s was let go: %w", va.Spec.Volume, err)
+	}
 	return nil
+}
+
+// disksAtOnce is how many disks of a VM the host lets go of, or takes over, at the
+// same time. A provider hands over as many.
+const disksAtOnce = 16
+
+// eachDisk calls do for each of n disks, disksAtOnce at the same time, and returns when
+// all are done. One that fails or hangs keeps no other from being tried. The error names
+// every disk that failed, but only the first in the order of the disks decides what is
+// done about it (Classify, errors.Is), as if the later ones had not been asked. A plugin
+// that is gone decides only if there is nothing else: it waits for the resync, and any
+// other failure is tried again sooner.
+func eachDisk(n int, do func(i int) error) error {
+	errs := make([]error, n)
+	// Not under the caller's context: each call is bounded by it, and a disk that was
+	// skipped would look done.
+	workqueue.ParallelizeUntil(context.Background(), disksAtOnce, n, func(i int) { errs[i] = do(i) })
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) == 0 {
+		return nil
+	}
+	first := max(0, slices.IndexFunc(errs, func(err error) bool { return !errors.Is(err, errPluginGone) }))
+	err := errs[first]
+	for _, other := range slices.Delete(errs, first, first+1) {
+		err = fmt.Errorf("%w; %v", err, other)
+	}
+	return err
 }

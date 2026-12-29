@@ -911,7 +911,11 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 			return fmt.Errorf("promoting interface %s: %w", iface.Name, err)
 		}
 	}
-	for _, p := range volumePromotes {
+	// The guest runs on all of its volumes or on none: each is tried, and one that is
+	// not taken over ends the pass. The next one repeats all, which the journal takes
+	// for the same calls.
+	if err := eachDisk(len(volumePromotes), func(i int) error {
+		p := volumePromotes[i]
 		key := JournalKey{Kind: AttachmentVolume, Attachment: p.req.GetAttachmentId(), Machine: ref.GetId(), Name: p.req.GetVolumeId(), Epoch: p.req.GetEpoch(),
 			Plugin: p.via.Name}
 		id, err := r.beginPromote(key, cond)
@@ -925,6 +929,9 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		if err != nil {
 			return fmt.Errorf("promoting volume %s: %w", p.name, err)
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// The runtime Promote lets the machine run here: the gate is evaluated
 	// again, past the cache, right before it (design §4.22.2, step 10).
