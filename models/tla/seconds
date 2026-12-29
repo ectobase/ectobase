@@ -36,6 +36,8 @@ DelegationRogue 94
 DelegationOffsets 70
 DelegationLateWrite 232
 DelegationVolumeRecordOnly 150
+DelegationVolumeAgain 80
+DelegationVolumeAgainTwo 700
 DelegationCellForgetsFixed 380
 DelegationCellForgetsLiveHosts 76
 DelegationRestore 1351
