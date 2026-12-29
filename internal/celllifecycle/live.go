@@ -4,6 +4,7 @@
 package celllifecycle
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -33,6 +34,8 @@ type lives struct {
 	uid    types.UID
 	epoch  int64
 	failed int // so many times the transfer failed
+	// answer is why it failed the last time.
+	answer string
 	// unplaced is why no host could receive the guest on this drain.
 	unplaced string
 	// leaving is since when a live move waits for what the guest is to let go of.
@@ -150,8 +153,12 @@ func (r *Reconciler) goesLive(ctx context.Context, s *state, x *runtimev1alpha1.
 	} else if !l.leaving.IsZero() {
 		refusal = fmt.Sprintf("the Machine gave up the %s, and its host has not let go of it", leaves)
 	}
+	fallBack := ""
+	if l.unplaced != "" || l.failed >= 2 {
+		fallBack = lifecycle.EarlierFailed(cmp.Or(l.unplaced, l.answer))
+	}
 	mode, why, blocked := lifecycle.ChooseMode(computev1alpha1.MigrationModeAuto, refusal, lifecycle.ModeAllowed(x, computev1alpha1.MigrationModeOffline),
-		l.unplaced != "" || l.failed >= 2, lifecycle.Stopped(&computev1alpha1.Machine{}, x))
+		fallBack, lifecycle.Stopped(&computev1alpha1.Machine{}, x))
 	if mode == computev1alpha1.MigrationModeLive && wait > 0 {
 		return "", "", wait, nil
 	}
@@ -222,6 +229,7 @@ func (r *Reconciler) live(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 			r.note(s, func(l *lives) {
 				if cause.MigrateFailed {
 					l.failed++
+					l.answer = cause.Message
 				}
 				if cause.TargetTimedOut && !onlyLive {
 					l.unplaced = cause.Message

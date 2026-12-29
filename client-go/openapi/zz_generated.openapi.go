@@ -1632,7 +1632,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 					},
 					"message": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Message says what the attempt waits for, or why it is given up.",
+							Description: "Message says what the attempt waits for, or why it is given up. It stays after a live attempt that failed.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

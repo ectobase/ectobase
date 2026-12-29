@@ -235,7 +235,8 @@ type MachineMigrationStatus struct {
 	// StartTime is when the attempt started.
 	// +optional
 	StartTime *metav1.Time `json:"startTime,omitempty"`
-	// Message says what the attempt waits for, or why it is given up.
+	// Message says what the attempt waits for, or why it is given up. It stays after a live
+	// attempt that failed.
 	// +optional
 	Message string `json:"message,omitempty"`
 	// AttemptID names a live attempt: a UUID that is never used again. What the hosts

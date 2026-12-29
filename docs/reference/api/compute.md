@@ -269,7 +269,7 @@ When it ends, `targetEpoch`, phase, mode, `offlineReason`, trigger, `sourceCell`
 :   `startTime` is when the attempt started.
 
 `message`{ #machinemigrationstatus-message } string
-:   `message` says what the attempt waits for, or why it is given up.
+:   `message` says what the attempt waits for, or why it is given up. It stays after a live attempt that failed.
 
 `attemptID`{ #machinemigrationstatus-attemptid } string
 :   `attemptID` names a live attempt: a UUID that is never used again. What the hosts report of the migration names it too.

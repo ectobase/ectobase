@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -331,11 +332,11 @@ func Stopped(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) 
 // requested in requested starts in, and, when Auto goes Offline, why
 // (offlineReason, see MachineMigrationStatus.OfflineReason); or "" and why it
 // is Blocked. liveRefusal is LiveRefusal's answer, offline whether the class
-// allows Offline, fallBack whether earlier live attempts from this epoch make
-// Auto go Offline (see FallsBack), and stopped whether the Machine is stopped
-// (see Stopped): Live is then Blocked with StoppedMessage, and Auto goes
-// Offline up front (terminated-recovery spec §4).
-func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline, fallBack, stopped bool) (mode computev1alpha1.MigrationMode, offlineReason, blocked string) {
+// allows Offline, fallBack why earlier live attempts from this epoch make
+// Auto go Offline, "" if they do not (see FallsBack), and stopped whether the
+// Machine is stopped (see Stopped): Live is then Blocked with StoppedMessage,
+// and Auto goes Offline up front (terminated-recovery spec §4).
+func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, offline bool, fallBack string, stopped bool) (mode computev1alpha1.MigrationMode, offlineReason, blocked string) {
 	if stopped {
 		liveRefusal = StoppedMessage
 	}
@@ -354,13 +355,10 @@ func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, off
 		}
 		return computev1alpha1.MigrationModeOffline, "", ""
 	case computev1alpha1.MigrationModeAuto:
-		if liveRefusal == "" && !fallBack {
+		if liveRefusal == "" && fallBack == "" {
 			return computev1alpha1.MigrationModeLive, "", ""
 		}
-		why := liveRefusal
-		if why == "" {
-			why = "an earlier live attempt from this epoch failed"
-		}
+		why := cmp.Or(liveRefusal, fallBack)
 		if !offline {
 			return "", "", why + ", and the class does not allow Offline"
 		}
@@ -373,13 +371,27 @@ func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, off
 	}
 }
 
-// FallsBack reports whether an Auto attempt of a Machine at epoch goes
-// Offline after its earlier live attempts from that epoch: one rolled back
-// as no compatible target became Ready in time, or Migrate failed on two.
+// FallsBack says why an Auto attempt of a Machine at epoch goes Offline
+// after its earlier live attempts from that epoch, or "" if it does not. It
+// does if one was rolled back as no compatible target became Ready in time, or
+// if Migrate failed on two.
 // If the class does not allow Offline (offline), the want of a target never ends the search: a
 // host that fits may still come (see retryAt).
-func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64, offline bool) bool {
-	return st != nil && st.SourceEpoch == epoch && (offline && st.TargetTimedOut || st.LiveAttempts >= 2)
+func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64, offline bool) string {
+	if st == nil || st.SourceEpoch != epoch || st.LiveAttempts < 2 && (!offline || !st.TargetTimedOut) {
+		return ""
+	}
+	return EarlierFailed(st.Message)
+}
+
+// EarlierFailed is why a Machine does not move live again. answer is why the last attempt failed,
+// often in the words of the source's machine runtime, or "" if that is not known any more.
+func EarlierFailed(answer string) string {
+	const failed = "an earlier live attempt from this epoch failed"
+	if answer == "" {
+		return failed
+	}
+	return fmt.Sprintf("%s: %.1000s", failed, answer)
 }
 
 // NextEpoch is the epoch m moves to next, by a migration or by recovery:
@@ -430,9 +442,14 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 }
 
 // End returns st ended at now: the attempt's own fields cleared, what later
-// attempts need kept.
+// attempts need kept. After a live attempt that failed that is also why (FallsBack).
 func End(st *computev1alpha1.MachineMigrationStatus, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
+	message := ""
+	if st.Mode == computev1alpha1.MigrationModeLive && (st.LiveAttempts > 0 || st.TargetTimedOut) {
+		message = st.Message
+	}
 	return &computev1alpha1.MachineMigrationStatus{
+		Message:          message,
 		LastAttemptEpoch: st.LastAttemptEpoch,
 		SourceEpoch:      st.SourceEpoch,
 		LiveAttempts:     st.LiveAttempts,

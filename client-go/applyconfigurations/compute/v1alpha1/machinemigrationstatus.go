@@ -38,7 +38,8 @@ type MachineMigrationStatusApplyConfiguration struct {
 	SourceHost *string `json:"sourceHost,omitempty"`
 	// StartTime is when the attempt started.
 	StartTime *v1.Time `json:"startTime,omitempty"`
-	// Message says what the attempt waits for, or why it is given up.
+	// Message says what the attempt waits for, or why it is given up. It stays after a live
+	// attempt that failed.
 	Message *string `json:"message,omitempty"`
 	// AttemptID names a live attempt: a UUID that is never used again. What the hosts
 	// report of the migration names it too.

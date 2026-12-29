@@ -367,7 +367,7 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		annotateMigrate(m, "1", nil)
 		Expect(expectMigration(m, computev1alpha1.ReasonPreparing, "").Mode).To(Equal(computev1alpha1.MigrationModeLive))
 		Expect(expectMigration(m, computev1alpha1.ReasonRolledBack, "no compatible target became Ready within "+prepareTimeout.String()).TargetTimedOut).To(BeTrue())
-		const why = "an earlier live attempt from this epoch failed"
+		why := "an earlier live attempt from this epoch failed: no compatible target became Ready within " + prepareTimeout.String()
 		// The range prepared for the other cell is not used again either.
 		st := expectMigration(m, computev1alpha1.ReasonPreparing, fmt.Sprintf("preparing epoch %d on a target host (offline, %s)", next+w+1, why))
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))

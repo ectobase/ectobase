@@ -283,16 +283,16 @@ func TestLiveEligibility(t *testing.T) {
 	// Explicit Live is Blocked with every reason; Auto goes Offline with
 	// them, or is Blocked with them when the class allows no Offline.
 	refusal, _ := LiveRefusal(sourceInstance(nil), nil, vols[:1], 1, time.Now())
-	if mode, _, blocked := ChooseMode(live, refusal, true, false, false); mode != "" || blocked != "Live was asked for, but "+refusal {
+	if mode, _, blocked := ChooseMode(live, refusal, true, "", false); mode != "" || blocked != "Live was asked for, but "+refusal {
 		t.Errorf("explicit Live: %q, blocked %q", mode, blocked)
 	}
-	if mode, reason, blocked := ChooseMode(auto, refusal, true, false, false); mode != offline || reason != "live refused: "+refusal || blocked != "" {
+	if mode, reason, blocked := ChooseMode(auto, refusal, true, "", false); mode != offline || reason != "live refused: "+refusal || blocked != "" {
 		t.Errorf("Auto, Offline allowed: %q (%q), blocked %q", mode, reason, blocked)
 	}
-	if mode, _, blocked := ChooseMode(auto, refusal, false, false, false); mode != "" || blocked != refusal+", and the class does not allow Offline" {
+	if mode, _, blocked := ChooseMode(auto, refusal, false, "", false); mode != "" || blocked != refusal+", and the class does not allow Offline" {
 		t.Errorf("Auto, no Offline: %q, blocked %q", mode, blocked)
 	}
-	if mode, _, blocked := ChooseMode(offline, refusal, true, false, false); mode != offline || blocked != "" {
+	if mode, _, blocked := ChooseMode(offline, refusal, true, "", false); mode != offline || blocked != "" {
 		t.Errorf("explicit Offline: %q, blocked %q", mode, blocked)
 	}
 }
@@ -300,13 +300,13 @@ func TestLiveEligibility(t *testing.T) {
 // TestChooseMode is the table of migration spec §2a.
 func TestChooseMode(t *testing.T) {
 	const refused = "host host-1 does not support live migration"
-	const failed = "an earlier live attempt from this epoch failed"
+	const failed = "an earlier live attempt from this epoch failed: the target is in another group"
 	for _, tt := range []struct {
 		name        string
 		requested   computev1alpha1.MigrationMode
 		liveRefusal string
 		offline     bool
-		fallBack    bool
+		fallBack    string
 		stopped     bool
 		want        computev1alpha1.MigrationMode
 		reason      string
@@ -317,11 +317,11 @@ func TestChooseMode(t *testing.T) {
 		{name: "Offline, allowed", requested: offline, liveRefusal: refused, offline: true, want: offline},
 		{name: "Offline, not allowed", requested: offline, blocked: "does not allow Offline"},
 		{name: "Auto, live possible", requested: auto, offline: true, want: live},
-		{name: "Auto, live possible but fell back", requested: auto, offline: true, fallBack: true, want: offline, reason: failed},
+		{name: "Auto, live possible but fell back", requested: auto, offline: true, fallBack: failed, want: offline, reason: failed},
 		{name: "Auto, live not possible", requested: auto, liveRefusal: refused, offline: true, want: offline, reason: "live refused: " + refused},
-		{name: "Auto, live not possible and fell back", requested: auto, liveRefusal: refused, offline: true, fallBack: true, want: offline, reason: "live refused: " + refused},
+		{name: "Auto, live not possible and fell back", requested: auto, liveRefusal: refused, offline: true, fallBack: failed, want: offline, reason: "live refused: " + refused},
 		{name: "Auto, nothing possible", requested: auto, liveRefusal: refused, blocked: refused + ", and the class does not allow Offline"},
-		{name: "Auto, fell back, no Offline", requested: auto, fallBack: true, blocked: failed + ", and the class does not allow Offline"},
+		{name: "Auto, fell back, no Offline", requested: auto, fallBack: failed, blocked: failed + ", and the class does not allow Offline"},
 		{name: "unknown", requested: "Teleport", offline: true, blocked: `unknown migration mode "Teleport"`},
 		{name: "Live, stopped", requested: live, offline: true, stopped: true, blocked: StoppedMessage},
 		{name: "Auto, stopped", requested: auto, offline: true, stopped: true, want: offline, reason: StoppedMessage},
@@ -336,22 +336,23 @@ func TestChooseMode(t *testing.T) {
 }
 
 func TestFallsBack(t *testing.T) {
+	const failed = "an earlier live attempt from this epoch failed"
 	for _, tt := range []struct {
 		name string
 		st   *computev1alpha1.MachineMigrationStatus
 		only bool // the class allows only Live
-		want bool
+		want string
 	}{
 		{name: "never migrated", st: nil},
 		{name: "one failed Migrate", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 1}},
-		{name: "two failed Migrates", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, want: true},
-		{name: "a target that timed out", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, want: true},
+		{name: "two failed Migrates", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2, Message: "another group"}, want: failed + ": another group"},
+		{name: "a target that timed out", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, want: failed},
 		{name: "a target that timed out, and no Offline", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, only: true},
-		{name: "two failed Migrates, and no Offline", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, only: true, want: true},
+		{name: "two failed Migrates, and no Offline", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, only: true, want: failed},
 		{name: "counted from an earlier epoch", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 1, LiveAttempts: 5, TargetTimedOut: true}},
 	} {
 		if got := FallsBack(tt.st, 2, !tt.only); got != tt.want {
-			t.Errorf("%s: %v", tt.name, got)
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
@@ -424,6 +425,11 @@ func TestStartAndEnd(t *testing.T) {
 	ended := End(st, later)
 	if !reflect.DeepEqual(*ended, computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 6 + runtimev1alpha1.DelegatedEpochs, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true, EndTime: &later}) {
 		t.Errorf("End = %+v", *ended)
+	}
+	// What comes next says why this one failed.
+	st.Message = "Migrate failed: another group"
+	if got := FallsBack(End(st, later), 2, true); !strings.HasSuffix(got, ": "+st.Message) {
+		t.Errorf("after a failed live attempt: %q, want its cause", got)
 	}
 	if computev1alpha1.MigrationActive(ended) {
 		t.Error("an ended attempt is not active")
