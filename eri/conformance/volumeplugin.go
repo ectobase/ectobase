@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -238,6 +239,71 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 				case got != first:
 					t.Fatalf("a repeated Unstage says %v, the first said %v", got, first)
 				}
+			}
+		}
+	})
+
+	t.Run("calls for different attachments come at the same time, and each is answered as if it were alone", func(t *testing.T) {
+		const disks = 8
+		c := client(t)
+		var reqs []*volumepluginv1alpha1.StageRequest
+		for i := range disks {
+			req := stageReq(t, newVolume(t), unique("att"), 1, []corev1alpha1.GrantMode{active, target}[i%2])
+			cleanup(t, tm, func(ctx context.Context) error {
+				_, err := c.Unstage(ctx, &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+				return err
+			})
+			reqs = append(reqs, req)
+		}
+		together := func(what string, call func(i int) error) {
+			t.Helper()
+			var wg sync.WaitGroup
+			errs := make([]error, disks)
+			for i := range disks {
+				wg.Go(func() { errs[i] = call(i) })
+			}
+			wg.Wait()
+			for _, err := range errs {
+				expectOK(t, err, what+", with others at the same time")
+			}
+		}
+
+		staged, paths := make([]*volumepluginv1alpha1.StageResponse, disks), map[string]bool{}
+		together("Stage", func(i int) (err error) { staged[i], err = c.Stage(t.Context(), reqs[i]); return err })
+		for i, req := range reqs {
+			again, err := c.Stage(t.Context(), req)
+			expectOK(t, err, "repeated Stage")
+			if staged[i].GetDevice().GetKind() == nil || !proto.Equal(staged[i], again) {
+				t.Fatalf("attachment %d of %d got another device than when it is asked for alone", i, disks)
+			}
+			if path := staged[i].GetDevice().GetBlockPath(); path != "" && paths[path] {
+				t.Fatalf("two attachments got the device %s", path)
+			} else {
+				paths[path] = true
+			}
+		}
+		together("Promote or a repeated Stage", func(i int) error {
+			if req := reqs[i]; req.GetMode() == target {
+				_, err := c.Promote(t.Context(), &volumepluginv1alpha1.PromoteRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch(), Host: req.GetHost()})
+				return err
+			}
+			_, err := c.Stage(t.Context(), reqs[i])
+			return err
+		})
+		const revision = 7
+		said := make([]*corev1alpha1.SignedStatement, disks)
+		together("Unstage", func(i int) error {
+			resp, err := c.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: reqs[i].GetAttachmentId(), VolumeId: reqs[i].GetVolumeId(), Epoch: reqs[i].GetEpoch(),
+				BindingRevision: revision, Host: reqs[i].GetHost()})
+			said[i] = resp.GetStatement()
+			return err
+		})
+		for i, req := range reqs {
+			if f.Statements == nil {
+				break
+			}
+			if st := stated.verified(t, req, revision, said[i], "with others at the same time"); st.GetOutcome() != flushed {
+				t.Fatalf("the statement of an Unstage with others at the same time says %v, want %v", st.GetOutcome(), flushed)
 			}
 		}
 	})

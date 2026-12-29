@@ -11,6 +11,8 @@ Package `ectobase.eri.volumeplugin.v1alpha1`, in [`volumeplugin.proto`](https://
 
 VolumePlugin makes a published volume a device of a host. It never fences. Its subject is the volume (`volume_id`), its epochs are those of the volume, and its holders are attachments.
 
+Calls for different attachments may come at the same time.
+
 **Credentials.** A [`StageRequest`](#stagerequest)'s connection.credential is secret (it is `debug_redact`). A VolumePlugin uses it to open the volume, and keeps it only as long as, and where, the staging needs it: it never persists it beyond that, never logs it, and never echoes it in an error or in a [`StageResponse`](#stageresponse), other than in a connection device, which passes the connection on as given. protobuf-go (v1.36) does not redact String() itself, so Go code must not log a [`StageRequest`](#stagerequest) as is.
 
 What a plugin records is of one boot of its host, and lasts as long: over a restart of the plugin, but not over one of the host. In a new boot it begins with empty records by itself, whatever it finds of an earlier one. It needs none: the name of a generation says of which boot it is ([`core.HostIncarnation`](core.md#hostincarnation)).

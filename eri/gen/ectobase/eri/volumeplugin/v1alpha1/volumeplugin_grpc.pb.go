@@ -35,6 +35,8 @@ const (
 // Its subject is the volume (volume_id), its epochs are those of the volume,
 // and its holders are attachments.
 //
+// Calls for different attachments may come at the same time.
+//
 // Credentials. A StageRequest's connection.credential is secret (it is
 // debug_redact). A VolumePlugin uses it to open the volume, and keeps it only
 // as long as, and where, the staging needs it: it never persists it beyond
@@ -168,6 +170,8 @@ func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, op
 // VolumePlugin makes a published volume a device of a host. It never fences.
 // Its subject is the volume (volume_id), its epochs are those of the volume,
 // and its holders are attachments.
+//
+// Calls for different attachments may come at the same time.
 //
 // Credentials. A StageRequest's connection.credential is secret (it is
 // debug_redact). A VolumePlugin uses it to open the volume, and keeps it only

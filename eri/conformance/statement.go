@@ -83,6 +83,12 @@ func (s stagedRows) said(t *testing.T, req *volumepluginv1alpha1.StageRequest, w
 	const revision = 7
 	signed, err := s.unstage(t, req, revision)
 	expectOK(t, err, "Unstage "+when)
+	return s.verified(t, req, revision, signed, when)
+}
+
+// verified is what signed, the answer to an Unstage of req's attachment, says.
+func (s stagedRows) verified(t *testing.T, req *volumepluginv1alpha1.StageRequest, revision int64, signed *corev1alpha1.SignedStatement, when string) *corev1alpha1.ReleaseStatement {
+	t.Helper()
 	st, err := statement.Verify(signed, s.f.Roots, time.Now(), statement.Holder{VolumeID: req.GetVolumeId(), AttachmentID: req.GetAttachmentId(),
 		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid(), Generation: req.GetHost().GetGeneration()})
 	expectOK(t, err, "verifying the statement of an Unstage "+when)
