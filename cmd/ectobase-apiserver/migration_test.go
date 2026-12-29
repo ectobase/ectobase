@@ -152,7 +152,7 @@ var _ = Describe("migration fields", func() {
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 		inst.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing, Subjects: &runtimev1alpha1.DelegatedSubjects{
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: inst.Spec.Delegation.UpToEpoch}}}},
 			Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v-root", Pool: "ssd", UpToEpoch: inst.Spec.Delegation.UpToEpoch}}}}
 		Expect(k8sClient.Status().Update(ctx, inst)).To(Succeed())
 		report := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().

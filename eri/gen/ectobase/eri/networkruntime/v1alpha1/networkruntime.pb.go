@@ -29,7 +29,7 @@ type DelegateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// subject is the interface.
 	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
-	// delegation is the range, in epochs of the Machine.
+	// delegation is the range, in epochs of the interface.
 	Delegation    *v1alpha1.Delegation `protobuf:"bytes,2,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -121,7 +121,7 @@ type CommitRequest struct {
 	AttachmentId string `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	// subject is the interface.
 	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	// epoch is the Machine's epoch.
+	// epoch is the interface's epoch.
 	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// mode is how the attachment holds the interface.
 	Mode v1alpha1.GrantMode `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
@@ -269,7 +269,7 @@ type WithdrawRequest struct {
 	AttachmentId string `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	// subject is the interface.
 	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	// epoch is the Machine's epoch.
+	// epoch is the interface's epoch.
 	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// delegation is set on a cell's call only (core.Delegation).
 	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,4,opt,name=delegation,proto3" json:"delegation,omitempty"`
@@ -391,7 +391,7 @@ type PromoteRequest struct {
 	AttachmentId string `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	// subject is the interface.
 	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	// epoch is the Machine's epoch.
+	// epoch is the interface's epoch.
 	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// delegation is required: only a cell holds a subject (core.Delegation).
 	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,4,opt,name=delegation,proto3" json:"delegation,omitempty"`
@@ -497,7 +497,7 @@ type FenceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// subject is the interface.
 	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
-	// up_to_epoch is the last epoch of the Machine that is cut off.
+	// up_to_epoch is the last epoch of the interface that is cut off.
 	UpToEpoch int64 `protobuf:"varint,2,opt,name=up_to_epoch,json=upToEpoch,proto3" json:"up_to_epoch,omitempty"`
 	// reason is that of the Fence (HostLost, CellLost, Manual or ReleaseUnsure),
 	// for people to read.

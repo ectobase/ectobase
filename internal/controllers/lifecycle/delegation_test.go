@@ -102,8 +102,7 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 				g.Expect(f.Spec.DelegatedUpToEpoch).To(Equal(1 + w))
 				g.Expect(f.Spec.AssignmentRef).To(Equal(&runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: a.UID}))
-				g.Expect(f.Spec.Network.UpToEpoch).To(Equal(1 + w))
-				g.Expect(f.Spec.Network.Plugins).To(Equal([]runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []string{"eth0"}}}))
+				g.Expect(f.Spec.Network.Plugins).To(Equal([]runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1 + w}}}}))
 				g.Expect(f.Spec.Volumes).To(Equal([]runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 1 + w}}))
 				g.Expect(f.Spec.Enforcers).To(ConsistOf("dnet", poolEnforcer))
 				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
@@ -359,8 +358,8 @@ var _ = Describe("a delegated Machine", func() {
 				Spec: runtimev1alpha1.FenceSpec{
 					MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonManual,
 					DelegatedUpToEpoch: 1 + w, BurnedUpToEpoch: 5000, AssignmentRef: &assignment,
-					Network: &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 5000, Interfaces: []string{"eth0"},
-						Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []string{"eth0"}}}},
+					Network: &runtimev1alpha1.FenceNetwork{MachineUID: m.UID,
+						Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 5000}}}}},
 					Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 7000}},
 					Enforcers: []string{"dnet", poolEnforcer},
 				},

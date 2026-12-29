@@ -25,6 +25,10 @@ type MachineStatusApplyConfiguration struct {
 	// DelegatedUpToEpoch is the last epoch of the range that the cell got with the
 	// assignment: epoch+1000. It never goes down, and the next assignment begins above it.
 	DelegatedUpToEpoch *int64 `json:"delegatedUpToEpoch,omitempty"`
+	// InterfacesUpToEpoch is the end of the last range of epochs that an interface got which
+	// was added after the assignment was made. The others have the Machine's epochs. It never
+	// goes down, and the next assignment, and the next such interface, begins above it.
+	InterfacesUpToEpoch *int64 `json:"interfacesUpToEpoch,omitempty"`
 	// ExecutionEpoch is the epoch at which the VM runs, as its cell reported it last.
 	// Nothing is decided by it.
 	ExecutionEpoch *int64 `json:"executionEpoch,omitempty"`
@@ -87,6 +91,14 @@ func (b *MachineStatusApplyConfiguration) WithEpoch(value int64) *MachineStatusA
 // If called multiple times, the DelegatedUpToEpoch field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithDelegatedUpToEpoch(value int64) *MachineStatusApplyConfiguration {
 	b.DelegatedUpToEpoch = &value
+	return b
+}
+
+// WithInterfacesUpToEpoch sets the InterfacesUpToEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the InterfacesUpToEpoch field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithInterfacesUpToEpoch(value int64) *MachineStatusApplyConfiguration {
+	b.InterfacesUpToEpoch = &value
 	return b
 }
 

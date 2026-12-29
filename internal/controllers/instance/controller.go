@@ -55,6 +55,11 @@ const epochRetry = time.Second
 // from removing it: an apply removes what its manager owned and left out.
 const EpochFieldManager = "ectobase-instance-controller-epoch"
 
+// InterfaceEpochFieldManager is the field manager under which the instance controller takes
+// a range of epochs for an interface that is added later (status.interfacesUpToEpoch). It
+// has that field alone, so no other apply takes it back.
+const InterfaceEpochFieldManager = "ectobase-instance-controller-interface-epoch"
+
 // Reconciler expands a Machine into its MachineInstance and grants for the
 // current epoch. It writes only the fields it owns, so fields written by
 // other controllers (e.g. the scheduler's cellRef) are never touched.

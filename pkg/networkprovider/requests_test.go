@@ -126,7 +126,10 @@ func TestFenceRequests(t *testing.T) {
 		Epoch:  2,
 		Reason: runtimev1alpha1.FenceReasonHostLost,
 		Network: &runtimev1alpha1.FenceNetwork{
-			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
+			MachineUID: "m-web",
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{
+				{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 3}, {Name: "eth1", UpToEpoch: 1007}}}, // eth1 was added later
+				{Plugin: "sriov", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth2", UpToEpoch: 3}}}},
 		},
 	}}
 	fences := FenceRequests(f, "evpn")
@@ -136,11 +139,18 @@ func TestFenceRequests(t *testing.T) {
 	for i, iface := range []string{"eth0", "eth1"} {
 		want := &networkruntimev1alpha1.FenceRequest{
 			Subject:   &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface},
-			UpToEpoch: 3,
+			UpToEpoch: []int64{3, 1007}[i],
 			Reason:    "HostLost",
 		}
 		if !proto.Equal(fences[i], want) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)
+		}
+	}
+	// Central's ends the range of each, which is its own.
+	f.Spec.DelegatedUpToEpoch, f.Spec.AssignmentRef = 3, &runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "a"}
+	for i, r := range FenceRequests(f, "evpn") {
+		if want := []int64{3, 1007}[i]; r.GetUpToEpoch() != want || r.GetEndsDelegation().GetUpToEpoch() != want || r.GetEndsDelegation().GetAssignmentUid() != "a" {
+			t.Errorf("FenceRequests[%d] = %v, want it to end the range up to %d", i, r, want)
 		}
 	}
 	f.Spec.Network = nil
@@ -149,14 +159,13 @@ func TestFenceRequests(t *testing.T) {
 	}
 }
 
-// TestFenceRequestsOfAPlugin: a Fence that names each plugin's interfaces has
-// a plugin fence its own only; one without them has it fence them all.
+// TestFenceRequestsOfAPlugin: a plugin fences its own interfaces only.
 func TestFenceRequestsOfAPlugin(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
 		Reason: runtimev1alpha1.FenceReasonManual,
 		Network: &runtimev1alpha1.FenceNetwork{
-			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}, {Plugin: "sriov", Interfaces: []string{"eth1"}}},
+			MachineUID: "m-web",
+			Plugins:    []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 3}}}, {Plugin: "sriov", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth1", UpToEpoch: 3}}}},
 		},
 	}}
 	interfaces := func(plugin string) []string {

@@ -23,7 +23,7 @@ func validFence() *Fence {
 			MachineRef: MachineReference{Name: "web", UID: "m-uid"},
 			Epoch:      1,
 			Reason:     FenceReasonHostLost,
-			Network:    &FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+			Network:    &FenceNetwork{MachineUID: "m-uid", Plugins: []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}},
 			Volumes:    []FenceVolume{{VolumeUID: "v-uid", UpToEpoch: 3, Pool: "vpool-a"}},
 			Enforcers:  []string{"evpn", "volumepool/vpool-a"},
 		},
@@ -91,17 +91,10 @@ func TestValidateFence(t *testing.T) {
 		},
 		{name: "a cell's word without its uid", mutate: func(f *Fence) { f.Status.Cells = []FenceCellStatus{{Name: "a", ObservedGeneration: 1}} }, wantErr: "status.cells[0]: Required"},
 		{
-			name: "interfaces by plugin",
+			name: "two interfaces at different epochs",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}, {Name: "eth9", UpToEpoch: 1003}}}}
 			},
-		},
-		{
-			name: "a plugin fencing an interface the Fence does not list",
-			mutate: func(f *Fence) {
-				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth9"}}}
-			},
-			wantErr: "spec.network.plugins[0].interfaces[1]: Invalid value",
 		},
 		{
 			// A class change between epochs: a burned target's grant of one
@@ -109,25 +102,30 @@ func TestValidateFence(t *testing.T) {
 			name: "an interface of two plugins",
 			mutate: func(f *Fence) {
 				f.Spec.Enforcers = append(f.Spec.Enforcers, "sriov")
-				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}, {Plugin: "sriov", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}}}, {Plugin: "sriov", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}
 			},
 		},
 		{
 			name: "an interface twice in one plugin",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}, {Name: "eth0", UpToEpoch: 1}}}}
 			},
-			wantErr: "spec.network.plugins[0].interfaces[1]: Duplicate value",
+			wantErr: "spec.network.plugins[0].interfaces[1].name: Duplicate value",
 		},
 		{
 			name:    "an interface of no plugin",
 			mutate:  func(f *Fence) { f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "evpn"}} },
-			wantErr: "spec.network.plugins: Invalid value",
+			wantErr: "spec.network.plugins[0].interfaces: Required value",
+		},
+		{
+			name:    "a network without its plugins",
+			mutate:  func(f *Fence) { f.Spec.Network.Plugins = nil },
+			wantErr: "spec.network.plugins: Required value",
 		},
 		{
 			name: "a plugin that is no enforcer",
 			mutate: func(f *Fence) {
-				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "sriov", Interfaces: []string{"eth0"}}}
+				f.Spec.Network.Plugins = []FenceNetworkPlugin{{Plugin: "sriov", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}
 			},
 			wantErr: "spec.network.plugins[0].plugin: Invalid value",
 		},
@@ -143,7 +141,7 @@ func TestValidateFence(t *testing.T) {
 		},
 		{
 			name:    "epoch zero",
-			mutate:  func(f *Fence) { f.Spec.Epoch = 0; f.Spec.Network.UpToEpoch = 0 },
+			mutate:  func(f *Fence) { f.Spec.Epoch = 0; f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 0 },
 			wantErr: "spec.epoch: Invalid value",
 		},
 		{name: "a migration: its source lets go itself", mutate: func(f *Fence) { f.Spec.Reason = "Migration" }, wantErr: "spec.reason: Unsupported"},
@@ -159,22 +157,13 @@ func TestValidateFence(t *testing.T) {
 		},
 		{
 			name:   "network fenced above the epoch, up to a burned target's",
-			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 2 },
+			mutate: func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 2 },
 		},
 		{
 			name:   "network fenced below the burned epochs' bound",
-			mutate: func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 3 },
+			mutate: func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.BurnedUpToEpoch = 2, 3 },
 		},
-		{
-			name:    "network fenced above the epoch without burned epochs",
-			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch = 2 },
-			wantErr: "spec.network.upToEpoch: Invalid value",
-		},
-		{
-			name:    "network fenced above the burned epochs",
-			mutate:  func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 3, 2 },
-			wantErr: "spec.network.upToEpoch: Invalid value",
-		},
+
 		{
 			name:    "burned epochs not above the epoch",
 			mutate:  func(f *Fence) { f.Spec.BurnedUpToEpoch = 1 },
@@ -183,7 +172,7 @@ func TestValidateFence(t *testing.T) {
 		{
 			name:    "network fenced below the epoch",
 			mutate:  func(f *Fence) { f.Spec.Epoch = 2; f.Name = "web.e2.m-uid" },
-			wantErr: "spec.network.upToEpoch: Invalid value",
+			wantErr: "spec.network.plugins[0].interfaces[0].upToEpoch: Invalid value",
 		},
 		{
 			name:    "a volume without its pool's enforcer",
@@ -196,17 +185,12 @@ func TestValidateFence(t *testing.T) {
 				f.Spec.Enforcers = []string{"volumepool/vpool-a"}
 				f.Status.Enforcers = f.Status.Enforcers[1:]
 			},
-			wantErr: "spec.network: Invalid value",
+			wantErr: "spec.network.plugins[0].plugin: Invalid value",
 		},
 		{
 			name:    "an empty interface",
-			mutate:  func(f *Fence) { f.Spec.Network.Interfaces = append(f.Spec.Network.Interfaces, "") },
-			wantErr: "spec.network.interfaces[1]: Required value",
-		},
-		{
-			name:    "an interface twice",
-			mutate:  func(f *Fence) { f.Spec.Network.Interfaces = append(f.Spec.Network.Interfaces, "eth0") },
-			wantErr: "spec.network.interfaces[1]: Duplicate value",
+			mutate:  func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].Name = "" },
+			wantErr: "spec.network.plugins[0].interfaces[0].name: Required value",
 		},
 		{
 			name:    "named after another machine",

@@ -630,6 +630,46 @@ func TestValidateMachineUpdateKeepsTheAttemptID(t *testing.T) {
 	}
 }
 
+// TestValidateInterfaceEpochs: an interface that comes later gets a range above every epoch
+// used, and the next assignment is above that range.
+func TestValidateInterfaceEpochs(t *testing.T) {
+	st := func(epoch, upTo int64, change ...func(*MachineStatus)) MachineStatus {
+		s := MachineStatus{Epoch: epoch, DelegatedUpToEpoch: epoch + 1000, InterfacesUpToEpoch: upTo}
+		for _, c := range change {
+			c(&s)
+		}
+		return s
+	}
+	tried := func(s *MachineStatus) { s.Migration = &MachineMigrationStatus{LastAttemptEpoch: 2003} }
+	moves := func(s *MachineStatus) {
+		s.Migration = &MachineMigrationStatus{TargetEpoch: 1002, LastAttemptEpoch: 1002, SourceEpoch: 1, Trigger: MigrationTriggerManual, Mode: MigrationModeOffline, Phase: MigrationPhasePreparing}
+	}
+	const interfaces = "status.interfacesUpToEpoch: "
+	for _, tt := range []struct {
+		name     string
+		old, new MachineStatus
+		wantErr  string
+	}{
+		{name: "the first", old: st(1, 0), new: st(1, 2002)},
+		{name: "the next one", old: st(1, 2002), new: st(1, 3003)},
+		{name: "one that begins in the Machine's range", old: st(1, 0), new: st(1, 2001), wantErr: interfaces + "Invalid value"},
+		{name: "one that begins in the range before", old: st(1, 2002), new: st(1, 3002), wantErr: interfaces + "Invalid value"},
+		{name: "one that begins below an attempt to move", old: st(1, 0, tried), new: st(1, 3003, tried), wantErr: interfaces + "Invalid value"},
+		{name: "one above that", old: st(1, 0, tried), new: st(1, 3004, tried)},
+		{name: "during a move", old: st(1, 0, moves), new: st(1, 2003, moves), wantErr: interfaces + "Forbidden"},
+		{name: "dropped", old: st(1, 2002), new: st(1, 0), wantErr: interfaces + "Invalid value"},
+		{name: "the next assignment", old: st(1, 2002), new: st(2003, 2002)},
+		{name: "the next assignment, in it", old: st(1, 2002), new: st(2002, 2002), wantErr: "status.epoch: Invalid value"},
+		{name: "with the next assignment", old: st(1, 0), new: st(1002, 3003), wantErr: interfaces + "Forbidden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status, m.Status = tt.old, tt.new
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
 // TestValidateMachineDelegation: every epoch a cell may have used is below
 // the next one central hands out, whatever order the writes take.
 func TestValidateMachineDelegation(t *testing.T) {

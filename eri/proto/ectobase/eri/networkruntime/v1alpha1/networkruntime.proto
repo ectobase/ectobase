@@ -9,8 +9,9 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 
 // NetworkRuntime connects the interfaces of machines to a network at the
 // provider's backend, and fences there. Its subject is one interface of a
-// Machine (core.NetworkSubject), its epochs are those of the Machine, and its
-// holders are attachments.
+// Machine (core.NetworkSubject), its epochs are those of the interface, and its
+// holders are attachments. Two interfaces of one Machine can be at different
+// epochs.
 service NetworkRuntime {
   // Delegate gives a cell a range of the subject's epochs (core.Delegation).
   // Central alone calls it, before it hands the cell the grant, and it is
@@ -57,7 +58,7 @@ service NetworkRuntime {
 message DelegateRequest {
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
-  // delegation is the range, in epochs of the Machine.
+  // delegation is the range, in epochs of the interface.
   ectobase.eri.core.v1alpha1.Delegation delegation = 2;
 }
 message DelegateResponse {}
@@ -70,7 +71,7 @@ message CommitRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
   // mode is how the attachment holds the interface.
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
@@ -94,7 +95,7 @@ message WithdrawRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
   // delegation is set on a cell's call only (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 4;
@@ -113,7 +114,7 @@ message PromoteRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
   // delegation is required: only a cell holds a subject (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 4;
@@ -127,7 +128,7 @@ message FenceRequest {
   reserved "host_addresses", "lost_hosts", "cell_lost";
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
-  // up_to_epoch is the last epoch of the Machine that is cut off.
+  // up_to_epoch is the last epoch of the interface that is cut off.
   int64 up_to_epoch = 2;
   // reason is that of the Fence (HostLost, CellLost, Manual or ReleaseUnsure),
   // for people to read.

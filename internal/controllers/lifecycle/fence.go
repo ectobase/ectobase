@@ -6,7 +6,6 @@ package lifecycle
 import (
 	"fmt"
 	"net/netip"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,8 +40,8 @@ type HostCut struct {
 
 // Covers reports whether f cut grant off at its backend, so that a Complete f
 // stands in for the release its cell can no longer confirm:
-//   - a NetworkAttachment of f's Machine, of an interface f lists, at an epoch
-//     up to f's network upToEpoch
+//   - a NetworkAttachment of f's Machine, of an interface f lists for the grant's
+//     plugin, at an epoch up to that entry's upToEpoch
 //   - a VolumeAttachment of f's Machine whose volume f lists in the grant's
 //     own pool (its volume-uid and volume-pool labels), at a volume epoch
 //     (spec.epoch) up to that entry's upToEpoch
@@ -56,7 +55,7 @@ func Covers(f *runtimev1alpha1.Fence, grant client.Object) bool {
 	switch g := grant.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
 		n := f.Spec.Network
-		return n != nil && g.Spec.Epoch <= n.UpToEpoch && slices.Contains(n.Interfaces, g.Spec.Interface)
+		return n != nil && n.CutsOff(g.Spec.PluginName(), g.Spec.Interface, g.Spec.Epoch)
 	case *runtimev1alpha1.VolumeAttachment:
 		uid := g.Labels[storagev1alpha1.LabelVolumeUID]
 		if uid == "" {

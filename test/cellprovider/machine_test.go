@@ -258,7 +258,7 @@ type execution struct {
 func (m *machine) record(k int64) *runtimev1alpha1.InstanceExecution {
 	return &runtimev1alpha1.InstanceExecution{Epoch: machGen + k, Subjects: &runtimev1alpha1.DelegatedSubjects{
 		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: types.UID(m.volume), Pool: m.b.pool, UpToEpoch: diskGen + k}},
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: m.b.plugin, Interfaces: []string{"eth0"}}}}}
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: m.b.plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: machGen + k}}}}}}
 }
 
 // run has m's cell begin epoch k, with its grants.
@@ -423,7 +423,7 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 		Finalizers: []string{lifecycle.FinalizerRelease}},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: e.asg.Spec.MachineRef, Epoch: machGen + e.k, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: h.Status.Addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(e.assignment)},
-			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), UpToEpoch: machGen + e.k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
+			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()},
 
 			HostExclusionRequired: true}}

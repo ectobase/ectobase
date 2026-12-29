@@ -132,7 +132,7 @@ func networkSubject(inst *runtimev1alpha1.MachineInstance, iface string) *corev1
 }
 
 // AttachRequest plumbs inst's interface iface through its grant copy na, in
-// the instance's mode (see InstanceGrantMode) at the instance's epoch,
+// the instance's mode (see InstanceGrantMode) at the grant's epoch,
 // accepting the given device kinds. It has the CPU of inst's class, as CreateMachineRequest does.
 func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment, kinds []corev1alpha1.DeviceKind) (*networkpluginv1alpha1.AttachRequest, error) {
 	id, err := attachmentID(na)
@@ -142,7 +142,7 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 	return &networkpluginv1alpha1.AttachRequest{
 		AttachmentId:        id,
 		Subject:             networkSubject(inst, iface),
-		Epoch:               inst.Spec.Epoch,
+		Epoch:               na.Spec.Epoch,
 		Mode:                InstanceGrantMode(inst),
 		Context:             bytes.Clone(na.Status.Context),
 		AcceptedDeviceKinds: slices.Clone(kinds),
@@ -163,11 +163,11 @@ func CheckBinding(iface string, attached *networkpluginv1alpha1.AttachResponse) 
 
 // BindingStatus returns the apply of the network grant copy na's
 // status.binding, guarded by its UID: the binding Attach answered for it, at
-// epoch (network-provider spec §3), empty when the provider needs none. The
+// its epoch (network-provider spec §3), empty when the provider needs none. The
 // network provider commits the grant with it. It is nil when na shows exactly that binding. A binding
-// at epoch that differs is never overwritten: see Rebound.
-func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
-	want := runtimev1alpha1.NetworkBinding{Data: attached.GetBinding(), Epoch: epoch}
+// at that epoch that differs is never overwritten: see Rebound.
+func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse) *runtimeac.NetworkAttachmentApplyConfiguration {
+	want := runtimev1alpha1.NetworkBinding{Data: attached.GetBinding(), Epoch: na.Spec.Epoch}
 	if b := na.Status.Binding; b != nil && equality.Semantic.DeepEqual(*b, want) {
 		return nil
 	}
@@ -184,7 +184,7 @@ func DetachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 	if err != nil {
 		return nil, err
 	}
-	return &networkpluginv1alpha1.DetachRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+	return &networkpluginv1alpha1.DetachRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: na.Spec.Epoch}, nil
 }
 
 // DeleteMachineRequest releases inst's machine.
@@ -347,17 +347,16 @@ func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string
 	if err != nil {
 		return nil, err
 	}
-	return &networkpluginv1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: inst.Spec.Epoch}, nil
+	return &networkpluginv1alpha1.PromoteRequest{AttachmentId: id, Subject: networkSubject(inst, iface), Epoch: na.Spec.Epoch}, nil
 }
 
-// Rebound reports, for the network grant copy na of an instance at epoch,
-// how the host's Attach answer contradicts the binding na shows at that
-// epoch: "" when it does not (no binding, one of another epoch, or the same
+// Rebound reports, for the network grant copy na, how the host's Attach
+// answer contradicts the binding na shows at its epoch: "" when it does not (no binding, one of another epoch, or the same
 // bytes). A binding belongs to its attachment (AttachResponse.binding): the
 // backend keeps the one it committed, so the instance must move on to a new
 // epoch (see BindingChangedRequest).
-func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) string {
-	b := na.Status.Binding
+func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse) string {
+	b, epoch := na.Status.Binding, na.Spec.Epoch
 	if b == nil || b.Epoch != epoch || bytes.Equal(b.Data, attached.GetBinding()) {
 		return ""
 	}

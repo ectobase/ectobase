@@ -171,8 +171,8 @@ known name with other content, and remember holders that have ended, also across
 
 Two more rules:
 
-- **What is counted by which epoch.** An interface is known by the Machine's UID and the interface's name, at
-  the epoch of the Machine. A volume is known by its own UID, at an
+- **What is counted by which epoch.** An interface is known by the Machine's UID and the interface's name, at an
+  epoch of its own: that of the Machine, or a higher one if it was added later. A volume is known by its own UID, at an
   [epoch of its own](https://github.com/ectobase/ectobase/blob/main/internal/controllers/instance/allocate.go), as
   it can outlive a Machine. Never compare the epochs of two Machines to order access to a disk.
   `Unfence` must never bring an ended holder back.

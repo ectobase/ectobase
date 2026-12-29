@@ -262,9 +262,10 @@ func TestInstanceRoleUpdate(t *testing.T) {
 	wantErrs(t, other.ValidateUpdate(context.Background(), validTarget()), "spec.migration.receiveAttemptID: Invalid")
 }
 
-// subjects is a record of volume v1 at v1Epoch, and of eth0.
+// subjects is a record of volume v1 at v1Epoch, and of eth0, whose epoch is four higher.
 func subjects(v1Epoch int64) *DelegatedSubjects {
-	return &DelegatedSubjects{Volumes: []FenceVolume{{VolumeUID: "v1", UpToEpoch: v1Epoch, Pool: "ceph"}}, Plugins: []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}
+	return &DelegatedSubjects{Volumes: []FenceVolume{{VolumeUID: "v1", UpToEpoch: v1Epoch, Pool: "ceph"}},
+		Plugins: []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: v1Epoch + 4}}}}}
 }
 
 func withVolume(s *DelegatedSubjects, uid types.UID, epoch int64) *DelegatedSubjects {
@@ -313,15 +314,18 @@ func TestSubjectRecord(t *testing.T) {
 		{"central's record on a copy", validCopy, func(i *MachineInstance) {
 			i.Status.Delegation = &InstanceDelegationStatus{Phase: DelegationPhaseRevoking, RevokeReason: FenceReasonManual, Subjects: subjects(1003)}
 		}, []string{central + ": Forbidden", "status.delegation.revokeReason: Forbidden"}},
-		{"a volume without its range", validRecorded, func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(3) }, []string{central + ".volumes[0].upToEpoch: Invalid"}},
+		{"a volume without its range", validRecorded, func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(3) }, []string{central + ".volumes[0].upToEpoch: Invalid", central + ".plugins[0].interfaces[0].upToEpoch: Invalid"}},
+		{"an interface with a range of its own", validRecorded, func(i *MachineInstance) {
+			i.Status.Delegation.Subjects.Plugins[0].Interfaces = append(i.Status.Delegation.Subjects.Plugins[0].Interfaces, FenceInterface{Name: "eth1", UpToEpoch: 2014})
+		}, nil},
 		{"a volume without its offset", validCopy, func(i *MachineInstance) { i.Status.Execution.Subjects = subjects(3) }, []string{cell + ".volumes[0].upToEpoch: Invalid"}},
 		{"a volume twice", validRecorded, func(i *MachineInstance) { withVolume(i.Status.Delegation.Subjects, "v1", 1009) }, []string{central + ".volumes[1].volumeUID: Duplicate"}},
 		{"a volume without UID or pool", validRecorded, func(i *MachineInstance) {
 			i.Status.Delegation.Subjects.Volumes[0] = FenceVolume{UpToEpoch: 1003}
 		}, []string{central + ".volumes[0].volumeUID: Required", central + ".volumes[0].pool: Invalid"}},
 		{"an interface of two plugins", validRecorded, func(i *MachineInstance) {
-			i.Status.Delegation.Subjects.Plugins = append(i.Status.Delegation.Subjects.Plugins, FenceNetworkPlugin{Plugin: "bridge", Interfaces: []string{"eth0"}})
-		}, []string{central + ".plugins[1].interfaces[0]: Duplicate"}},
+			i.Status.Delegation.Subjects.Plugins = append(i.Status.Delegation.Subjects.Plugins, FenceNetworkPlugin{Plugin: "bridge", Interfaces: []FenceInterface{{Name: "eth0", UpToEpoch: 1007}}})
+		}, []string{central + ".plugins[1].interfaces[0].name: Duplicate"}},
 		{"a plugin twice, without an interface", validRecorded, func(i *MachineInstance) {
 			i.Status.Delegation.Subjects.Plugins = append(i.Status.Delegation.Subjects.Plugins, FenceNetworkPlugin{Plugin: "evpn"})
 		}, []string{central + ".plugins[1].plugin: Duplicate", central + ".plugins[1].interfaces: Required"}},
@@ -436,7 +440,7 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	}
 	added := func(i *MachineInstance) { withVolume(i.Status.Delegation.Subjects, "v2", 1050) }
 	nic := func(i *MachineInstance) {
-		i.Status.Delegation.Subjects.Plugins[0].Interfaces = []string{"eth0", "eth1"}
+		i.Status.Delegation.Subjects.Plugins[0].Interfaces = []FenceInterface{{Name: "eth0", UpToEpoch: 1007}, {Name: "eth1", UpToEpoch: 2008}}
 	}
 	released := func(i *MachineInstance) { i.Status.Delegation.Subjects.Volumes = nil }
 	newRange := func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(2004) }
@@ -572,7 +576,7 @@ func TestFenceOfARecord(t *testing.T) {
 	fence := func(epoch int64, s *DelegatedSubjects, reason FenceReason) *Fence {
 		f := validFence()
 		f.Name, f.Spec.Epoch, f.Spec.Reason, f.Spec.Volumes = FenceName(f.Spec.MachineRef, epoch), epoch, reason, s.Volumes
-		f.Spec.Network.UpToEpoch, f.Spec.Network.Plugins, f.Spec.Network.Interfaces = epoch, s.Plugins, s.Plugins[0].Interfaces
+		f.Spec.Network.Plugins = s.DeepCopy().Plugins
 		f.Spec.Enforcers = []string{s.Plugins[0].Plugin, volumePoolEnforcerPrefix + s.Volumes[0].Pool}
 		f.Spec.AssignmentRef = &AssignmentReference{Name: "web.e7", UID: "a-uid"}
 		return f
@@ -581,13 +585,13 @@ func TestFenceOfARecord(t *testing.T) {
 	wantErrs(t, fence(10, copied.Status.Execution.Subjects, FenceReasonHostLost).Validate(context.Background()))
 	central := func() *Fence {
 		f := fence(7, validRecorded().Status.Delegation.Subjects, FenceReasonManual)
-		f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch = 1007, 1007
+		f.Spec.DelegatedUpToEpoch, f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 1007, 1007
 		return f
 	}
 	wantErrs(t, central().Validate(context.Background()))
 	// An operator's, up to the ends a backend named (contract note, 10).
 	f := central()
-	f.Spec.BurnedUpToEpoch, f.Spec.Network.UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1409, 1409, 1405
+	f.Spec.BurnedUpToEpoch, f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1409, 1409, 1405
 	wantErrs(t, f.Validate(context.Background()))
 }
 
@@ -711,18 +715,19 @@ func TestGrantDelegation(t *testing.T) {
 }
 
 func TestFenceDelegation(t *testing.T) {
+	const network = "spec.network.plugins[0].interfaces[0].upToEpoch"
 	// central's Fence of the assignment web.e1, whose volume grant is at 3.
 	central := func() *Fence {
 		f := validFence()
 		f.Spec.Reason, f.Spec.DelegatedUpToEpoch = FenceReasonCellLost, 1001
 		f.Spec.AssignmentRef = &AssignmentReference{Name: "web.e1", UID: "a-uid"}
-		f.Spec.Network.UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1001, 1003
+		f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1001, 1003
 		return f
 	}
 	// a cell's of the execution web.e10
 	cell := func() *Fence {
 		f := validFence()
-		f.Name, f.Spec.Epoch, f.Spec.Network.UpToEpoch, f.Spec.Volumes[0].UpToEpoch = "web.e10.m-uid", 10, 10, 8
+		f.Name, f.Spec.Epoch, f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.Volumes[0].UpToEpoch = "web.e10.m-uid", 10, 10, 8
 		f.Spec.AssignmentRef = &AssignmentReference{Name: "web.e7", UID: "a-uid"}
 		return f
 	}
@@ -737,15 +742,17 @@ func TestFenceDelegation(t *testing.T) {
 		{"central's, for a move", central, func(f *Fence) { f.Spec.Reason = "Migration" }, []string{"spec.reason: Unsupported", "spec.reason: Unsupported"}},
 		{"central's, for a lost host", central, func(f *Fence) { f.Spec.Reason = FenceReasonHostLost }, []string{"spec.reason: Unsupported"}},
 		{"central's, for a dead VM", central, func(f *Fence) { f.Spec.Reason = "Terminated" }, []string{"spec.reason: Unsupported", "spec.reason: Unsupported"}},
-		{"a range one short", central, func(f *Fence) { f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch = 1000, 1000 }, []string{"spec.delegatedUpToEpoch: Invalid"}},
-		{"a network short of the range", central, func(f *Fence) { f.Spec.Network.UpToEpoch = 1000 }, []string{"spec.network.upToEpoch: Invalid"}},
-		{"a network above the range", central, func(f *Fence) { f.Spec.Network.UpToEpoch = 1002 }, []string{"spec.network.upToEpoch: Invalid"}},
-		{"a network up to a burned epoch above the range", central, func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 1002, 1002 }, nil},
+		{"a range one short", central, func(f *Fence) {
+			f.Spec.DelegatedUpToEpoch, f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 1000, 1000
+		}, []string{"spec.delegatedUpToEpoch: Invalid"}},
+		{"a network short of the range", central, func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 1000 }, []string{network + ": Invalid"}},
+		{"an interface with a range of its own above it", central, func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 2002 }, nil},
+		{"an interface up to a burned epoch above the range", central, func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.BurnedUpToEpoch = 1002, 1002 }, nil},
 		{"a volume without its range", central, func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 3 }, []string{"spec.volumes[0].upToEpoch: Invalid"}},
 		{"central's, without the assignment", central, func(f *Fence) { f.Spec.AssignmentRef = nil }, []string{"spec.assignmentRef: Required"}},
 		{"central's, of another assignment", central, func(f *Fence) { f.Spec.AssignmentRef.Name = "web.e2" }, []string{"spec.assignmentRef.name: Invalid"}},
 		{"central's, without its range", central, func(f *Fence) {
-			f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch, f.Spec.Reason = 0, 1, FenceReasonHostLost
+			f.Spec.DelegatedUpToEpoch, f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch, f.Spec.Reason = 0, 1, FenceReasonHostLost
 		}, []string{"spec.assignmentRef.name: Invalid"}},
 		{"a cell's", cell, func(*Fence) {}, nil},
 		{"a cell's, for a drain", cell, func(f *Fence) { f.Spec.Reason = "Migration" }, []string{"spec.reason: Unsupported", "spec.reason: Unsupported"}},
@@ -754,9 +761,10 @@ func TestFenceDelegation(t *testing.T) {
 		{"central's, of a host that did not know of a write", central, func(f *Fence) { f.Spec.Reason = FenceReasonReleaseUnsure }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, for a lost cell", cell, func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, manual", cell, func(f *Fence) { f.Spec.Reason = FenceReasonManual }, []string{"spec.reason: Unsupported"}},
-		{"a cell's, above its execution", cell, func(f *Fence) { f.Spec.Network.UpToEpoch = 11 }, []string{"spec.network.upToEpoch: Invalid"}},
+		{"a cell's, of an interface with a range of its own", cell, func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 1017 }, nil},
+		{"a cell's, below its execution", cell, func(f *Fence) { f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 9 }, []string{network + ": Invalid"}},
 		{"a cell's, with burned epochs", cell, func(f *Fence) { f.Spec.BurnedUpToEpoch = 11 }, []string{"spec.burnedUpToEpoch: Forbidden"}},
-		{"a cell's, of a whole range", cell, func(f *Fence) { f.Spec.DelegatedUpToEpoch = 1010 }, []string{"spec.assignmentRef.name: Invalid", "spec.reason: Unsupported", "spec.volumes[0].upToEpoch: Invalid", "spec.network.upToEpoch: Invalid"}},
+		{"a cell's, of a whole range", cell, func(f *Fence) { f.Spec.DelegatedUpToEpoch = 1010 }, []string{"spec.assignmentRef.name: Invalid", "spec.reason: Unsupported", "spec.volumes[0].upToEpoch: Invalid", network + ": Invalid"}},
 		{"a cell's, without the assignment's UID", cell, func(f *Fence) { f.Spec.AssignmentRef.UID = "" }, []string{"spec.assignmentRef.uid: Required"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

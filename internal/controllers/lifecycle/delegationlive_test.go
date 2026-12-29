@@ -500,7 +500,7 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.BurnedUpToEpoch).To(BeZero())
-			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(1 + w)))
+			g.Expect(f.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch).To(Equal(int64(1 + w)))
 		}).Should(Succeed())
 	})
 

@@ -215,7 +215,7 @@ func TestStillHeldNamesVolumes(t *testing.T) {
 				{VolumeUID: "uid-1", Pool: "p", UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs},
 				{VolumeUID: "uid-2", Pool: "p", UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs},
 			},
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "n", Interfaces: []string{"eth0"}}},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "n", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1 + runtimev1alpha1.DelegatedEpochs}}}},
 		},
 	}}}
 	grant := func(volume, uid string, epoch int64) client.Object {

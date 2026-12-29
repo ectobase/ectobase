@@ -200,7 +200,8 @@ type DelegatedSubjects struct {
 	// +optional
 	// +listType=atomic
 	Volumes []FenceVolume `json:"volumes,omitempty"`
-	// Plugins are the interfaces, each once, sorted by their network plugin.
+	// Plugins are the interfaces, each once, sorted by their network plugin. upToEpoch is as
+	// for a volume.
 	// +optional
 	// +listType=atomic
 	Plugins []FenceNetworkPlugin `json:"plugins,omitempty"`

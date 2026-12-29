@@ -20,7 +20,7 @@ import (
 // interface eth0 of the plugin evpn, and volumes, of the pool ssd.
 func createInstance(ctx context.Context, namespace, name string, cell *runtimev1alpha1.CellObjectReference, volumes ...runtimev1alpha1.FenceVolume) *runtimev1alpha1.MachineInstance {
 	testenv.NewAssignment(ctx, k8sClient, namespace, name, cell, runtimev1alpha1.DelegatedSubjects{
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0"}}}},
 		Volumes: volumes,
 	})
 	inst := &runtimev1alpha1.MachineInstance{}

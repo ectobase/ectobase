@@ -156,7 +156,7 @@ var _ = Describe("provider identities", func() {
 		fence := &runtimev1alpha1.Fence{ObjectMeta: meta(runtimev1alpha1.FenceName(m, 1), nil), Spec: runtimev1alpha1.FenceSpec{
 			MachineRef: m, Epoch: 1, Reason: runtimev1alpha1.FenceReasonManual,
 			Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: "v-uid", UpToEpoch: 1, Pool: poolA}},
-			Network:   &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 1, Interfaces: []string{"eth0"}},
+			Network:   &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: pluginB, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}},
 			Enforcers: []string{runtimev1alpha1.VolumePoolEnforcer(poolA), pluginB},
 		}}
 		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: poolA}}

@@ -152,7 +152,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 			WithInstanceName(instance).
 			WithInstanceUID(instanceUID).
 			WithInterface(iface.Name).
-			WithEpoch(epoch).
+			WithEpoch(res.Epoch).
 			WithMode(runtimev1alpha1.GrantModeActive).
 			WithPluginRef(runtimeac.NetworkPluginReference().WithName(res.PluginRef.Name).WithUID(res.PluginRef.UID)).
 			WithDeviceKinds(res.DeviceKinds...)

@@ -126,10 +126,18 @@ func TestGrantLabel(t *testing.T) {
 			g.Spec.InstanceUID = "central-uid"
 			return g
 		}(), ""},
-		// Review minor 11: only the entry of the grant's own epoch counts.
-		{"the entry is of another epoch of the instance", func() *cell {
+		{"the interface has epochs of its own", withEntry("evpn", true), func() *runtimeapi.NetworkAttachment {
+			g := labelled.DeepCopy()
+			g.Spec.Epoch = 1003
+			return g
+		}(), func() *runtimeapi.NetworkAttachment {
+			g := unlabelled.DeepCopy()
+			g.Spec.Epoch = 1003
+			return g
+		}(), ""},
+		{"the entry is of another copy of the instance", func() *cell {
 			c := withEntry("evpn", true)
-			c.records["h1"].Spec.Entries[0].Epoch = 2
+			c.records["h1"].Spec.Entries[0].InstanceUID = "earlier"
 			return c
 		}(), labelled, unlabelled, "slot"},
 	} {

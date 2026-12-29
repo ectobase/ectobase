@@ -71,7 +71,8 @@ func (g *grant) recorded(asg *runtimeapi.MachineInstance, epoch int64) error {
 		}
 		return nil
 	}
-	if name := g.network.Spec.Interface; epoch != g.epoch || !recordedInterface(e.Subjects, g.providerOf, name) {
+	name := g.network.Spec.Interface
+	if i, ok := recordedInterface(e.Subjects, g.providerOf, name); !ok || i.UpToEpoch+epoch-e.Epoch != g.epoch {
 		return fmt.Errorf("the record of epoch %d has no interface %s of plugin %s at epoch %d: a subject is recorded before its grant is created",
 			epoch, name, g.providerOf, g.epoch)
 	}

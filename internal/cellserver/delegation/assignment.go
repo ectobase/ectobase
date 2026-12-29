@@ -313,9 +313,12 @@ func unfenced(s *runtimeapi.DelegatedSubjects, f *runtimeapi.Fence) string {
 	}
 	for _, n := range s.Plugins {
 		for _, i := range n.Interfaces {
-			if f.Spec.Network == nil || !recordedInterface(&runtimeapi.DelegatedSubjects{Plugins: f.Spec.Network.Plugins}, n.Plugin, i) {
-				return fmt.Sprintf("interface %s of plugin %s", i, n.Plugin)
+			if f.Spec.Network != nil {
+				if cut, ok := recordedInterface(&runtimeapi.DelegatedSubjects{Plugins: f.Spec.Network.Plugins}, n.Plugin, i.Name); ok && cut.UpToEpoch >= i.UpToEpoch {
+					continue
+				}
 			}
+			return fmt.Sprintf("interface %s of plugin %s", i.Name, n.Plugin)
 		}
 	}
 	return ""
@@ -424,15 +427,18 @@ func (p *Plugin) subjects(ctx context.Context, was *runtimeapi.InstanceExecution
 		}
 	}
 	for _, n := range now.Subjects.Plugins {
-		for _, name := range n.Interfaces {
-			if recordedInterface(before, n.Plugin, name) {
-				continue
+		for _, i := range n.Interfaces {
+			if _, ok := recordedInterface(before, n.Plugin, i.Name); ok {
+				continue // unchanged: validation
 			}
 			if err := load(); err != nil {
 				return err
 			}
-			if g := b.interfaces[name]; g == nil || g.providerOf != n.Plugin {
-				return fmt.Errorf("interface %s of plugin %s has no Ready grant of the assignment in the cell", name, n.Plugin)
+			switch g := b.interfaces[i.Name]; {
+			case g == nil || g.providerOf != n.Plugin:
+				return fmt.Errorf("interface %s of plugin %s has no Ready grant of the assignment in the cell", i.Name, n.Plugin)
+			case i.UpToEpoch != g.epoch+k:
+				return fmt.Errorf("interface %s is recorded at epoch %d: its grant's is %d, and this is execution %d of the range", i.Name, i.UpToEpoch, g.epoch, k)
 			}
 		}
 	}
@@ -462,7 +468,7 @@ func (p *Plugin) basesOf(ctx context.Context, asg *runtimeapi.MachineInstance) (
 			return nil, err
 		}
 		var g *grant
-		if na != nil && na.Spec.Interface == f.Name && na.Spec.Epoch == asg.Spec.Epoch {
+		if na != nil && na.Spec.Interface == f.Name {
 			g = networkGrant(na)
 		}
 		if keep(f.AttachmentName, g) {

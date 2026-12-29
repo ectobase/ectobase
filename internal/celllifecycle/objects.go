@@ -161,18 +161,16 @@ func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 	if e.Subjects == nil {
 		return f
 	}
-	enforcers, interfaces := sets.New[string](), sets.New[string]()
+	enforcers := sets.New[string]()
 	f.Spec.Volumes = slices.Clone(e.Subjects.Volumes)
 	for _, v := range f.Spec.Volumes {
 		enforcers.Insert(runtimev1alpha1.VolumePoolEnforcer(v.Pool))
 	}
 	for _, n := range e.Subjects.Plugins {
 		enforcers.Insert(n.Plugin)
-		interfaces.Insert(n.Interfaces...)
 	}
 	if len(e.Subjects.Plugins) > 0 {
-		f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: s.asg.Spec.MachineRef.UID, UpToEpoch: e.Epoch,
-			Interfaces: sets.List(interfaces), Plugins: e.DeepCopy().Subjects.Plugins}
+		f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: s.asg.Spec.MachineRef.UID, Plugins: e.DeepCopy().Subjects.Plugins}
 	}
 	f.Spec.Enforcers = sets.List(enforcers)
 	return f
@@ -193,7 +191,5 @@ func fences(f *runtimev1alpha1.Fence, e entry) bool {
 		})
 	}
 	n := f.Spec.Network
-	return n != nil && n.UpToEpoch >= e.epoch && slices.ContainsFunc(n.Plugins, func(p runtimev1alpha1.FenceNetworkPlugin) bool {
-		return p.Plugin == e.provider && slices.Contains(p.Interfaces, e.nic)
-	})
+	return n != nil && n.CutsOff(e.provider, e.nic, e.epoch)
 }

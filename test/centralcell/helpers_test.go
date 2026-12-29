@@ -217,7 +217,7 @@ func volumeGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nam
 func networkGrant(ctx context.Context, inst *runtimev1alpha1.MachineInstance, name string) *runtimev1alpha1.NetworkAttachment {
 	GinkgoHelper()
 	put(ctx, inst, func(s *runtimev1alpha1.DelegatedSubjects) {
-		s.Plugins = append(s.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: "evpn", Interfaces: []string{"eth0"}})
+		s.Plugins = append(s.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: inst.Spec.Delegation.UpToEpoch}}})
 	})
 	g := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{

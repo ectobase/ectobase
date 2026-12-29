@@ -329,6 +329,11 @@ type MachineStatus struct {
 	// assignment: epoch+1000. It never goes down, and the next assignment begins above it.
 	// +optional
 	DelegatedUpToEpoch int64 `json:"delegatedUpToEpoch,omitempty"`
+	// InterfacesUpToEpoch is the end of the last range of epochs that an interface got which
+	// was added after the assignment was made. The others have the Machine's epochs. It never
+	// goes down, and the next assignment, and the next such interface, begins above it.
+	// +optional
+	InterfacesUpToEpoch int64 `json:"interfacesUpToEpoch,omitempty"`
 	// ExecutionEpoch is the epoch at which the VM runs, as its cell reported it last.
 	// Nothing is decided by it.
 	// +optional

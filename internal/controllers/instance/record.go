@@ -26,14 +26,15 @@ import (
 )
 
 // Subject is one entry of an assignment's record (status.delegation
-// .subjects): a volume in its pool with the end of its range, or an interface
-// with its plugin, whose range is the Machine's.
+// .subjects): a volume in its pool, or an interface with its plugin, and the end of its
+// range.
 type Subject struct {
 	VolumeUID types.UID
 	Pool      string
-	UpToEpoch int64
 
 	Interface, Plugin string
+
+	UpToEpoch int64
 }
 
 // Subjects are the entries of the record rec.
@@ -46,8 +47,8 @@ func Subjects(rec *runtimev1alpha1.DelegatedSubjects) []Subject {
 		out = append(out, Subject{VolumeUID: v.VolumeUID, Pool: v.Pool, UpToEpoch: v.UpToEpoch})
 	}
 	for _, p := range rec.Plugins {
-		for _, name := range p.Interfaces {
-			out = append(out, Subject{Interface: name, Plugin: p.Plugin})
+		for _, i := range p.Interfaces {
+			out = append(out, Subject{Interface: i.Name, Plugin: p.Plugin, UpToEpoch: i.UpToEpoch})
 		}
 	}
 	return out
@@ -69,7 +70,7 @@ func Record(subjects []Subject) *runtimev1alpha1.DelegatedSubjects {
 			i = len(rec.Plugins)
 			rec.Plugins = append(rec.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: s.Plugin})
 		}
-		rec.Plugins[i].Interfaces = append(rec.Plugins[i].Interfaces, s.Interface)
+		rec.Plugins[i].Interfaces = append(rec.Plugins[i].Interfaces, runtimev1alpha1.FenceInterface{Name: s.Interface, UpToEpoch: s.UpToEpoch})
 	}
 	return rec
 }
@@ -81,24 +82,19 @@ func (s Subject) String() string {
 	return "interface " + s.Interface
 }
 
-// GrantEpoch is the epoch of s's base grant under the assignment a.
-func (s Subject) GrantEpoch(a *runtimev1alpha1.MachineInstance) int64 {
-	if s.VolumeUID != "" {
-		return s.UpToEpoch - runtimev1alpha1.DelegatedEpochs
-	}
-	return a.Spec.Epoch
-}
+// GrantEpoch is the epoch of s's base grant.
+func (s Subject) GrantEpoch() int64 { return s.UpToEpoch - runtimev1alpha1.DelegatedEpochs }
 
-// Of reports whether grant, a base grant of a, is the entry's: by its epoch
-// and by what it grants from whom, never by its name, which a grant of an
+// Of reports whether grant, a base grant of the entry's assignment, is the entry's: by its
+// epoch and by what it grants from whom, never by its name, which a grant of an
 // earlier range can carry too.
-func (s Subject) Of(a *runtimev1alpha1.MachineInstance, grant client.Object) bool {
+func (s Subject) Of(grant client.Object) bool {
 	switch g := grant.(type) {
 	case *runtimev1alpha1.VolumeAttachment:
-		return s.VolumeUID != "" && g.Spec.Epoch == s.GrantEpoch(a) &&
+		return s.VolumeUID != "" && g.Spec.Epoch == s.GrantEpoch() &&
 			g.Labels[storagev1alpha1.LabelVolumeUID] == string(s.VolumeUID) && g.Labels[storagev1alpha1.LabelVolumePool] == s.Pool
 	case *runtimev1alpha1.NetworkAttachment:
-		return s.Interface != "" && g.Spec.Epoch == s.GrantEpoch(a) && g.Spec.Interface == s.Interface && g.Spec.PluginName() == s.Plugin
+		return s.Interface != "" && g.Spec.Epoch == s.GrantEpoch() && g.Spec.Interface == s.Interface && g.Spec.PluginName() == s.Plugin
 	}
 	return false
 }
@@ -359,7 +355,7 @@ func (r Records) grantsThenRecord(ctx context.Context, a *runtimev1alpha1.Machin
 			return nil, nil, err
 		}
 		if !slices.ContainsFunc(RecordOf(live), func(s Subject) bool {
-			return !slices.ContainsFunc(grants, func(g client.Object) bool { return s.Of(live, g) })
+			return !slices.ContainsFunc(grants, func(g client.Object) bool { return s.Of(g) })
 		}) {
 			return live, grants, nil
 		}
@@ -399,7 +395,7 @@ func (r Records) Settle(ctx context.Context, a *runtimev1alpha1.MachineInstance,
 	left := grants[:0:0]
 	var strays []client.Object
 	for _, g := range grants {
-		i := slices.IndexFunc(record, func(s Subject) bool { return s.Of(a, g) })
+		i := slices.IndexFunc(record, func(s Subject) bool { return s.Of(g) })
 		if i < 0 {
 			strays = append(strays, g)
 			continue
@@ -492,7 +488,7 @@ func (r Records) createToRelease(ctx context.Context, a *runtimev1alpha1.Machine
 // else a grant says of its volume or interface is of no use to a release, and
 // the Machine may not name it any more.
 func (r Records) grantToRelease(ctx context.Context, a *runtimev1alpha1.MachineInstance, s Subject) (client.Object, error) {
-	epoch := s.GrantEpoch(a)
+	epoch := s.GrantEpoch()
 	object := metav1.ObjectMeta{
 		Namespace: a.Namespace,
 		Labels: map[string]string{
@@ -513,7 +509,7 @@ func (r Records) grantToRelease(ctx context.Context, a *runtimev1alpha1.MachineI
 		return &runtimev1alpha1.NetworkAttachment{ObjectMeta: object, Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			InstanceName: a.Name, InstanceUID: a.UID, Interface: s.Interface, Epoch: epoch, Mode: runtimev1alpha1.GrantModeActive,
 			PluginRef:  &runtimev1alpha1.NetworkPluginReference{Name: s.Plugin, UID: plugin.UID},
-			Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: a.Spec.Delegation.UpToEpoch},
+			Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: s.UpToEpoch},
 		}}, nil
 	}
 	// The record has the Volume's UID, not its name, and not which of the
@@ -557,7 +553,7 @@ func Undelegated(a *runtimev1alpha1.MachineInstance, grants []client.Object) str
 	for _, s := range record {
 		var grant client.Object
 		for _, g := range grants {
-			if s.Of(a, g) && g.GetDeletionTimestamp().IsZero() {
+			if s.Of(g) && g.GetDeletionTimestamp().IsZero() {
 				grant = g
 			}
 		}

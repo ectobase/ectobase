@@ -36,8 +36,9 @@ const (
 //
 // NetworkRuntime connects the interfaces of machines to a network at the
 // provider's backend, and fences there. Its subject is one interface of a
-// Machine (core.NetworkSubject), its epochs are those of the Machine, and its
-// holders are attachments.
+// Machine (core.NetworkSubject), its epochs are those of the interface, and its
+// holders are attachments. Two interfaces of one Machine can be at different
+// epochs.
 type NetworkRuntimeClient interface {
 	// Delegate gives a cell a range of the subject's epochs (core.Delegation).
 	// Central alone calls it, before it hands the cell the grant, and it is
@@ -155,8 +156,9 @@ func (c *networkRuntimeClient) AssessHosts(ctx context.Context, in *AssessHostsR
 //
 // NetworkRuntime connects the interfaces of machines to a network at the
 // provider's backend, and fences there. Its subject is one interface of a
-// Machine (core.NetworkSubject), its epochs are those of the Machine, and its
-// holders are attachments.
+// Machine (core.NetworkSubject), its epochs are those of the interface, and its
+// holders are attachments. Two interfaces of one Machine can be at different
+// epochs.
 type NetworkRuntimeServer interface {
 	// Delegate gives a cell a range of the subject's epochs (core.Delegation).
 	// Central alone calls it, before it hands the cell the grant, and it is

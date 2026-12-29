@@ -89,7 +89,7 @@ var _ = Describe("the release of a base grant", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
 				Epoch:      1, Reason: runtimev1alpha1.FenceReasonManual,
 				AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: na.Spec.InstanceName, UID: na.Spec.InstanceUID}, DelegatedUpToEpoch: na.Spec.Delegation.UpToEpoch,
-				Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: na.Spec.Delegation.UpToEpoch, Interfaces: []string{"eth0"}},
+				Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: b.plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: na.Spec.Delegation.UpToEpoch}}}}},
 				Enforcers: []string{b.plugin},
 			},
 		}

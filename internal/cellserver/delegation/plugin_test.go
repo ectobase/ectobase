@@ -95,7 +95,7 @@ var cellRef = &runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-uid"}
 func subjects(k int64) *runtimeapi.DelegatedSubjects {
 	return &runtimeapi.DelegatedSubjects{
 		Volumes: []runtimeapi.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + k}},
-		Plugins: []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+		Plugins: []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimeapi.FenceInterface{{Name: "eth0", UpToEpoch: 5 + k}}}},
 	}
 }
 
@@ -199,7 +199,7 @@ func fence() *runtimeapi.Fence {
 			Annotations: map[string]string{runtimeapi.AnnotationHostUID: "a-uid"}},
 		Spec: runtimeapi.FenceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: machineUID}, Epoch: 6, Reason: runtimeapi.FenceReasonHostLost,
 			AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e5", UID: "c-asg"},
-			Network:       &runtimeapi.FenceNetwork{MachineUID: machineUID, UpToEpoch: 6, Interfaces: []string{"eth0"}, Plugins: subjects(1).Plugins},
+			Network:       &runtimeapi.FenceNetwork{MachineUID: machineUID, Plugins: subjects(1).Plugins},
 			Volumes:       subjects(1).Volumes, Enforcers: []string{"volumepool/ssd", "evpn"},
 			HostAddresses: []string{"10.0.0.2", "10.0.0.1"}, HostExclusionRequired: true},
 	}
@@ -302,12 +302,19 @@ func TestFirstExecution(t *testing.T) {
 		"nothing holds the record": {func(_ *world, c *runtimeapi.MachineInstance) {
 			c.Finalizers, c.Status.Execution.Subjects = nil, nil
 		}, "finalizer"},
-		"a volume at another epoch":      {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].UpToEpoch = 9 }, "is recorded at epoch 9"},
-		"a volume of another pool":       {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].Pool = "hdd" }, "volume v1 of pool hdd"},
-		"a volume central never gave":    {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].VolumeUID = "v9" }, "volume v9"},
+		"a volume at another epoch":   {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].UpToEpoch = 9 }, "is recorded at epoch 9"},
+		"a volume of another pool":    {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].Pool = "hdd" }, "volume v1 of pool hdd"},
+		"a volume central never gave": {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Volumes[0].VolumeUID = "v9" }, "volume v9"},
+		"an interface at another epoch": {func(_ *world, c *runtimeapi.MachineInstance) {
+			c.Status.Execution.Subjects.Plugins[0].Interfaces[0].UpToEpoch = 7
+		}, "is recorded at epoch 7"},
+		"an interface with a range of its own": {func(w *world, c *runtimeapi.MachineInstance) {
+			w.networks["web.e5.eth0"].Spec.Epoch, w.networks["web.e5.eth0"].Spec.Delegation = 1006, &runtimeapi.EpochDelegation{UpToEpoch: 2006}
+			c.Status.Execution.Subjects.Plugins[0].Interfaces[0].UpToEpoch = 1007
+		}, ""},
 		"an interface of another plugin": {func(_ *world, c *runtimeapi.MachineInstance) { c.Status.Execution.Subjects.Plugins[0].Plugin = "other" }, "eth0 of plugin other"},
 		"an interface central never gave": {func(_ *world, c *runtimeapi.MachineInstance) {
-			c.Status.Execution.Subjects.Plugins[0].Interfaces = []string{"eth9"}
+			c.Status.Execution.Subjects.Plugins[0].Interfaces[0].Name = "eth9"
 		}, "interface eth9"},
 	} {
 		w, cur := runningWorld(nil), assignment(at(1))
@@ -340,8 +347,12 @@ func TestNextExecution(t *testing.T) {
 			w.fences[fence().Name].Spec.Volumes[0].UpToEpoch = 7
 		}, "volume v1"},
 		"it misses the network": {func(w *world, _, _ *runtimeapi.MachineInstance) { w.fences[fence().Name].Spec.Network = nil }, "interface eth0"},
+		"it ends below an interface's epoch": {func(_ *world, old, _ *runtimeapi.MachineInstance) {
+			old.Status.Execution.Subjects.Plugins[0].Interfaces[0].UpToEpoch = 1007
+		}, "interface eth0"},
 		"it misses an interface": {func(_ *world, old, _ *runtimeapi.MachineInstance) {
-			old.Status.Execution.Subjects.Plugins[0].Interfaces = []string{"eth0", "eth1"}
+			n := &old.Status.Execution.Subjects.Plugins[0]
+			n.Interfaces = append(n.Interfaces, runtimeapi.FenceInterface{Name: "eth1", UpToEpoch: 1013})
 		}, "interface eth1"},
 		"it names one that was released since": {func(_ *world, old, _ *runtimeapi.MachineInstance) { old.Status.Execution.Subjects.Volumes = nil }, ""},
 		"a recorded volume is not Ready any more": {func(w *world, _, _ *runtimeapi.MachineInstance) {
@@ -882,7 +893,7 @@ func TestFenceCreate(t *testing.T) {
 		"without the network":       {func(_ *world, f *runtimeapi.Fence) { f.Spec.Network, f.Spec.Enforcers = nil, f.Spec.Enforcers[:1] }, "spec.network.plugins"},
 		"of the network, by nobody": {func(_ *world, f *runtimeapi.Fence) { f.Spec.Network.Plugins = nil }, "spec.network.plugins"},
 		"of an interface beside it": {func(_ *world, f *runtimeapi.Fence) {
-			f.Spec.Network.Plugins = []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth1"}}}
+			f.Spec.Network.Plugins = []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimeapi.FenceInterface{{Name: "eth0", UpToEpoch: 6}, {Name: "eth1", UpToEpoch: 6}}}}
 		}, "spec.network.plugins"},
 		"of a network not recorded": {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.Subjects.Plugins = nil }, "spec.network.plugins"},
 		"with an enforcer beside":   {func(_ *world, f *runtimeapi.Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/hdd") }, "spec.enforcers"},

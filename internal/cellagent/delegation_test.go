@@ -46,7 +46,7 @@ func assignmentCopy(change func(*runtimev1alpha1.MachineInstance)) *runtimev1alp
 			Delegation: &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive},
 			Execution: &runtimev1alpha1.InstanceExecution{Epoch: 5 + delegatedK, Subjects: &runtimev1alpha1.DelegatedSubjects{
 				Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + delegatedK}},
-				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}},
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 5 + delegatedK}}}}}},
 		},
 	}
 	if change != nil {
@@ -133,7 +133,7 @@ func TestCellLetGo(t *testing.T) {
 		{"out of both, grants of the bases that followed", assignmentCopy(both(noSpec, noRecord)), []client.Object{diskOf("c-disk-2"), eth0Of("c-eth0-2")}, true},
 		{"out of the spec, entries of other subjects", assignmentCopy(both(noSpec, func(a *runtimev1alpha1.MachineInstance) {
 			a.Status.Execution.Subjects.Volumes[0].UpToEpoch = 2000 + delegatedK // the same volume, at a later range
-			a.Status.Execution.Subjects.Plugins[0].Interfaces = []string{"eth1"}
+			a.Status.Execution.Subjects.Plugins[0].Interfaces[0].UpToEpoch = 2000 + delegatedK
 		})), nil, true},
 		{"out of the spec, eth0 of another plugin", assignmentCopy(both(noSpec, func(a *runtimev1alpha1.MachineInstance) {
 			a.Status.Execution.Subjects.Volumes = nil

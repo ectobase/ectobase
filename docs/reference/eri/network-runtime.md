@@ -9,7 +9,7 @@ description: "Makes network attachments reachable at the backend, and fences the
 
 Package `ectobase.eri.networkruntime.v1alpha1`, in [`networkruntime.proto`](https://github.com/ectobase/ectobase/blob/main/eri/proto/ectobase/eri/networkruntime/v1alpha1/networkruntime.proto).
 
-NetworkRuntime connects the interfaces of machines to a network at the provider's backend, and fences there. Its subject is one interface of a Machine ([`core.NetworkSubject`](core.md#networksubject)), its epochs are those of the Machine, and its holders are attachments.
+NetworkRuntime connects the interfaces of machines to a network at the provider's backend, and fences there. Its subject is one interface of a Machine ([`core.NetworkSubject`](core.md#networksubject)), its epochs are those of the interface, and its holders are attachments. Two interfaces of one Machine can be at different epochs.
 
 ## Delegate { #delegate }
 
@@ -28,7 +28,7 @@ Without an active delegation nobody holds it, as the end of one ends its holders
 :   `subject` is the interface.
 
 `delegation`{ #delegaterequest-delegation } [Delegation](core.md#delegation)
-:   `delegation` is the range, in epochs of the Machine.
+:   `delegation` is the range, in epochs of the interface.
 
 **Response:** `DelegateResponse`{ #delegateresponse }, without fields
 
@@ -45,7 +45,7 @@ Commit makes an attachment, plumbed on its host as binding says, the subject's h
 :   `subject` is the interface.
 
 `epoch`{ #commitrequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 `mode`{ #commitrequest-mode } [GrantMode](core.md#grantmode)
 :   `mode` is how the attachment holds the interface.
@@ -77,7 +77,7 @@ Withdraw releases an attachment for good, and takes the interface out of the net
 :   `subject` is the interface.
 
 `epoch`{ #withdrawrequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 `delegation`{ #withdrawrequest-delegation } [DelegationRef](core.md#delegationref)
 :   `delegation` is set on a cell's call only ([`core.Delegation`](core.md#delegation)).
@@ -100,7 +100,7 @@ Promote makes a `GRANT_MODE_MIGRATION_TARGET` the active holder: the traffic of 
 :   `subject` is the interface.
 
 `epoch`{ #promoterequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 `delegation`{ #promoterequest-delegation } [DelegationRef](core.md#delegationref)
 :   `delegation` is required: only a cell holds a subject ([`core.Delegation`](core.md#delegation)).
@@ -117,7 +117,7 @@ Fence cuts off every attachment of a subject up to an epoch, for good: the backe
 :   `subject` is the interface.
 
 `up_to_epoch`{ #fencerequest-up_to_epoch } int64
-:   `up_to_epoch` is the last epoch of the Machine that is cut off.
+:   `up_to_epoch` is the last epoch of the interface that is cut off.
 
 `reason`{ #fencerequest-reason } string
 :   `reason` is that of the Fence (HostLost, CellLost, Manual or ReleaseUnsure), for people to read.

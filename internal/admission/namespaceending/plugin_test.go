@@ -40,10 +40,10 @@ func TestAdmit(t *testing.T) {
 	factory := informers.NewSharedInformerFactory(cs, 0)
 
 	assignment := func(releasing bool) grantassignment.Instance {
-		return grantassignment.Instance{UID: "a", MachineUID: "m", Epoch: 1, Delegation: &grantassignment.Delegation{Epoch: 1, UpToEpoch: 1 + w, Releasing: releasing,
+		return grantassignment.Instance{UID: "a", MachineUID: "m", Epoch: 1, Delegation: &grantassignment.Delegation{Releasing: releasing,
 			Subjects: &runtime.DelegatedSubjects{
 				Volumes: []runtime.FenceVolume{{VolumeUID: "v", Pool: "ssd", UpToEpoch: 7 + w}},
-				Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+				Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtime.FenceInterface{{Name: "eth0", UpToEpoch: 1 + w}}}},
 			}}}
 	}
 	instances := map[string]grantassignment.Instance{

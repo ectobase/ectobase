@@ -160,8 +160,7 @@ func TestCompletionConditions(t *testing.T) {
 			func(c CompletionConditions) bool { return !c.Entry }},
 		{"no entry at the target's epoch", target(), own, allocation{hostUID: "host-uid", host: generated(), record: record("host-uid")}, "a1",
 			func(c CompletionConditions) bool { return !c.Entry }},
-		{"a grant of another epoch", target(), func(na *runtimev1alpha1.NetworkAttachment) { own(na); na.Spec.Epoch = 1 }, good, "a1",
-			func(c CompletionConditions) bool { return !c.Grants }},
+		{"a grant with an epoch of its own", target(), func(na *runtimev1alpha1.NetworkAttachment) { own(na); na.Spec.Epoch = 1007 }, good, "a1", CompletionConditions.Holds},
 		{"a grant not its own", target(), func(*runtimev1alpha1.NetworkAttachment) {}, good, "a1",
 			func(c CompletionConditions) bool { return !c.Grants }},
 	} {

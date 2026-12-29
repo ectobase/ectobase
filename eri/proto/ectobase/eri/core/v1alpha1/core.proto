@@ -10,9 +10,9 @@ package ectobase.eri.core.v1alpha1;
 // (MachineRef.machine_id). A holder is one attachment of a volume or an
 // interface, or one instance of a Machine. An epoch is a number that rises with
 // every new holder of a subject. Central gives the epochs out, to a cell a whole
-// range of them (Delegation). Every volume has epochs of its own; an interface
-// has those of its Machine. A request about a volume therefore carries the epoch
-// of the volume, never that of the Machine.
+// range of them (Delegation). Every volume and every interface has epochs of its
+// own, though those of an interface often equal the Machine's. A request about
+// one therefore carries its epoch, never that of the Machine.
 //
 // Epoch rules. They decide about every call that makes a holder: CreateMachine,
 // Publish, Commit, Stage and Attach. In this order:
@@ -244,8 +244,8 @@ message Delegation {
 // is. A release is OK and changes nothing if that one's base_epoch is above
 // up_to_epoch, as this one is over already. Otherwise it is
 // DELEGATED_TO_ANOTHER, and the caller must Fence. Another delegation may be
-// one of the same assignment: a volume removed and added again has a new
-// range, which a delayed release of the old one must not end.
+// one of the same assignment: a volume or interface removed and added again has
+// a new range, which a delayed release of the old one must not end.
 message EndedDelegation {
   // assignment_uid is the UID of the assignment that the delegation was given
   // to.

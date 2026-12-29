@@ -340,7 +340,7 @@ func TestAnExecutionAttachesOnlyByItsLiveGrant(t *testing.T) {
 		"no longer Ready": {boundGrant(withFinalizer, ofExecution, func(na *runtimev1alpha1.NetworkAttachment) {
 			na.Status.Phase = runtimev1alpha1.GrantPhasePending
 		})},
-		"at another epoch": {boundGrant(withFinalizer, ofExecution, func(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Epoch = 7 })},
+
 		"another execution's": {boundGrant(withFinalizer, ofExecution, func(na *runtimev1alpha1.NetworkAttachment) {
 			na.OwnerReferences[0].UID = "pool-web-before"
 		})},

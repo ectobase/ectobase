@@ -46,7 +46,7 @@ func newPlaceable() *placeable {
 			Status: runtimev1alpha1.MachineInstanceStatus{Delegation: &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive},
 				Execution: &runtimev1alpha1.InstanceExecution{Epoch: 6, Subjects: &runtimev1alpha1.DelegatedSubjects{
 					Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 8}},
-					Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}}}},
+					Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 6}}}}}}}},
 		x: &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e6", UID: "x-uid"},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: machine, Epoch: 6, Role: runtimev1alpha1.RoleExecution,

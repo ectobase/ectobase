@@ -789,7 +789,7 @@ func (m *labMachine) networkPass(ctx context.Context) {
 		}
 		Expect(f.Finalizers).To(ContainElement(lifecycle.FinalizerRelease), "a Fence is held from its create on")
 		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
-			_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic(n), UpToEpoch: f.Spec.Network.UpToEpoch,
+			_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic(n.Name), UpToEpoch: n.UpToEpoch,
 				Reason: string(f.Spec.Reason), Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
 			Expect(over(err)).To(BeTrue(), "%v", err)
 		}

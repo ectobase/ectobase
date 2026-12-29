@@ -111,17 +111,21 @@ type FenceSpec struct {
 // FenceNetwork says which interfaces of a Machine are cut off.
 type FenceNetwork struct {
 	MachineUID types.UID
-	UpToEpoch  int64
-	Interfaces []string
-	// Plugins says which network plugin has to cut off which of the interfaces. If it is
-	// not set, each network enforcer cuts off all of them.
+	// Plugins says which network plugin has to cut off which of the interfaces.
 	Plugins []FenceNetworkPlugin
 }
 
 // FenceNetworkPlugin is a network plugin and its interfaces.
 type FenceNetworkPlugin struct {
 	Plugin     string
-	Interfaces []string
+	Interfaces []FenceInterface
+}
+
+// FenceInterface is an interface and up to which of its epochs it is cut off. An interface
+// that was added to a running VM has epochs of its own.
+type FenceInterface struct {
+	Name      string
+	UpToEpoch int64
 }
 
 // FenceVolume is a volume and up to which of its epochs it is cut off.

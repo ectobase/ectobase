@@ -681,7 +681,7 @@ A volume or interface is recorded before its grant is created, and taken off onl
 :   `volumes`, each once. `upToEpoch` is the end of the volume's range for a delegation, and the epoch of its grant for an execution.
 
 `plugins`{ #delegatedsubjects-plugins } list of [FenceNetworkPlugin](#fencenetworkplugin)
-:   `plugins` are the interfaces, each once, sorted by their network plugin.
+:   `plugins` are the interfaces, each once, sorted by their network plugin. `upToEpoch` is as for a volume.
 
 ### ExecutionRelease { #executionrelease }
 
@@ -791,8 +791,8 @@ FenceNetworkPlugin is a network plugin and its interfaces.
 `plugin`{ #fencenetworkplugin-plugin } string · **required**
 :   `plugin` is the name of the [`NetworkPlugin`](#networkplugin).
 
-`interfaces`{ #fencenetworkplugin-interfaces } list of string · **required**
-:   `interfaces` are the names of the interfaces.
+`interfaces`{ #fencenetworkplugin-interfaces } list of [FenceInterface](#fenceinterface) · **required** · one per `name`
+:   `interfaces` are the interfaces, each once.
 
 ### ExecutionEndReason { #executionendreason }
 
@@ -846,6 +846,18 @@ The cell that the guest comes from gives the Machine up before it sends the gues
 
 `TookOver`{ #handoverstate-tookover }
 :   This cell has the Machine.
+
+### FenceInterface { #fenceinterface }
+
+*In [`FenceNetworkPlugin.interfaces`](#fencenetworkplugin-interfaces)*
+
+FenceInterface is an interface and up to which of its epochs it is cut off. An interface that was added to a running VM has epochs of its own.
+
+`name`{ #fenceinterface-name } string · **required**
+:   `name` is the name of the interface in the Machine.
+
+`upToEpoch`{ #fenceinterface-uptoepoch } integer · **required**
+:   `upToEpoch` is the last epoch of the interface that is cut off.
 
 ## VolumeAttachment { #volumeattachment }
 
@@ -1074,7 +1086,7 @@ The spec says which interface of which instance it is for, and which provider se
 :   `cellRef` is the cell that the instance was placed on.
 
 `epoch`{ #networkattachmentspec-epoch } integer · **required**
-:   `epoch` is the Machine's epoch that the grant is for.
+:   `epoch` is the epoch of the interface that the grant is for: the Machine's, or a higher one if the interface was added while the Machine ran.
 
 `mode`{ #networkattachmentspec-mode } [GrantMode](#grantmode) · **required**
 :   `mode` is Active or `MigrationTarget`.
@@ -1092,7 +1104,7 @@ The spec says which interface of which instance it is for, and which provider se
 :   `liveMigration` is whether the NetworkAttachmentClass allows a live migration. The provider has to support it too (`status.liveMigration`). It is taken over together with `pluginRef` and never changes.
 
 `delegation`{ #networkattachmentspec-delegation } [EpochDelegation](#epochdelegation)
-:   `delegation` is, on a grant of an assignment, the range of the Machine's epochs that the cell may use for this interface. It is set on no other grant.
+:   `delegation` is, on a grant of an assignment, the range of the interface's epochs that the cell may use. It is set on no other grant.
 
 `assignmentRef`{ #networkattachmentspec-assignmentref } [GrantAssignmentReference](#grantassignmentreference)
 :   `assignmentRef` is, on a grant of an execution, the assignment and the grant there that this one comes from. It is set on no other grant and never changes.
@@ -1223,14 +1235,8 @@ FenceNetwork says which interfaces of a Machine are cut off.
 `machineUID`{ #fencenetwork-machineuid } string, a UID · **required**
 :   `machineUID` is the UID of the Machine.
 
-`upToEpoch`{ #fencenetwork-uptoepoch } integer · **required**
-:   `upToEpoch` is the last epoch that is cut off.
-
-`interfaces`{ #fencenetwork-interfaces } list of string
-:   `interfaces` are the names of the interfaces.
-
-`plugins`{ #fencenetwork-plugins } list of [FenceNetworkPlugin](#fencenetworkplugin) · one per `plugin`
-:   `plugins` says which network plugin has to cut off which of the interfaces. If it is not set, each network enforcer cuts off all of them.
+`plugins`{ #fencenetwork-plugins } list of [FenceNetworkPlugin](#fencenetworkplugin) · **required** · one per `plugin`
+:   `plugins` says which network plugin has to cut off which of the interfaces.
 
 ### Fence status { #fencestatus }
 

@@ -460,7 +460,7 @@ func (t *tenant) ownFences(ctx context.Context, c *cell) error {
 			return t.unexpected(expected, errors.New("there is none for "+m.Name), 0, look)
 		}
 		s := fences.Items[i].Spec
-		if len(s.Volumes) != 1 || s.Volumes[0].VolumeUID != vol.UID || s.Network != nil && (s.Network.MachineUID != m.UID || !slices.Equal(s.Network.Interfaces, []string{interfaceName})) {
+		if len(s.Volumes) != 1 || s.Volumes[0].VolumeUID != vol.UID || s.Network != nil && (s.Network.MachineUID != m.UID || len(s.Network.Plugins) != 1 || len(s.Network.Plugins[0].Interfaces) != 1 || s.Network.Plugins[0].Interfaces[0].Name != interfaceName) {
 			return t.unexpected(expected, fmt.Errorf("that of %s is about the volumes %+v and the network %+v", m.Name, s.Volumes, s.Network), 0, look)
 		}
 	}

@@ -29,7 +29,8 @@ type NetworkAttachmentSpec struct {
 	// CellRef is the cell that the instance was placed on.
 	// +optional
 	CellRef *CellObjectReference `json:"cellRef,omitempty"`
-	// Epoch is the Machine's epoch that the grant is for.
+	// Epoch is the epoch of the interface that the grant is for: the Machine's, or a higher one if
+	// the interface was added while the Machine ran.
 	Epoch int64 `json:"epoch"`
 	// Mode is Active or MigrationTarget.
 	Mode GrantMode `json:"mode"`
@@ -55,8 +56,8 @@ type NetworkAttachmentSpec struct {
 	// with pluginRef and never changes.
 	// +optional
 	LiveMigration bool `json:"liveMigration,omitempty"`
-	// Delegation is, on a grant of an assignment, the range of the Machine's epochs that
-	// the cell may use for this interface. It is set on no other grant.
+	// Delegation is, on a grant of an assignment, the range of the interface's epochs that
+	// the cell may use. It is set on no other grant.
 	// +optional
 	Delegation *EpochDelegation `json:"delegation,omitempty"`
 	// AssignmentRef is, on a grant of an execution, the assignment and the grant there

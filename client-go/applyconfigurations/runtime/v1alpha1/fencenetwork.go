@@ -16,12 +16,7 @@ import (
 type FenceNetworkApplyConfiguration struct {
 	// MachineUID is the UID of the Machine.
 	MachineUID *types.UID `json:"machineUID,omitempty"`
-	// UpToEpoch is the last epoch that is cut off.
-	UpToEpoch *int64 `json:"upToEpoch,omitempty"`
-	// Interfaces are the names of the interfaces.
-	Interfaces []string `json:"interfaces,omitempty"`
-	// Plugins says which network plugin has to cut off which of the interfaces. If it is
-	// not set, each network enforcer cuts off all of them.
+	// Plugins says which network plugin has to cut off which of the interfaces.
 	Plugins []FenceNetworkPluginApplyConfiguration `json:"plugins,omitempty"`
 }
 
@@ -36,24 +31,6 @@ func FenceNetwork() *FenceNetworkApplyConfiguration {
 // If called multiple times, the MachineUID field is set to the value of the last call.
 func (b *FenceNetworkApplyConfiguration) WithMachineUID(value types.UID) *FenceNetworkApplyConfiguration {
 	b.MachineUID = &value
-	return b
-}
-
-// WithUpToEpoch sets the UpToEpoch field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the UpToEpoch field is set to the value of the last call.
-func (b *FenceNetworkApplyConfiguration) WithUpToEpoch(value int64) *FenceNetworkApplyConfiguration {
-	b.UpToEpoch = &value
-	return b
-}
-
-// WithInterfaces adds the given value to the Interfaces field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Interfaces field.
-func (b *FenceNetworkApplyConfiguration) WithInterfaces(values ...string) *FenceNetworkApplyConfiguration {
-	for i := range values {
-		b.Interfaces = append(b.Interfaces, values[i])
-	}
 	return b
 }
 

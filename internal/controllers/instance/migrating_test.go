@@ -163,6 +163,34 @@ var _ = Describe("instance controller and a move", func() {
 		Expect(na.Spec.BackendRef.Name).To(Equal("a"))
 	})
 
+	It("lets an interface that is added during a live move wait for its end, and the move goes on", func() {
+		m := f.started()
+		f.inCell(1, f.newCell("cell"))
+		runs()
+		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhasePreparing})
+		holdsAPlace()
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin)) })
+		Eventually(func(g Gomega) {
+			c := f.condition(g, m, computev1alpha1.ConditionNetworkReady)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAttachmentNotPrepared))
+			g.Expect(c.Message).To(ContainSubstring("eth1"))
+		}).Should(Succeed())
+		f.inCell(held, f.newCell("other"))
+		f.reports(held, runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostRef(hostRef("host-2")))
+		Expect(f.activeAt(next).Spec.Interfaces).To(HaveLen(1), "the range of the other cell is prepared all the same")
+		Expect(f.status(Default, m).InterfacesUpToEpoch).To(BeZero())
+
+		By("the guest having moved there, and the move being over")
+		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseSwitchingOver})
+		f.advance(m, next)
+		migrate(m, attempt{mode: live})
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, f.key("web.e1003.eth1"), na).Should(Succeed())
+		Expect(na.Spec.Epoch).To(Equal(next+w+1), "above the range that the Machine went to")
+		Expect(f.status(Default, m).InterfacesUpToEpoch).To(Equal(next + 2*w + 1))
+	})
+
 	It("holds a place for an offline move, stops the source only then, gives the power back on a rollback, and keeps the place until the next range has a host", func() {
 		class := f.class("moved-"+f.ns.Name, nil)
 		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.MachineClassRef.Name = class.Name })

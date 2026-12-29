@@ -280,7 +280,7 @@ func TestBindable(t *testing.T) {
 			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
 		}, na(ready, 1), va(ready, "web"), false},
 		{"a grant not Ready", nil, na(runtimev1alpha1.GrantPhaseConstrained, 1), va(ready, "web"), false},
-		{"a network grant of another epoch", nil, na(ready, 2), va(ready, "web"), false},
+		{"an interface with epochs of its own", nil, na(ready, 1003), va(ready, "web"), true},
 		// A lingering same-name copy of an earlier incarnation of the Machine,
 		// Ready at the same epoch.
 		{"a network grant of an earlier incarnation of the Machine", nil, na(ready, 1, "uid-web-earlier"), va(ready, "web"), false},

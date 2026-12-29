@@ -448,10 +448,15 @@ func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.
 // networkDelegation is what the delegation rows take from the NetworkRuntime
 // suite.
 type networkDelegation struct {
-	f          NetworkRuntimeFixture
-	tm         timing
-	client     func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient
-	newNetwork func(t *testing.T) network
+	f         NetworkRuntimeFixture
+	tm        timing
+	client    func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient
+	networkOf func(t *testing.T, subject *corev1alpha1.NetworkSubject) network
+}
+
+func (s networkDelegation) newNetwork(t *testing.T) network {
+	t.Helper()
+	return s.networkOf(t, newNetworkSubject())
 }
 
 // verbs are c's on the subject of n. A cell has its hosts assessed before every
@@ -507,11 +512,12 @@ func (n network) delegatedCommit(g grantCall) *networkruntimev1alpha1.CommitRequ
 func (s networkDelegation) rows(t *testing.T) {
 	var subject network
 	var shared *[2]*corev1alpha1.HostTarget // the next subject's hosts; nil: new ones
+	next := newNetworkSubject               // what the next subject is
 	suite := delegationSuite{
 		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: true,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
-			n := s.newNetwork(t)
+			n := s.networkOf(t, next())
 			for i := range n.hosts {
 				n.hosts[i] = testHost()
 				if shared != nil {
@@ -552,6 +558,51 @@ func (s networkDelegation) rows(t *testing.T) {
 			_, err := s.client(t).Commit(t.Context(), other)
 			expectReason(t, err, eristatus.ReasonConflict, "Commit with another binding")
 			sub.serves(holder, "after the refused Commit")
+		})
+
+		t.Run("of two interfaces of one Machine one comes back above, with another context, and the other goes on at its epochs", func(t *testing.T) {
+			stays, _, here, eth0 := held(t)
+			one := subject
+			next = func() *corev1alpha1.NetworkSubject {
+				return &corev1alpha1.NetworkSubject{MachineId: one.subject.GetMachineId(), Interface: "eth1"}
+			}
+			shared = &one.hosts
+			sub := suite.subject(t)
+			next, shared = newNetworkSubject, nil
+			n := subject
+			// Both ranges are of the same assignment.
+			ranged := func(base, upTo int64) *corev1alpha1.Delegation {
+				d := newDelegation(base, upTo)
+				d.AssignmentUid, d.CellUid = here.GetAssignmentUid(), here.GetCellUid()
+				return d
+			}
+			first := sub.give(ranged(delegatedBase, delegatedEnd))
+			sub.serves(at(first, 11), "of the second interface")
+
+			sub.mustRelease(at(first, 11))
+			sub.mustRelease(baseRelease(first))
+			stays.serves(eth0, "after the other interface left")
+
+			n.context = s.f.NewContext(t, n.subject)
+			sub.connect = func(t *testing.T) delegable { return n.verbs(s.client(t)) }
+			sub.delegable = sub.connect(t)
+			second := sub.give(ranged(delegatedEnd+1, 40))
+			sub.serves(at(second, delegatedEnd+2), "of the interface that came back")
+			stays.serves(eth0, "after the other interface came back")
+			expectRefused(t, sub.tryAcquire(at(first, 12)), eristatus.ReasonStaleEpoch, "a delayed Commit in the first range")
+			sub.mustRelease(baseRelease(first))
+			sub.serves(at(second, delegatedEnd+2), "after a delayed Withdraw of the first range")
+
+			// The cell's next execution: each interface one epoch on.
+			stays.mustFence(fenceCall{upTo: 11, cell: ref(here)})
+			sub.mustFence(fenceCall{upTo: delegatedEnd + 2, cell: ref(second)})
+			stays.serves(at(here, 12), "of the next execution")
+			sub.serves(at(second, delegatedEnd+3), "of the next execution, of the interface that came back")
+
+			// Central ends one, and the other goes on.
+			sub.mustFence(fenceCall{upTo: 40, ends: ended(second)})
+			sub.allRefused(sub.taking(at(second, delegatedEnd+3)), eristatus.ReasonDelegationEnded, "of the range that ended")
+			stays.serves(at(here, 12), "after the end of the other interface's range")
 		})
 
 		// foreign are contexts that are not n's: another network's among them,

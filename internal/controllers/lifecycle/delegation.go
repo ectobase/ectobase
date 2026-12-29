@@ -361,7 +361,7 @@ func stillHeld(a *runtimev1alpha1.MachineInstance, grants []client.Object) []str
 	for _, s := range instance.RecordOf(a) {
 		name := s.String()
 		for _, g := range grants {
-			if v, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && s.Of(a, g) {
+			if v, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && s.Of(g) {
 				name = "volume " + v.Spec.VolumeRef.Name
 			}
 		}
@@ -587,8 +587,8 @@ func (r *Reconciler) preparedFor(ctx context.Context, m *computev1alpha1.Machine
 	return prepared, nil
 }
 
-// withPrepared is a's record with those of prepared: every volume up to the end of its
-// highest range, which counts epochs of its own, and every interface. upTo is the end of the
+// withPrepared is a's record with those of prepared: every volume and every interface up to
+// the end of its highest range, which may count epochs of its own. upTo is the end of the
 // highest range of the Machine.
 func withPrepared(a *runtimev1alpha1.MachineInstance, prepared []*runtimev1alpha1.MachineInstance) (record *runtimev1alpha1.DelegatedSubjects, upTo int64) {
 	record, upTo = &runtimev1alpha1.DelegatedSubjects{}, a.Spec.Delegation.UpToEpoch
@@ -610,11 +610,15 @@ func withPrepared(a *runtimev1alpha1.MachineInstance, prepared []*runtimev1alpha
 				record.Plugins = append(record.Plugins, *n.DeepCopy())
 				continue
 			}
+			has := record.Plugins[i].Interfaces
 			for _, iface := range n.Interfaces {
-				if !slices.Contains(record.Plugins[i].Interfaces, iface) {
-					record.Plugins[i].Interfaces = append(record.Plugins[i].Interfaces, iface)
+				if j := slices.IndexFunc(has, func(had runtimev1alpha1.FenceInterface) bool { return had.Name == iface.Name }); j >= 0 {
+					has[j].UpToEpoch = max(has[j].UpToEpoch, iface.UpToEpoch)
+				} else {
+					has = append(has, iface)
 				}
 			}
+			record.Plugins[i].Interfaces = has
 		}
 	}
 	return record, upTo
@@ -635,14 +639,10 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 	}
 	var network *runtimev1alpha1.FenceNetwork
 	if len(record.Plugins) > 0 {
-		interfaces := sets.New[string]()
-		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo}
+		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, Plugins: record.Plugins}
 		for _, p := range record.Plugins {
-			network.Plugins = append(network.Plugins, *p.DeepCopy())
-			interfaces.Insert(p.Interfaces...)
 			enforcers.Insert(p.Plugin)
 		}
-		network.Interfaces = sets.List(interfaces)
 	}
 	for _, v := range record.Volumes {
 		enforcers.Insert(runtimev1alpha1.VolumePoolEnforcer(v.Pool))
@@ -715,10 +715,8 @@ func Uncovered(f *runtimev1alpha1.Fence, a *runtimev1alpha1.MachineInstance) str
 				slices.ContainsFunc(f.Spec.Volumes, func(v runtimev1alpha1.FenceVolume) bool {
 					return v.VolumeUID == s.VolumeUID && v.Pool == s.Pool && v.UpToEpoch >= s.UpToEpoch
 				})
-		} else if n := f.Spec.Network; n != nil && n.UpToEpoch >= a.Spec.Delegation.UpToEpoch && slices.Contains(f.Spec.Enforcers, s.Plugin) {
-			covered = slices.ContainsFunc(n.Plugins, func(p runtimev1alpha1.FenceNetworkPlugin) bool {
-				return p.Plugin == s.Plugin && slices.Contains(p.Interfaces, s.Interface)
-			}) || (len(n.Plugins) == 0 && slices.Contains(n.Interfaces, s.Interface))
+		} else if n := f.Spec.Network; n != nil {
+			covered = slices.Contains(f.Spec.Enforcers, s.Plugin) && n.CutsOff(s.Plugin, s.Interface, s.UpToEpoch)
 		}
 		if !covered {
 			missing = append(missing, s.String())

@@ -427,7 +427,8 @@ func recorded(asg *runtimev1alpha1.MachineInstance, grant client.Object) bool {
 	switch g := grant.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
 		return slices.ContainsFunc(e.Subjects.Plugins, func(p runtimev1alpha1.FenceNetworkPlugin) bool {
-			return p.Plugin == g.Spec.PluginName() && slices.Contains(p.Interfaces, g.Spec.Interface)
+			return p.Plugin == g.Spec.PluginName() &&
+				slices.Contains(p.Interfaces, runtimev1alpha1.FenceInterface{Name: g.Spec.Interface, UpToEpoch: g.Spec.Epoch + e.Epoch - asg.Spec.Epoch})
 		})
 	case *runtimev1alpha1.VolumeAttachment:
 		return slices.ContainsFunc(e.Subjects.Volumes, func(v runtimev1alpha1.FenceVolume) bool {

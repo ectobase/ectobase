@@ -42,7 +42,7 @@ var _ = Describe("fences", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
 				Epoch:      epoch,
 				Reason:     reason,
-				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: epoch, Interfaces: []string{"eth0", "eth1"}},
+				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: enforcers[0], Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: epoch}, {Name: "eth1", UpToEpoch: epoch}}}}},
 				Enforcers:  enforcers,
 
 				HostExclusionRequired: reason == runtimev1alpha1.FenceReasonHostLost,

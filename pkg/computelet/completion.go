@@ -88,7 +88,7 @@ func completionConditions(inst *runtimev1alpha1.MachineInstance, nets map[string
 }
 
 // ownGrants says whether every grant copy inst names is owned by it (by
-// UID) and, for an interface, at its epoch.
+// UID).
 func ownGrants(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
 	owns := func(o metav1.Object) bool {
 		ref := metav1.GetControllerOf(o)
@@ -96,7 +96,7 @@ func ownGrants(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1
 	}
 	for _, iface := range inst.Spec.Interfaces {
 		na := nets[iface.AttachmentName]
-		if na == nil || !owns(na) || na.Spec.Epoch != inst.Spec.Epoch {
+		if na == nil || !owns(na) {
 			return false
 		}
 	}

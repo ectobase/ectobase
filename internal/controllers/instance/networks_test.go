@@ -51,6 +51,7 @@ func TestResolveNetworks(t *testing.T) {
 		pinned(m, 3, "eth1", "evpn", "current.test", true), // the grant at the epoch keeps its own
 		pinned(m, 2, "eth1", "evpn", "stale.test", false),
 	}
+	grants[1].Spec.Epoch = 1006 // its interface was added to that assignment later
 	got, missing = ResolveNetworks(m, 3, grants, nil)
 	if len(missing) != 0 || got["eth0"].PluginRef.Name != "older.test" || got["eth0"].LiveMigration ||
 		got["eth1"].PluginRef.Name != "current.test" {

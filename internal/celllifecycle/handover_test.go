@@ -257,7 +257,7 @@ func TestNothingButTheFirstDiskGivesTheMachine(t *testing.T) {
 			a.Spec.Volumes, x.Spec.Volumes = nil, nil
 			a.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}}
 			x.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}}
-			a.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []string{"eth0"}}}}
+			a.Status.Execution.Subjects = &runtimev1alpha1.DelegatedSubjects{Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 6}}}}}
 			b, g := nic("web.e5.eth0", 5), nic("web.e6.eth0", 6)
 			b.Spec.Delegation, b.Labels[runtimev1alpha1.LabelCentralUID] = &runtimev1alpha1.EpochDelegation{UpToEpoch: last}, "net-base"
 			g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Mode = "web.e6", "uid-web.e6", runtimev1alpha1.GrantModeActive

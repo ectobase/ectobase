@@ -49,6 +49,9 @@ volume or an interface, and refuse every call of one that has ended.
   epochs. A provider makes a cell's calls under that record, and its backend refuses the calls of any other cell. The
   record ends when the assignment's grant is released or its range is cut off, and never comes back.
 - **A Volume counts for itself.** It has epochs of its own, as it can outlive its Machine.
+- **An interface that is added later does too.** It gets the 1000 epochs above everything that the Machine used so
+  far. So it can come back after it was removed, although its provider ended the range before for good. The next
+  assignment begins above that range, and there the interface counts as the Machine does again.
 
 A number alone stops nobody: a host that is cut off from the cell reads no database. So the old run also has to be
 **fenced**, which means that the backend itself keeps it from writing. The order is an object, a `Fence`. It names

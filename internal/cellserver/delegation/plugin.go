@@ -438,11 +438,16 @@ func recordedVolume(s *runtimeapi.DelegatedSubjects, uid types.UID) (runtimeapi.
 	return runtimeapi.FenceVolume{}, false
 }
 
-// recordedInterface: s records the interface name under plugin.
-func recordedInterface(s *runtimeapi.DelegatedSubjects, plugin, name string) bool {
-	return s != nil && slices.ContainsFunc(s.Plugins, func(n runtimeapi.FenceNetworkPlugin) bool {
-		return n.Plugin == plugin && slices.Contains(n.Interfaces, name)
-	})
+// recordedInterface is s's entry of the interface name under plugin.
+func recordedInterface(s *runtimeapi.DelegatedSubjects, plugin, name string) (runtimeapi.FenceInterface, bool) {
+	if s != nil {
+		for _, n := range s.Plugins {
+			if i := slices.IndexFunc(n.Interfaces, func(i runtimeapi.FenceInterface) bool { return i.Name == name }); n.Plugin == plugin && i >= 0 {
+				return n.Interfaces[i], true
+			}
+		}
+	}
+	return runtimeapi.FenceInterface{}, false
 }
 
 // volumeUID is the Volume a grant is of.

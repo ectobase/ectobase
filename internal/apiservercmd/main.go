@@ -288,8 +288,8 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 		if ref := inst.Spec.CellRef; ref != nil {
 			i.Cell = &runtimeapi.CellObjectReference{Name: ref.Name, UID: ref.UID}
 		}
-		if r := inst.Spec.Delegation; r != nil {
-			i.Delegation = &grantassignment.Delegation{Epoch: inst.Spec.Epoch, UpToEpoch: r.UpToEpoch}
+		if inst.Spec.Delegation != nil {
+			i.Delegation = &grantassignment.Delegation{}
 			d := inst.Status.Delegation
 			i.Delegation.Releasing = d != nil && d.Phase == runtimev1alpha1.DelegationPhaseRevoking && d.RevokeReason == ""
 			if d != nil && d.Subjects != nil {

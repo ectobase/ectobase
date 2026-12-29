@@ -24,11 +24,11 @@ import (
 	"github.com/ectobase/ectobase/internal/index"
 )
 
-// NextEpoch is the epoch m moves to next: above its epoch, above every epoch
-// a migration attempt took, and above the last range a cell got. None of
-// those is ever used again.
+// NextEpoch is the epoch m, or an interface that is added to it, moves to next: above its
+// epoch, above every epoch a migration attempt took, and above the last range that a cell
+// got for it or for one interface. None of those is ever used again.
 func NextEpoch(m *computev1alpha1.Machine) int64 {
-	next := max(m.Status.Epoch, m.Status.DelegatedUpToEpoch)
+	next := max(m.Status.Epoch, m.Status.DelegatedUpToEpoch, m.Status.InterfacesUpToEpoch)
 	if st := m.Status.Migration; st != nil {
 		next = max(next, st.LastAttemptEpoch)
 	}
@@ -43,6 +43,7 @@ var refusalOrder = []string{
 	computev1alpha1.ReasonNoProvider,
 	computev1alpha1.ReasonProviderUnavailable,
 	computev1alpha1.ReasonIntegrityIncident,
+	computev1alpha1.ReasonAttachmentNotPrepared, // of one interface, never of the Machine
 }
 
 // refusals are the reasons found, each with its messages.

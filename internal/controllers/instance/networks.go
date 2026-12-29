@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -24,6 +25,8 @@ import (
 // spec §3.3): the plugin, by the name and UID of its NetworkPlugin, its selectors, the
 // device kinds and the live-migration policy.
 type NetworkResolution struct {
+	// Epoch is the epoch of the grant, from the record of its assignment: 0 until it is there.
+	Epoch         int64
 	ClassName     string
 	BackendRef    *runtimev1alpha1.TypedObjectReference
 	PluginRef     runtimev1alpha1.NetworkPluginReference
@@ -76,10 +79,10 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 		for i := range grants {
 			na := &grants[i]
 			if !ownedBy(na, m.UID) || na.Spec.Interface != iface.Name || na.Spec.ClassName != iface.Attachment.ClassName ||
-				na.Spec.PluginRef == nil || na.Spec.Epoch > epoch {
+				na.Spec.PluginRef == nil || assignmentEpoch(na) > epoch {
 				continue
 			}
-			if best == nil || na.Spec.Epoch > best.Spec.Epoch {
+			if best == nil || assignmentEpoch(na) > assignmentEpoch(best) {
 				best = na
 			}
 		}
@@ -95,6 +98,15 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 		resolved[iface.Name] = res
 	}
 	return resolved, missing
+}
+
+// assignmentEpoch is the epoch of the assignment that na is a grant of. Its own is higher if
+// its interface was added later.
+func assignmentEpoch(na *runtimev1alpha1.NetworkAttachment) int64 {
+	if epoch, err := strconv.ParseInt(na.Labels[runtimev1alpha1.LabelEpoch], 10, 64); err == nil {
+		return epoch
+	}
+	return na.Spec.Epoch
 }
 
 // backendRef is ref as a grant has it.
