@@ -74,6 +74,13 @@ func DecisionFenceName(m MachineReference, epoch int64) string {
 	return runtimeapi.DecisionFenceName(runtimeapi.MachineReference(m), epoch)
 }
 
+// CutsOff reports whether plugin has to cut off iface up to epoch, or further.
+func (n *FenceNetwork) CutsOff(plugin, iface string, epoch int64) bool {
+	return slices.ContainsFunc(n.Plugins, func(p FenceNetworkPlugin) bool {
+		return p.Plugin == plugin && slices.ContainsFunc(p.Interfaces, func(i FenceInterface) bool { return i.Name == iface && i.UpToEpoch >= epoch })
+	})
+}
+
 // FencedUpTo is the highest epoch of its Machine that f is about.
 func FencedUpTo(f *Fence) int64 {
 	return max(f.Spec.Epoch, f.Spec.BurnedUpToEpoch, f.Spec.DelegatedUpToEpoch)

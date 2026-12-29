@@ -172,12 +172,14 @@ func (b *backend) newGrants(ns, machine string, epoch int64, placed bool, n int)
 		cell = testenv.TestCell()
 	}
 	var interfaces []string
+	plugin := runtimev1alpha1.FenceNetworkPlugin{Plugin: b.plugin}
 	for i := range n {
 		interfaces = append(interfaces, fmt.Sprintf("eth%d", i))
+		plugin.Interfaces = append(plugin.Interfaces, runtimev1alpha1.FenceInterface{Name: interfaces[i]})
 	}
 	instance, registration := fmt.Sprintf("%s.e%d", machine, epoch), b.registration()
 	uid := testenv.NewAssignment(ctx, central, ns, instance, cell, runtimev1alpha1.DelegatedSubjects{
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: b.plugin, Interfaces: interfaces}}})
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{plugin}})
 	var grants []*runtimev1alpha1.NetworkAttachment
 	for _, iface := range interfaces {
 		na := &runtimev1alpha1.NetworkAttachment{

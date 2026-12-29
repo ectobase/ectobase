@@ -532,8 +532,8 @@ func (x *Delegation) GetHandoverFromAssignmentUid() string {
 // is. A release is OK and changes nothing if that one's base_epoch is above
 // up_to_epoch, as this one is over already. Otherwise it is
 // DELEGATED_TO_ANOTHER, and the caller must Fence. Another delegation may be
-// one of the same assignment: a volume removed and added again has a new
-// range, which a delayed release of the old one must not end.
+// one of the same assignment: a volume or interface removed and added again has
+// a new range, which a delayed release of the old one must not end.
 type EndedDelegation struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// assignment_uid is the UID of the assignment that the delegation was given

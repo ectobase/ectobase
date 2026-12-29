@@ -21,6 +21,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/index"
@@ -456,7 +457,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	for _, g := range p.grants {
 		taken[g.GetName()] = true
 		deletionPending = deletionPending || !g.GetDeletionTimestamp().IsZero()
-		retiringOrUnrecorded = retiringOrUnrecorded || !slices.ContainsFunc(record, func(s Subject) bool { return s.Of(a, g) })
+		retiringOrUnrecorded = retiringOrUnrecorded || !slices.ContainsFunc(record, func(s Subject) bool { return s.Of(g) })
 	}
 	entryOf := func(of func(Subject) bool) *Subject {
 		if i := slices.IndexFunc(record, of); i >= 0 {
@@ -520,6 +521,13 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		p.foreign[vol.UID] = false
 		record, added = append(record, Subject{VolumeUID: g.VolumeUID, Pool: g.Pool, UpToEpoch: g.Epoch + runtimev1alpha1.DelegatedEpochs}), true
 	}
+	// What the assignment begins with has its range: nothing was recorded before. An
+	// interface that comes later may have been there before, and its backend ended that range
+	// for good. Those of a prepared range do not change (see prepare).
+	upTo := a.Spec.Delegation.UpToEpoch
+	if a.Status.Delegation != nil && from == nil {
+		upTo = 0
+	}
 	for _, iface := range m.Spec.Interfaces {
 		res, ok := networks[iface.Name]
 		if !ok || entryOf(func(s Subject) bool { return s.Interface == iface.Name }) != nil {
@@ -540,7 +548,16 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			p.networks.merge(refused)
 			continue
 		}
-		record, added = append(record, Subject{Interface: iface.Name, Plugin: res.PluginRef.Name}), true
+		if upTo == 0 {
+			if refused, upTo, err = r.interfaceRange(ctx, m, iface.Name); err != nil {
+				return nil, err
+			}
+			if upTo == 0 {
+				p.networks.merge(refused)
+				continue
+			}
+		}
+		record, added = append(record, Subject{Interface: iface.Name, Plugin: res.PluginRef.Name, UpToEpoch: upTo}), true
 	}
 	if added {
 		if err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Subjects = Record(record) }); err != nil {
@@ -555,7 +572,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	if DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhaseActive {
 		listed := func(of func(Subject) bool) bool {
 			s := entryOf(of)
-			return s != nil && !slices.ContainsFunc(p.grants, func(g client.Object) bool { return s.Of(a, g) && !g.GetDeletionTimestamp().IsZero() })
+			return s != nil && !slices.ContainsFunc(p.grants, func(g client.Object) bool { return s.Of(g) && !g.GetDeletionTimestamp().IsZero() })
 		}
 		listedVolumes = slices.DeleteFunc(slices.Clone(listedVolumes), func(mv computev1alpha1.MachineVolume) bool {
 			return volumes[mv.Name] == nil || !listed(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID })
@@ -593,6 +610,36 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	return p, nil
 }
 
+// interfaceRange takes a range of epochs for the interfaces that this pass adds to the
+// assignment of m, iface the first of them, and returns its end, or why there is none. It
+// is taken before it is recorded, so a pass that ends in between leaves a gap. The write is
+// guarded by what m was read at, whose epoch is the assignment's.
+//
+// There is none while m migrates: it would be above the epochs that m goes to, and the
+// backend would refuse those.
+func (r *Reconciler) interfaceRange(ctx context.Context, m *computev1alpha1.Machine, iface string) (refusals, int64, error) {
+	refused := refusals{}
+	if computev1alpha1.MigrationActive(m.Status.Migration) {
+		refused.add(computev1alpha1.ReasonAttachmentNotPrepared, "interface %s was added while the VM moves, and gets its network after that", iface)
+		return refused, 0, nil
+	}
+	upTo, err := runtimev1alpha1.DelegatedRangeEnd(NextEpoch(m), runtimev1alpha1.MaxDelegatedMachineEpoch)
+	if err != nil {
+		refused.add(computev1alpha1.ReasonEpochsExhausted, "interface %s: %v", iface, err)
+		return refused, 0, nil
+	}
+	obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).WithResourceVersion(m.ResourceVersion).
+		WithStatus(computeac.MachineStatus().WithInterfacesUpToEpoch(upTo))
+	if err := r.Status().Apply(ctx, obj, client.FieldOwner(InterfaceEpochFieldManager), client.ForceOwnership); err != nil {
+		return nil, 0, fmt.Errorf("taking a range of epochs for interface %s: %w", iface, err)
+	}
+	m.Status.InterfacesUpToEpoch = upTo
+	if obj.ResourceVersion != nil {
+		m.ResourceVersion = *obj.ResourceVersion
+	}
+	return refused, upTo, nil
+}
+
 // volumeOf is the UID of the Volume grant is of, "" for a network grant.
 func volumeOf(grant client.Object) types.UID {
 	return types.UID(grant.GetLabels()[storagev1alpha1.LabelVolumeUID])
@@ -628,7 +675,7 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 	// free reports whether the grant of s may be applied under name.
 	free := func(s Subject, name string) bool {
 		g := existing[name]
-		return g == nil || (s.Of(a, g) && g.GetDeletionTimestamp().IsZero())
+		return g == nil || (s.Of(g) && g.GetDeletionTimestamp().IsZero())
 	}
 	vols := map[string]VolumeGrant{}
 	for _, mv := range m.Spec.Volumes {
@@ -641,10 +688,10 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 			continue
 		}
 		// The volume's grant under another name goes first.
-		if slices.ContainsFunc(grants, func(g client.Object) bool { return g.GetName() != name && record[i].Of(a, g) }) {
+		if slices.ContainsFunc(grants, func(g client.Object) bool { return g.GetName() != name && record[i].Of(g) }) {
 			continue
 		}
-		g := VolumeGrant{Epoch: record[i].GrantEpoch(a), VolumeUID: vol.UID, Pool: record[i].Pool}
+		g := VolumeGrant{Epoch: record[i].GrantEpoch(), VolumeUID: vol.UID, Pool: record[i].Pool}
 		if va, ok := existing[name].(*runtimev1alpha1.VolumeAttachment); ok {
 			g.UID = va.UID
 			if ref := va.Spec.StorageProviderRef; ref != nil {
@@ -671,6 +718,7 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 		if na, ok := made.(*runtimev1alpha1.NetworkAttachment); ok && na.Spec.PluginRef != nil {
 			res = ResolutionOfGrant(na)
 		}
+		res.Epoch = record[i].GrantEpoch()
 		nets[name] = res
 	}
 	// delegation is the range of the grant called name, for s, and what it takes over
@@ -693,7 +741,7 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 	netGrants, volGrants := ExpandGrants(m, a.Spec.Epoch, a.UID, vols, nets)
 	for _, na := range netGrants {
 		na.WithFinalizers(runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation)
-		na.Spec.WithDelegation(delegation(*na.Name, a.Spec.Delegation.UpToEpoch, func(s Subject) bool { return s.Interface == *na.Spec.Interface }))
+		na.Spec.WithDelegation(delegation(*na.Name, *na.Spec.Epoch+runtimev1alpha1.DelegatedEpochs, func(s Subject) bool { return s.Interface == *na.Spec.Interface }))
 		if g := existing[*na.Name]; g != nil {
 			na.WithUID(g.GetUID())
 			if shows(g, na) {

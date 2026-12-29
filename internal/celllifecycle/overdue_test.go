@@ -92,7 +92,7 @@ func TestAHostThatDoesNotLetGoInTime(t *testing.T) {
 					volumes++
 				}
 				if _, ok := o.(*runtimev1alpha1.NetworkAttachment); ok {
-					a.Status.Execution.Subjects.Plugins = []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []string{"eth0"}}}
+					a.Status.Execution.Subjects.Plugins = []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 6}}}}
 				}
 			}
 			r := reconciler()

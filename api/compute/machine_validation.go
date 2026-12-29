@@ -86,6 +86,9 @@ func validateDelegated(m *Machine) field.ErrorList {
 	case st.DelegatedUpToEpoch != end:
 		errs = append(errs, field.Invalid(p, st.DelegatedUpToEpoch, fmt.Sprintf("must be status.epoch+%d, %d, or below status.epoch", delegation.Epochs, end)))
 	}
+	if e := st.InterfacesUpToEpoch; e != 0 && (e <= delegation.Epochs || e > delegation.MaxMachineEpoch) {
+		errs = append(errs, field.Invalid(status.Child("interfacesUpToEpoch"), e, fmt.Sprintf("must be the end of a range, an epoch+%d of at most %d", delegation.Epochs, delegation.MaxMachineEpoch)))
+	}
 	if e := st.ExecutionEpoch; e < 0 || e > max(0, st.DelegatedUpToEpoch) {
 		errs = append(errs, field.Invalid(status.Child("executionEpoch"), e, "must be an epoch of a delegated range (status.delegatedUpToEpoch)"))
 	}
@@ -94,7 +97,10 @@ func validateDelegated(m *Machine) field.ErrorList {
 
 // validateDelegatedUpdate keeps every epoch a cell may have used from being
 // handed out again: the end of the last range never goes down, a new epoch is
-// above it, and a range is taken only with a new epoch, in one write.
+// above it, and a range is taken only with a new epoch, in one write. The same goes for the
+// ranges that single interfaces got. Such a range is above all epochs that the Machine used,
+// and it is taken while the Machine does not migrate: it would be above the epochs that the
+// migration goes to.
 func validateDelegatedUpdate(m, old *Machine) field.ErrorList {
 	status := field.NewPath("status")
 	p := status.Child("delegatedUpToEpoch")
@@ -106,6 +112,28 @@ func validateDelegatedUpdate(m, old *Machine) field.ErrorList {
 		return field.ErrorList{field.Invalid(status.Child("epoch"), m.Status.Epoch, fmt.Sprintf("must be above %d, the last epoch delegated to a cell", was))}
 	case m.Status.Epoch == old.Status.Epoch && now != was:
 		return field.ErrorList{field.Forbidden(p, "is set only with a new status.epoch")}
+	}
+	return validateInterfaceEpochs(m, old)
+}
+
+func validateInterfaceEpochs(m, old *Machine) field.ErrorList {
+	status := field.NewPath("status")
+	p := status.Child("interfacesUpToEpoch")
+	was, now := old.Status.InterfacesUpToEpoch, m.Status.InterfacesUpToEpoch
+	used := max(old.Status.Epoch, old.Status.DelegatedUpToEpoch, was)
+	if st := old.Status.Migration; st != nil {
+		used = max(used, st.LastAttemptEpoch)
+	}
+	switch {
+	case now < was:
+		return field.ErrorList{field.Invalid(p, now, fmt.Sprintf("may not decrease below %d", was))}
+	case m.Status.Epoch != old.Status.Epoch && m.Status.Epoch <= was:
+		return field.ErrorList{field.Invalid(status.Child("epoch"), m.Status.Epoch, fmt.Sprintf("must be above %d, the last epoch of an interface", was))}
+	case now == was:
+	case now-delegation.Epochs <= used:
+		return field.ErrorList{field.Invalid(p, now, fmt.Sprintf("must be the end of a range that begins above %d, the last epoch used", used))}
+	case m.Status.Epoch != old.Status.Epoch || migrationInProgress(m.Status.Migration):
+		return field.ErrorList{field.Forbidden(p, "an interface gets no range while its Machine migrates or takes a new epoch")}
 	}
 	return nil
 }

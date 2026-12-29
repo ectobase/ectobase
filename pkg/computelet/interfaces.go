@@ -87,7 +87,7 @@ func cardNames(cards []*machinev1alpha1.Interface) string {
 // unplugged while a live migration holds the machine.
 //
 // A copy being deleted that the instance still names is not a removed interface: the instance
-// waits for its grants (readyAt), and the finalizer stays until the instance releases. The
+// waits for its grants (networkReady), and the finalizer stays until the instance releases. The
 // cache suffices for the copies: one whose finalizer it has not seen yet enqueues the instance
 // again once it does, and release reads past it.
 //

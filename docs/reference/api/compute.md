@@ -176,6 +176,9 @@ The status is what became of the request.
 `delegatedUpToEpoch`{ #machinestatus-delegateduptoepoch } integer
 :   `delegatedUpToEpoch` is the last epoch of the range that the cell got with the assignment: epoch+1000. It never goes down, and the next assignment begins above it.
 
+`interfacesUpToEpoch`{ #machinestatus-interfacesuptoepoch } integer
+:   `interfacesUpToEpoch` is the end of the last range of epochs that an interface got which was added after the assignment was made. The others have the Machine's epochs. It never goes down, and the next assignment, and the next such interface, begins above it.
+
 `executionEpoch`{ #machinestatus-executionepoch } integer
 :   `executionEpoch` is the epoch at which the VM runs, as its cell reported it last. Nothing is decided by it.
 
@@ -719,7 +722,7 @@ The types in `status.conditions` of the kinds above.
 `NetworkReady`{ #condition-networkready }
 :   `NetworkReady` is there only while it is False: an interface of the Machine's current epoch has no usable network grant. The reason is the first that holds of `ClassNotFound`, `NoProvider`, `ProviderUnavailable`, `DelegationEnded`, `BindingConflict` and `AttachmentNotPrepared`.
 
-    `DelegationEnded`: the interface was removed and added again under the same name. It gets no epochs until the Machine has its next assignment, which an offline move brings.
+    `DelegationEnded`: the network backend has ended the epochs that the interface has, for example because central was restored from an old backup. The interface gets higher ones if it is removed and added again, or with the next assignment, which an offline move brings.
 
 `HostScheduled`{ #condition-hostscheduled }
 :   `HostScheduled` is there only while it is False: the Machine's current epoch has no host. Either no cell takes it, or no host of its cell does. Reason and message are those of the assignment.
@@ -808,7 +811,7 @@ The reasons of these conditions, by name. The message of a condition has the det
 :   The epoch was fenced or released, and the Machine has moved on to the next one.
 
 `AttachmentNotPrepared`{ #reason-attachmentnotprepared }
-:   The network provider cannot prepare the attachment of an interface yet. The message says what is in the way, such as another Machine that still has the interface. It goes on by itself once that is gone.
+:   The network provider cannot prepare the attachment of an interface yet. The message says what is in the way, such as another Machine that still has the interface, or a migration of this one that was under way when the interface was added. It goes on by itself once that is gone.
 
 `AwaitingExclusion`{ #reason-awaitingexclusion }
 :   The Machine's cell is Lost. Nothing is fenced or recovered until an operator confirms that nothing runs in the cell any more, with the annotation `compute.ectobase.dev/exclusion-confirmed` on the ComputeCell.

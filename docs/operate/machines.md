@@ -113,7 +113,7 @@ ectoctl -n <namespace> move <machine> --to <cell>
 
 A power cycle, a drained host, a lost host and a live move change nothing. To drop the change, name the old
 network again. If the new interface of a running VM was given a wrong network, it can also be removed and
-added again under another name.
+added again.
 
 A VM that never ran does not wait: it starts anew with the network that the user names.
 

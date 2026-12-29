@@ -17,10 +17,11 @@ import (
 type NetworkRuntimeFixture struct {
 	// Dial connects to the NetworkRuntime server. Required.
 	Dial Dialer
-	// NewContext returns a valid opaque grant context for subject. It is
-	// called once per subject and gets no attachment id or epoch: every
-	// attachment of the subject, at any epoch and in either mode, uses the
-	// context it returns. Required.
+	// NewContext returns a valid opaque grant context for subject. It gets no
+	// attachment id or epoch: every attachment of the subject, at any epoch and
+	// in either mode, uses the context it returns. It is called once per subject,
+	// and again for an interface that comes back: that may be on another network,
+	// so another context is the better test. Required.
 	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
 	// SourceBinding and TargetBinding return the binding the provider's
 	// NetworkPlugin would answer for an attachment of subject on each of two
@@ -78,8 +79,8 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	client := func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient {
 		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
-	newNetwork := func(t *testing.T) network {
-		n := network{subject: newNetworkSubject()}
+	networkOf := func(t *testing.T, subject *corev1alpha1.NetworkSubject) network {
+		n := network{subject: subject}
 		n.context = f.NewContext(t, n.subject)
 		for i, binding := range []func(*testing.T, *corev1alpha1.NetworkSubject) []byte{f.TargetBinding, f.SourceBinding} {
 			if binding != nil {
@@ -88,7 +89,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		}
 		return n
 	}
-	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
+	networkDelegation{f: f, tm: tm, client: client, networkOf: networkOf}.rows(t)
 }
 
 // subjectFencingRow checks that a Fence, which names no host, cuts off the active holder and a live migration's target, for

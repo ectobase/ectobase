@@ -166,7 +166,7 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 // Bindable reports whether inst may be bound to a host. It must be unbound,
 // a migration target, an execution or a reservation (never an assignment), and not
 // terminating, and every grant it names must have a Ready copy: a network
-// grant at the instance's epoch and owned by the instance (see grantOf), a
+// grant owned by the instance (see grantOf), whose epoch may be another one, a
 // volume grant for this instance (see volumeReadyFor). nets and vols hold the
 // grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
@@ -180,7 +180,7 @@ func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1a
 	}
 	for _, iface := range inst.Spec.Interfaces {
 		na, ok := nets[iface.AttachmentName]
-		if !ok || !grantOf(na, inst) || !readyAt(na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
+		if !ok || !grantOf(na, inst) || na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 			return false
 		}
 	}
@@ -212,10 +212,6 @@ func grantOf(grant metav1.Object, inst *runtimev1alpha1.MachineInstance) bool {
 	return slices.ContainsFunc(grant.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
 		return ref.UID == inst.UID
 	})
-}
-
-func readyAt(phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
-	return phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
 }
 
 // ClassCapacity is what a cell reports for one machine class.

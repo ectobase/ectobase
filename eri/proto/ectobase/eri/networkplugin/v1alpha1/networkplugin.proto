@@ -43,7 +43,7 @@ message AttachRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
   // mode is how the attachment holds the interface.
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
@@ -91,7 +91,7 @@ message PromoteRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
   // host is the host that the request is made on (core.HostIncarnation).
   ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
@@ -103,7 +103,7 @@ message DetachRequest {
   string attachment_id = 1;
   // subject is the interface.
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
-  // epoch is the Machine's epoch.
+  // epoch is the interface's epoch.
   int64 epoch = 3;
 }
 message DetachResponse {}

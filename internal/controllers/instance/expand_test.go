@@ -131,12 +131,14 @@ func testVolumes() map[string]VolumeGrant {
 }
 
 // testNetworks is what the grants of testMachine's interfaces are made with: plugin
-// evpn.ectobase.dev, its fabric selector, live migration, no host fencing.
+// evpn.ectobase.dev, its fabric selector, live migration, no host fencing. eth1 was added
+// later, and has epochs of its own.
 func testNetworks() map[string]NetworkResolution {
-	res := NetworkResolution{ClassName: "evpn", PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true,
+	res := NetworkResolution{Epoch: 2, ClassName: "evpn", PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true,
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: `plugin.attributes["evpn.ectobase.dev/fabric"].string == "default"`}}}}
 	withRef := res
 	withRef.BackendRef = backendRef(testMachine().Spec.Interfaces[0].Attachment.Ref)
+	res.Epoch = 1003
 	return map[string]NetworkResolution{"eth0": withRef, "eth1": res}
 }
 
@@ -188,7 +190,7 @@ func TestExpandGrants(t *testing.T) {
 		"instanceName": "web-0.e2",
 		"instanceUID": "i-uid",
 		"interface": "eth1",
-		"epoch": 2,
+		"epoch": 1003,
 		"mode": "Active",
 		"pluginRef": {"name": "evpn.ectobase.dev", "uid": "plugin-uid"},
 		"selectors": [{"cel": {"expression": "plugin.attributes[\"evpn.ectobase.dev/fabric\"].string == \"default\""}}],

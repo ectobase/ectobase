@@ -646,6 +646,11 @@ func (s *DelegatedSubjects) shifted(k int64) *DelegatedSubjects {
 		for i := range out.Volumes {
 			out.Volumes[i].UpToEpoch += k
 		}
+		for i := range out.Plugins {
+			for j := range out.Plugins[i].Interfaces {
+				out.Plugins[i].Interfaces[j].UpToEpoch += k
+			}
+		}
 	}
 	return out
 }
@@ -660,7 +665,7 @@ func errRecordUnheld() *field.Error {
 func (s *DelegatedSubjects) empty() bool { return s == nil || len(s.Volumes)+len(s.Plugins) == 0 }
 
 // validateSubjects checks a record: each volume and each interface once, each
-// volume at the epoch of its assignment grant plus offset.
+// at the epoch of its assignment grant plus offset.
 func validateSubjects(s *DelegatedSubjects, offset int64, p *field.Path) field.ErrorList {
 	if s == nil {
 		return nil
@@ -695,15 +700,18 @@ func validateSubjects(s *DelegatedSubjects, offset int64, p *field.Path) field.E
 		if len(n.Interfaces) == 0 {
 			errs = append(errs, field.Required(np.Child("interfaces"), "a plugin without one is not recorded"))
 		}
-		for j, name := range n.Interfaces {
+		for j, iface := range n.Interfaces {
 			ip := np.Child("interfaces").Index(j)
 			switch {
-			case name == "":
-				errs = append(errs, field.Required(ip, ""))
-			case interfaces.Has(name):
-				errs = append(errs, field.Duplicate(ip, name))
+			case iface.Name == "":
+				errs = append(errs, field.Required(ip.Child("name"), ""))
+			case interfaces.Has(iface.Name):
+				errs = append(errs, field.Duplicate(ip.Child("name"), iface.Name))
 			}
-			interfaces.Insert(name)
+			interfaces.Insert(iface.Name)
+			if iface.UpToEpoch <= offset {
+				errs = append(errs, field.Invalid(ip.Child("upToEpoch"), iface.UpToEpoch, fmt.Sprintf("must be the epoch of the interface's assignment grant+%d", offset)))
+			}
 		}
 	}
 	return errs
@@ -736,8 +744,8 @@ func recorded(s *DelegatedSubjects) map[string]string {
 		out["volume "+string(v.VolumeUID)] = fmt.Sprintf("%s up to %d", v.Pool, v.UpToEpoch)
 	}
 	for _, n := range s.Plugins {
-		for _, name := range n.Interfaces {
-			out["interface "+name] = n.Plugin
+		for _, iface := range n.Interfaces {
+			out["interface "+iface.Name] = fmt.Sprintf("%s up to %d", n.Plugin, iface.UpToEpoch)
 		}
 	}
 	return out

@@ -60,7 +60,7 @@ var _ = Describe("a delegated Machine", func() {
 		var out []string
 		for _, s := range instance.RecordOf(assignment(g)) {
 			if s.Interface != "" {
-				out = append(out, s.Interface+"@"+s.Plugin)
+				out = append(out, fmt.Sprintf("%s@%s<=%d", s.Interface, s.Plugin, s.UpToEpoch))
 			} else {
 				out = append(out, fmt.Sprintf("%s@%s<=%d", s.VolumeUID, s.Pool, s.UpToEpoch))
 			}
@@ -69,6 +69,22 @@ var _ = Describe("a delegated Machine", func() {
 	}
 	entry := func(vol *storagev1alpha1.Volume, epoch int64) string {
 		return fmt.Sprintf("%s@%s<=%d", vol.UID, f.pool, epoch+w)
+	}
+	nicEntry := func(name, plugin string, epoch int64) string {
+		return fmt.Sprintf("%s@%s<=%d", name, plugin, epoch+w)
+	}
+	// ranges are the epoch of the grant of interface name, and what the Machine shows as taken.
+	ranges := func(m *computev1alpha1.Machine, name string) (epoch, upTo int64) {
+		GinkgoHelper()
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e1."+name), na)).To(Succeed())
+			g.Expect(na.DeletionTimestamp).To(BeNil())
+			g.Expect(na.Spec.Delegation.UpToEpoch).To(Equal(na.Spec.Epoch + w))
+			g.Expect(na.Labels[runtimev1alpha1.LabelEpoch]).To(Equal("1"), "it is a grant of the assignment web.e1")
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+		}).Should(Succeed())
+		return na.Spec.Epoch, m.Status.InterfacesUpToEpoch
 	}
 
 	Describe("eligibility", func() {
@@ -182,7 +198,7 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(a.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 		Expect(a.Spec.HostRef).To(BeNil())
 		Expect(instance.DelegationPhaseOf(a)).To(Equal(runtimev1alpha1.DelegationPhasePreparing), "partly delegated")
-		Expect(entries(Default)).To(ConsistOf(entry(vol, 8), "eth0@"+f.plugin))
+		Expect(entries(Default)).To(ConsistOf(entry(vol, 8), nicEntry("eth0", f.plugin, 1)))
 		Expect(counter("web-root")).To(Equal(8 + w))
 
 		va := &runtimev1alpha1.VolumeAttachment{}
@@ -219,7 +235,7 @@ var _ = Describe("a delegated Machine", func() {
 			m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data"))
 			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin))
 		})
-		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+f.plugin, "eth1@"+f.plugin))
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 1), nicEntry("eth0", f.plugin, 1), nicEntry("eth1", f.plugin, 2+w)))
 		Eventually(func(g Gomega) {
 			a := assignment(g)
 			g.Expect(a.Spec.Volumes).To(HaveLen(2))
@@ -229,6 +245,9 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(k8sClient.Get(ctx, key("web.e1.data"), va)).To(Succeed())
 			g.Expect(va.Spec.Delegation.UpToEpoch).To(Equal(1 + w))
 		}).Should(Succeed())
+
+		epoch, upTo := ranges(m, "eth1")
+		Expect([]int64{epoch, upTo}).To(Equal([]int64{2 + w, 2 + 2*w}), "above everything that the Machine used")
 
 		By("both removed: the entries stay until the provider released them")
 		f.d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
@@ -243,13 +262,31 @@ var _ = Describe("a delegated Machine", func() {
 		}).Should(Succeed())
 		Consistently(entries).WithTimeout(time.Second).Should(HaveLen(4))
 		f.d.Hold(nil)
-		Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
+		Eventually(entries).Should(ConsistOf(entry(root, 1), nicEntry("eth0", f.plugin, 1)))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.data"), va).Should(Satisfy(apierrors.IsNotFound))
 
-		By("the volume added again: it gets a new range")
-		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
-		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+f.plugin))
+		By("both added again: each gets a new range")
+		update(m, func(m *computev1alpha1.Machine) {
+			m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data"))
+			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin))
+		})
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), nicEntry("eth0", f.plugin, 1), nicEntry("eth1", f.plugin, 3+2*w)))
+		epoch, upTo = ranges(m, "eth1")
+		Expect([]int64{epoch, upTo}).To(Equal([]int64{3 + 2*w, 3 + 3*w}))
+		Expect(m.Status.Epoch).To(Equal(int64(1)), "the VM goes on")
+		Expect(instance.NextEpoch(m)).To(Equal(4+3*w), "the next assignment begins above it")
 		shows(m, computev1alpha1.ReasonDelegated, "")
+	})
+
+	It("skips a range that was taken for an interface and never recorded", func() {
+		newVolume("web-root", f.pool)
+		m := machine()
+		active()
+		Expect(k8sClient.Status().Apply(ctx, computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).
+			WithStatus(computeac.MachineStatus().WithInterfacesUpToEpoch(2+2*w)), client.FieldOwner(instance.InterfaceEpochFieldManager), client.ForceOwnership)).To(Succeed())
+		update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin)) })
+		epoch, upTo := ranges(m, "eth1")
+		Expect([]int64{epoch, upTo}).To(Equal([]int64{3 + 2*w, 3 + 3*w}))
 	})
 
 	It("leaves out of the spec what is still being released", func() {
@@ -289,11 +326,11 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing), "the change was seen")
 		}).Should(Succeed())
 		Consistently(names).WithTimeout(time.Second).Should(ConsistOf("root"), "the cell lets go of what the spec no longer names")
-		Expect(entries(Default)).To(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+f.plugin))
+		Expect(entries(Default)).To(ConsistOf(entry(root, 1), entry(data, 1), nicEntry("eth0", f.plugin, 1)))
 
-		By("both released: they come back, the volume with a new range")
+		By("both released: they come back, each with a new range")
 		f.d.Hold(nil)
-		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+other))
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), nicEntry("eth0", other, 2+w)))
 		Eventually(names).Should(ConsistOf("root", "data", "eth0"))
 	})
 
@@ -409,7 +446,7 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(va.Spec.VolumeRef.Name).To(Equal("data"))
 			Expect(entries(Default)).To(ContainElement(entry(data, 5)))
 			f.d.Hold(nil)
-			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
+			Eventually(entries).Should(ConsistOf(entry(root, 1), nicEntry("eth0", f.plugin, 1)))
 			Eventually(k8sClient.Get).WithArguments(ctx, key(va.Name), va).Should(Satisfy(apierrors.IsNotFound))
 			shows(m, computev1alpha1.ReasonDelegated, "")
 		})
@@ -448,7 +485,7 @@ var _ = Describe("a delegated Machine", func() {
 			}).Should(Succeed())
 			f.d.Hold(nil)
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.late"), late).Should(Satisfy(apierrors.IsNotFound))
-			Eventually(entries).Should(ConsistOf(entry(root, 1), "eth0@"+f.plugin))
+			Eventually(entries).Should(ConsistOf(entry(root, 1), nicEntry("eth0", f.plugin, 1)))
 			Expect(assignment(Default).UID).To(Equal(a.UID))
 		})
 
@@ -503,7 +540,7 @@ var _ = Describe("a delegated Machine", func() {
 			setCounter("web-root", 1+w)
 			f.class("later-"+f.ns.Name, nil)
 			active()
-			Expect(entries(Default)).To(ConsistOf(entry(vol, 2+w), "eth0@"+f.plugin))
+			Expect(entries(Default)).To(ConsistOf(entry(vol, 2+w), nicEntry("eth0", f.plugin, 1)))
 			Expect(counter("web-root")).To(Equal(2 + 2*w))
 
 			By("a grant that vanished although its entry is there")

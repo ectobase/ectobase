@@ -178,7 +178,8 @@ type DelegatedSubjects struct {
 	// Volumes, each once. upToEpoch is the end of the volume's range for a delegation, and
 	// the epoch of its grant for an execution.
 	Volumes []FenceVolume
-	// Plugins are the interfaces, each once, sorted by their network plugin.
+	// Plugins are the interfaces, each once, sorted by their network plugin. upToEpoch is as
+	// for a volume.
 	Plugins []FenceNetworkPlugin
 }
 

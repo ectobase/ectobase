@@ -40,8 +40,8 @@ type NetworkAttachmentSpec struct {
 	// provider has to support it too (status.liveMigration). It is taken over together
 	// with pluginRef and never changes.
 	LiveMigration bool
-	// Delegation is, on a grant of an assignment, the range of the Machine's epochs that
-	// the cell may use for this interface. It is set on no other grant.
+	// Delegation is, on a grant of an assignment, the range of the interface's epochs that
+	// the cell may use. It is set on no other grant.
 	Delegation *EpochDelegation
 	// AssignmentRef is, on a grant of an execution, the assignment and the grant there
 	// that this one comes from. It is set on no other grant and never changes.

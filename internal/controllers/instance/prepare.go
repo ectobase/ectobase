@@ -57,6 +57,7 @@ func (r *Reconciler) prepare(ctx context.Context, m *computev1alpha1.Machine, a 
 	}
 	next := m.DeepCopy()
 	next.Status.Epoch, next.Status.DelegatedUpToEpoch = epoch, upTo
+	next.Spec.Interfaces = interfacesOf(m, a) // one that comes meanwhile waits for the end of the move
 	from := &source{assignment: a, grants: grants, attempt: m.Status.Migration.AttemptID}
 	p := &runtimev1alpha1.MachineInstance{}
 	found, err := lookupIn(ctx, r.APIReader, p, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)})
@@ -108,9 +109,10 @@ func (r *Reconciler) mayPrepare(ctx context.Context, m *computev1alpha1.Machine,
 		st.AttemptID == m.Status.Migration.AttemptID && st.Phase == computev1alpha1.MigrationPhasePreparing, nil
 }
 
-// sameSubjects: a names the volumes and interfaces that m does.
+// sameSubjects: a names the volumes and interfaces that m does, but for interfaces that
+// came during the move: those wait for its end (see interfaceRange).
 func sameSubjects(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) bool {
-	return len(m.Spec.Volumes) == len(a.Spec.Volumes) && len(m.Spec.Interfaces) == len(a.Spec.Interfaces) &&
+	return len(m.Spec.Volumes) == len(a.Spec.Volumes) &&
 		len(volumesOf(m, a)) == len(a.Spec.Volumes) && len(interfacesOf(m, a)) == len(a.Spec.Interfaces)
 }
 
@@ -160,7 +162,7 @@ func (f *source) grantFrom(s Subject) client.Object {
 			continue
 		}
 		for _, g := range f.grants {
-			if had.Of(f.assignment, g) {
+			if had.Of(g) {
 				return g
 			}
 		}

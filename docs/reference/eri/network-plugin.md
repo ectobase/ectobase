@@ -28,7 +28,7 @@ ectobase sends no Attach under a generation of an earlier boot of the host, and 
 :   `subject` is the interface.
 
 `epoch`{ #attachrequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 `mode`{ #attachrequest-mode } [GrantMode](core.md#grantmode)
 :   `mode` is how the attachment holds the interface.
@@ -74,7 +74,7 @@ Promote switches a `MIGRATION_TARGET` attachment to active.
 :   `subject` is the interface.
 
 `epoch`{ #promoterequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 `host`{ #promoterequest-host } [HostIncarnation](core.md#hostincarnation)
 :   `host` is the host that the request is made on ([`core.HostIncarnation`](core.md#hostincarnation)).
@@ -94,6 +94,6 @@ Detach lets go of an attachment. OK means that nothing of it is left on the host
 :   `subject` is the interface.
 
 `epoch`{ #detachrequest-epoch } int64
-:   `epoch` is the Machine's epoch.
+:   `epoch` is the interface's epoch.
 
 **Response:** `DetachResponse`{ #detachresponse }, without fields

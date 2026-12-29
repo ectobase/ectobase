@@ -145,7 +145,7 @@ func (d *delegated) accepted(ctx context.Context) {
 func record(k int64) *runtimev1alpha1.InstanceExecution {
 	return &runtimev1alpha1.InstanceExecution{Epoch: 5 + k, Subjects: &runtimev1alpha1.DelegatedSubjects{
 		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + k}},
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: evpn, Interfaces: []string{"eth0"}}}}}
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: evpn, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 5 + k}}}}}}
 }
 
 // advance has c write execution k with its whole record.
@@ -221,7 +221,7 @@ func (d *delegated) fence(ctx context.Context, k int64, addresses ...string) *ru
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: runtimev1alpha1.FenceName(d.asg.Spec.MachineRef, 5+k), Labels: d.labels(5 + k), OwnerReferences: controllerRef(d.asg)},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: d.asg.Spec.MachineRef, Epoch: 5 + k, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(d.central)},
-			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(d.machineUID), UpToEpoch: 5 + k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
+			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(d.machineUID), Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{evpn, ssd},
 			HostExclusionRequired: true}}
 	asg := &runtimev1alpha1.MachineInstance{}

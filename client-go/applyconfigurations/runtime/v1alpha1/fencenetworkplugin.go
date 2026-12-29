@@ -12,8 +12,8 @@ package v1alpha1
 type FenceNetworkPluginApplyConfiguration struct {
 	// Plugin is the name of the NetworkPlugin.
 	Plugin *string `json:"plugin,omitempty"`
-	// Interfaces are the names of the interfaces.
-	Interfaces []string `json:"interfaces,omitempty"`
+	// Interfaces are the interfaces, each once.
+	Interfaces []FenceInterfaceApplyConfiguration `json:"interfaces,omitempty"`
 }
 
 // FenceNetworkPluginApplyConfiguration constructs a declarative configuration of the FenceNetworkPlugin type for use with
@@ -33,9 +33,12 @@ func (b *FenceNetworkPluginApplyConfiguration) WithPlugin(value string) *FenceNe
 // WithInterfaces adds the given value to the Interfaces field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the Interfaces field.
-func (b *FenceNetworkPluginApplyConfiguration) WithInterfaces(values ...string) *FenceNetworkPluginApplyConfiguration {
+func (b *FenceNetworkPluginApplyConfiguration) WithInterfaces(values ...*FenceInterfaceApplyConfiguration) *FenceNetworkPluginApplyConfiguration {
 	for i := range values {
-		b.Interfaces = append(b.Interfaces, values[i])
+		if values[i] == nil {
+			panic("nil value passed to WithInterfaces")
+		}
+		b.Interfaces = append(b.Interfaces, *values[i])
 	}
 	return b
 }

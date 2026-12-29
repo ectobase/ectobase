@@ -99,6 +99,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceCellStatus{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_FenceCellStatus(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
+		runtimev1alpha1.FenceInterface{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_FenceInterface(ref),
 		runtimev1alpha1.FenceList{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
 		runtimev1alpha1.FenceNetwork{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref),
 		runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref),
@@ -1926,6 +1927,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Format:      "int64",
 						},
 					},
+					"interfacesUpToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InterfacesUpToEpoch is the end of the last range of epochs that an interface got which was added after the assignment was made. The others have the Machine's epochs. It never goes down, and the next assignment, and the next such interface, begins above it.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"executionEpoch": {
 						SchemaProps: spec.SchemaProps{
 							Description: "ExecutionEpoch is the epoch at which the VM runs, as its cell reported it last. Nothing is decided by it.",
@@ -3538,7 +3546,7 @@ func schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref common.Reference
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Plugins are the interfaces, each once, sorted by their network plugin.",
+							Description: "Plugins are the interfaces, each once, sorted by their network plugin. upToEpoch is as for a volume.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3926,6 +3934,36 @@ func schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref common.Referen
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_FenceInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "FenceInterface is an interface and up to which of its epochs it is cut off. An interface that was added to a running VM has epochs of its own.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the name of the interface in the Machine.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"upToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UpToEpoch is the last epoch of the interface that is cut off.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"name", "upToEpoch"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_FenceList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3989,33 +4027,6 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							Format:      "",
 						},
 					},
-					"upToEpoch": {
-						SchemaProps: spec.SchemaProps{
-							Description: "UpToEpoch is the last epoch that is cut off.",
-							Default:     0,
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
-					"interfaces": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "Interfaces are the names of the interfaces.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
 					"plugins": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -4026,7 +4037,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Plugins says which network plugin has to cut off which of the interfaces. If it is not set, each network enforcer cuts off all of them.",
+							Description: "Plugins says which network plugin has to cut off which of the interfaces.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -4038,7 +4049,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetwork(ref common.ReferenceCallb
 						},
 					},
 				},
-				Required: []string{"machineUID", "upToEpoch"},
+				Required: []string{"machineUID", "plugins"},
 			},
 		},
 		Dependencies: []string{
@@ -4064,17 +4075,19 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref common.Referenc
 					"interfaces": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Interfaces are the names of the interfaces.",
+							Description: "Interfaces are the interfaces, each once.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
 									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
+										Ref: ref(runtimev1alpha1.FenceInterface{}.OpenAPIModelName()),
 									},
 								},
 							},
@@ -4084,6 +4097,8 @@ func schema_ectobase_api_runtime_v1alpha1_FenceNetworkPlugin(ref common.Referenc
 				Required: []string{"plugin", "interfaces"},
 			},
 		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceInterface{}.OpenAPIModelName()},
 	}
 }
 
@@ -6775,7 +6790,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 					},
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is the Machine's epoch that the grant is for.",
+							Description: "Epoch is the epoch of the interface that the grant is for: the Machine's, or a higher one if the interface was added while the Machine ran.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int64",
@@ -6841,7 +6856,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 					},
 					"delegation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Delegation is, on a grant of an assignment, the range of the Machine's epochs that the cell may use for this interface. It is set on no other grant.",
+							Description: "Delegation is, on a grant of an assignment, the range of the interface's epochs that the cell may use. It is set on no other grant.",
 							Ref:         ref(runtimev1alpha1.EpochDelegation{}.OpenAPIModelName()),
 						},
 					},

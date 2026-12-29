@@ -32,8 +32,10 @@ const (
 	// ClassNotFound, NoProvider, ProviderUnavailable, DelegationEnded, BindingConflict and
 	// AttachmentNotPrepared.
 	//
-	// DelegationEnded: the interface was removed and added again under the same name. It
-	// gets no epochs until the Machine has its next assignment, which an offline move brings.
+	// DelegationEnded: the network backend has ended the epochs that the interface has, for
+	// example because central was restored from an old backup. The interface gets higher ones
+	// if it is removed and added again, or with the next assignment, which an offline move
+	// brings.
 	ConditionNetworkReady = "NetworkReady"
 	// ReasonClassNotFound: the NetworkAttachmentClass of an interface does not exist, and
 	// the interface has no earlier grant to go by. No grant of the epoch is created or
@@ -44,7 +46,8 @@ const (
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonAttachmentNotPrepared: the network provider cannot prepare the attachment of an
 	// interface yet. The message says what is in the way, such as another Machine that
-	// still has the interface. It goes on by itself once that is gone.
+	// still has the interface, or a migration of this one that was under way when the
+	// interface was added. It goes on by itself once that is gone.
 	ReasonAttachmentNotPrepared = "AttachmentNotPrepared"
 	// ReasonNoProvider: a provider that the Machine needs does not run.
 	//

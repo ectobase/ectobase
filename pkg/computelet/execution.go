@@ -29,17 +29,17 @@ func isExecution(inst *runtimev1alpha1.MachineInstance) bool {
 
 // authorizeAttach is the evidence for an Attach of execution inst's interface
 // through its grant copy na: the copy, read past the cache, is still the one
-// the pass read, Ready at the epoch, inst's, and labelled for this host.
+// the pass read, Ready, inst's, and labelled for this host.
 func (r *instanceReconciler) authorizeAttach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkAttachment) error {
 	live := &runtimev1alpha1.NetworkAttachment{}
 	err := r.reader.Get(ctx, client.ObjectKeyFromObject(na), live)
 	if client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("reading the grant copy of interface %s: %w", na.Spec.Interface, err)
 	}
-	if err != nil || live.UID != na.UID || !readyAt(live, live.Status.Phase, live.Spec.Epoch, inst.Spec.Epoch) || !grantOf(live, inst) ||
+	if err != nil || live.UID != na.UID || !networkReady(live) || !grantOf(live, inst) ||
 		live.Labels[runtimev1alpha1.LabelHost] != r.host {
 		return &gateRefusal{Reason: runtimev1alpha1.ReasonWaitingForGrants, Waits: true,
-			Message: fmt.Sprintf("Attach of interface %s is not made: its grant copy is no longer Ready at epoch %d on host %s", na.Spec.Interface, inst.Spec.Epoch, r.host)}
+			Message: fmt.Sprintf("Attach of interface %s is not made: its grant copy is no longer Ready at epoch %d on host %s", na.Spec.Interface, na.Spec.Epoch, r.host)}
 	}
 	return nil
 }

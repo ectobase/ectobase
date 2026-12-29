@@ -909,11 +909,11 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 		if resp == nil {
 			continue // kept without its plugin (see realize): not attached in this pass
 		}
-		if msg := Rebound(na, resp, inst.Spec.Epoch); msg != "" {
+		if msg := Rebound(na, resp); msg != "" {
 			rebound = append(rebound, msg)
 			continue
 		}
-		obj := BindingStatus(na, resp, inst.Spec.Epoch)
+		obj := BindingStatus(na, resp)
 		if obj == nil {
 			continue
 		}
@@ -1640,8 +1640,8 @@ func (r *instanceReconciler) detachHeld(ctx context.Context, inst *runtimev1alph
 }
 
 // grants loads the grant copies inst names, by name. waits names the first
-// interface or volume whose copy is missing, being deleted or not Ready, or is a
-// network copy of another epoch, or a copy of either kind of another instance;
+// interface or volume whose copy is missing, being deleted or not Ready, or of another
+// instance;
 // "" when all are there. A volume that disks takes note of is not among them, and is
 // not waited for.
 func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, disks *onTheWay) (nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment, waits string, err error) {
@@ -1652,7 +1652,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		if err != nil {
 			return nil, nil, "", err
 		}
-		if !found || !readyAt(na, na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) || !grantOf(na, inst) {
+		if !found || !networkReady(na) || !grantOf(na, inst) {
 			return nil, nil, "interface " + iface.Name, nil
 		}
 		nets[na.Name] = na
@@ -1683,14 +1683,15 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 	return nets, vols, "", nil
 }
 
-// readyAt reports whether a grant copy is usable for an instance at epoch. A
-// copy being deleted is not: nothing is (re-)attached through it. Its
-// finalizer stays until the instance releases, as its machine has the interface.
-func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, epoch int64) bool {
-	return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && grantEpoch == epoch
+// networkReady reports whether a network grant copy is usable. One being deleted is not:
+// nothing is (re-)attached through it. Its finalizer stays until the instance releases, as
+// its machine has the interface. Whose it is, grantOf says, and not its epoch: an interface
+// that was added later has epochs of its own.
+func networkReady(na *runtimev1alpha1.NetworkAttachment) bool {
+	return na.DeletionTimestamp.IsZero() && na.Status.Phase == runtimev1alpha1.GrantPhaseReady
 }
 
-// volumeReadyFor is readyAt for a volume grant copy. Its epoch is the
+// volumeReadyFor is networkReady for a volume grant copy. Its epoch is the
 // volume's, taken from the Volume's counter in central, not the instance's,
 // so the copy is matched to inst by its instanceName instead, which names
 // inst at its epoch. A Machine re-created under its name reuses that name,

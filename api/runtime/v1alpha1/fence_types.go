@@ -118,27 +118,29 @@ type FenceSpec struct {
 type FenceNetwork struct {
 	// MachineUID is the UID of the Machine.
 	MachineUID types.UID `json:"machineUID"`
-	// UpToEpoch is the last epoch that is cut off.
-	UpToEpoch int64 `json:"upToEpoch"`
-	// Interfaces are the names of the interfaces.
-	// +optional
-	// +listType=set
-	Interfaces []string `json:"interfaces,omitempty"`
-	// Plugins says which network plugin has to cut off which of the interfaces. If it is
-	// not set, each network enforcer cuts off all of them.
-	// +optional
+	// Plugins says which network plugin has to cut off which of the interfaces.
 	// +listType=map
 	// +listMapKey=plugin
-	Plugins []FenceNetworkPlugin `json:"plugins,omitempty"`
+	Plugins []FenceNetworkPlugin `json:"plugins"`
 }
 
 // FenceNetworkPlugin is a network plugin and its interfaces.
 type FenceNetworkPlugin struct {
 	// Plugin is the name of the NetworkPlugin.
 	Plugin string `json:"plugin"`
-	// Interfaces are the names of the interfaces.
-	// +listType=set
-	Interfaces []string `json:"interfaces"`
+	// Interfaces are the interfaces, each once.
+	// +listType=map
+	// +listMapKey=name
+	Interfaces []FenceInterface `json:"interfaces"`
+}
+
+// FenceInterface is an interface and up to which of its epochs it is cut off. An interface
+// that was added to a running VM has epochs of its own.
+type FenceInterface struct {
+	// Name is the name of the interface in the Machine.
+	Name string `json:"name"`
+	// UpToEpoch is the last epoch of the interface that is cut off.
+	UpToEpoch int64 `json:"upToEpoch"`
 }
 
 // FenceVolume is a volume and up to which of its epochs it is cut off.

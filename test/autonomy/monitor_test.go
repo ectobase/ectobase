@@ -186,10 +186,12 @@ func (m *monitor) fence(f *runtimev1alpha1.Fence) {
 		}
 	}
 	if n := f.Spec.Network; n != nil {
-		for _, nic := range n.Interfaces {
-			subj := string(n.MachineUID) + "/" + nic
-			if at := m.states[networkBackend+" "+subj].FencedUpTo; at < n.UpToEpoch {
-				m.violated("Fence %s is Complete, and the network backend has %s fenced up to %d, not %d", f.Name, subj, at, n.UpToEpoch)
+		for _, p := range n.Plugins {
+			for _, nic := range p.Interfaces {
+				subj := string(n.MachineUID) + "/" + nic.Name
+				if at := m.states[networkBackend+" "+subj].FencedUpTo; at < nic.UpToEpoch {
+					m.violated("Fence %s is Complete, and the network backend has %s fenced up to %d, not %d", f.Name, subj, at, nic.UpToEpoch)
+				}
 			}
 		}
 	}

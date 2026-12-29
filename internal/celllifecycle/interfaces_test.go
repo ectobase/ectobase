@@ -4,6 +4,7 @@
 package celllifecycle
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func withEth0(t *testing.T, has bool, change ...func(x *runtimev1alpha1.MachineI
 	g.Finalizers = []string{runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation}
 	a, x := assignment(6), drained()
 	a.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}}
-	a.Status.Execution.Subjects.Plugins = []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []string{"eth0"}}}
+	a.Status.Execution.Subjects.Plugins = []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 6}}}}
 	if has {
 		g.Status.Phase = runtimev1alpha1.GrantPhaseReady
 		x.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}}
@@ -47,6 +48,42 @@ func withEth0(t *testing.T, has bool, change ...func(x *runtimev1alpha1.MachineI
 		c(x, b)
 	}
 	return reconciler(a, disk, b, readyGrant(6), g, x, racked("h"), racked("g"))
+}
+
+// TestAnInterfaceHasEpochsOfItsOwn: eth1 was added to the assignment later, with a range that
+// begins at 1006. The cell counts it as the disk: its executions have eth1 at 1006+k, the
+// record says so, and the Fence of an execution cuts each interface off at its own epoch.
+func TestAnInterfaceHasEpochsOfItsOwn(t *testing.T) {
+	r := withEth0(t, true)
+	later := &runtimev1alpha1.NetworkAttachment{ObjectMeta: labelled("web.e5.eth1", 5, runtimev1alpha1.LabelCentralUID, "later"),
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e5", InstanceUID: "central", Interface: "eth1", Epoch: 1006, Mode: runtimev1alpha1.GrantModeActive,
+			PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: "n1"}, Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: 1006 + runtimev1alpha1.DelegatedEpochs}},
+		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady}}
+	s := readStateOf(t, r)
+	s.asg.Spec.Interfaces = append(s.asg.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: later.Name})
+	s.bases = append(s.bases, networkGrant(later))
+
+	s.record().Subjects = recordOf(s.follow())
+	want := []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 6}, {Name: "eth1", UpToEpoch: 1007}}}}
+	if got := s.record().Subjects.Plugins; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the record says %+v, want %+v", got, want)
+	}
+	f := s.fenceFor(nil)
+	if !reflect.DeepEqual(f.Spec.Network.Plugins, want) {
+		t.Errorf("the Fence says %+v, want %+v", f.Spec.Network.Plugins, want)
+	}
+	for _, e := range entries(s.record()) {
+		if !fences(f, e) {
+			t.Errorf("the Fence does not cut off %+v", e)
+		}
+		if e.epoch++; fences(f, e) {
+			t.Errorf("the Fence cuts off %+v, which comes after it", e)
+		}
+		e.epoch--
+		if b := s.baseOf(e); b == nil {
+			t.Errorf("%+v is of no grant of the assignment", e)
+		}
+	}
 }
 
 // TestADrainOfAVMThatLacksAnInterface: the target of a live move has every interface of the

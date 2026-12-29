@@ -83,17 +83,18 @@ var _ = Describe("network classes", func() {
 
 		By("deleting the class, then advancing the epoch as a recovery does: the grants copy the previous ones")
 		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
-		f.advance(m, 2+w)
-		f.activeAt(2 + w)
-		asFirst(granted("web.e1002.eth0"))
-		asEdited(granted("web.e1002.eth1"))
+		f.advance(m, 3+2*w) // the range before is that of eth1
+		f.activeAt(3 + 2*w)
+		asFirst(granted("web.e2003.eth0"))
+		asEdited(granted("web.e2003.eth1"))
+		Expect(granted("web.e2003.eth1").Spec.Epoch).To(Equal(3+2*w), "what an assignment begins with has its range")
 
 		By("registering the plugin anew under its name: it takes over no interface")
 		testenv.LoseRegistration(ctx, "networkplugins", plugin.Name)
 		testenv.RegisterNetworkPlugin(ctx, k8sClient, testenv.CentralConfig(), f.plugin, "another-"+f.plugin)
-		f.advance(m, 3+2*w)
+		f.advance(m, 4+3*w)
 		f.shows(m, computev1alpha1.ReasonNoProvider, "interface eth0: network plugin "+f.plugin+" is not registered")
-		Expect(k8sClient.Get(ctx, f.key("web.e2003.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		Expect(k8sClient.Get(ctx, f.key("web.e3004.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
 	})
 
 	It("shows an interface whose class is gone before its first grant, takes no volume epoch before the first epoch, and grants it once the class exists", func() {

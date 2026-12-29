@@ -243,8 +243,8 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 
 		f, a := w.fence(ctx), first()
 		Expect(f).NotTo(BeNil())
-		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: live().UID, UpToEpoch: a.Spec.Delegation.UpToEpoch, Interfaces: []string{"eth0"},
-			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
+		Expect(f.Spec.Network).To(Equal(&runtimev1alpha1.FenceNetwork{MachineUID: live().UID,
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: a.Spec.Delegation.UpToEpoch}}}}}))
 		Expect(f.Spec.Volumes).To(Equal(a.Status.Delegation.Subjects.Volumes))
 		Expect(f.Spec.Volumes).To(HaveLen(1))
 		Expect(f.Spec.Enforcers).To(Equal([]string{"evpn", "volumepool/vpool-crash"}))

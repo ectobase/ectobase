@@ -136,6 +136,25 @@ func TestAttachAndDetachRequests(t *testing.T) {
 	}
 	expectProto(t, detach, &networkpluginv1alpha1.DetachRequest{AttachmentId: "cn-uid.3", Subject: subject, Epoch: 3})
 
+	// An interface that was added later has epochs of its own.
+	later := testNetworkGrant()
+	later.Spec.Epoch = 1007
+	attach, err = AttachRequest(testInstance(), "eth0", later, kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detach, err = DetachRequest(testInstance(), "eth0", later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promote, err := PromoteInterfaceRequest(testInstance(), "eth0", later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attach.GetEpoch() != 1007 || detach.GetEpoch() != 1007 || promote.GetEpoch() != 1007 || attach.GetAttachmentId() != "cn-uid.1007" {
+		t.Fatalf("%v, %v, %v: want the epoch of the grant, 1007, and not the instance's", attach, detach, promote)
+	}
+
 	unassigned := testNetworkGrant()
 	unassigned.Spec.AssignmentRef = nil
 	if _, err := AttachRequest(testInstance(), "eth0", unassigned, kinds); !errors.Is(err, ErrInvalid) {
@@ -300,7 +319,7 @@ func TestBindingStatus(t *testing.T) {
 	}
 	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Binding: []byte("vtep-1")}
 
-	obj := BindingStatus(na, attached, 3)
+	obj := BindingStatus(na, attached)
 	if obj == nil || obj.Status == nil || obj.Status.Binding == nil {
 		t.Fatalf("BindingStatus of an unbound copy = %v, want a binding", obj)
 	}
@@ -313,24 +332,25 @@ func TestBindingStatus(t *testing.T) {
 	}
 
 	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3}
-	if obj := BindingStatus(na, attached, 3); obj != nil {
+	if obj := BindingStatus(na, attached); obj != nil {
 		t.Errorf("BindingStatus of a copy showing the binding = %v, want nil", obj)
 	}
 	moved := proto.CloneOf(attached)
 	moved.Binding = []byte("vtep-2")
-	if obj := BindingStatus(na, moved, 3); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
+	if obj := BindingStatus(na, moved); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
 		t.Errorf("BindingStatus of other bytes = %v, want the new binding", obj)
 	}
 
 	// A provider that needs no binding answers none: the grant is bound at
 	// its epoch all the same, once.
 	bare := &networkpluginv1alpha1.AttachResponse{}
-	obj = BindingStatus(na, bare, 4)
+	na.Spec.Epoch = 4
+	obj = BindingStatus(na, bare)
 	if obj == nil || obj.Status.Binding == nil || len(obj.Status.Binding.Data) != 0 || *obj.Status.Binding.Epoch != 4 {
 		t.Fatalf("BindingStatus of an empty binding = %v, want it at epoch 4", obj)
 	}
 	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Epoch: 4}
-	if obj := BindingStatus(na, bare, 4); obj != nil {
+	if obj := BindingStatus(na, bare); obj != nil {
 		t.Errorf("BindingStatus of a copy showing the empty binding = %v, want nil", obj)
 	}
 }
@@ -352,10 +372,10 @@ func TestRebound(t *testing.T) {
 		"none any more":           {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 3}, nil, true},
 		"other bytes, epoch past": {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 2}, []byte("x"), false},
 	} {
-		na := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0"}}
+		na := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", Epoch: 3}}
 		na.Status.Binding = tc.bound
 		for range 3 {
-			msg := Rebound(na, &networkpluginv1alpha1.AttachResponse{Binding: tc.answered}, 3)
+			msg := Rebound(na, &networkpluginv1alpha1.AttachResponse{Binding: tc.answered})
 			if (msg != "") != tc.rebound || strings.Contains(msg, "secret") {
 				t.Errorf("%s: Rebound = %q, want rebound %v without the bytes", name, msg, tc.rebound)
 			}

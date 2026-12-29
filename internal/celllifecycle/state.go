@@ -111,8 +111,8 @@ func entries(e *runtimev1alpha1.InstanceExecution) []entry {
 		out = append(out, entry{subject{volume: v.VolumeUID, provider: v.Pool}, v.UpToEpoch})
 	}
 	for _, n := range e.Subjects.Plugins {
-		for _, name := range n.Interfaces {
-			out = append(out, entry{subject{nic: name, provider: n.Plugin}, e.Epoch})
+		for _, i := range n.Interfaces {
+			out = append(out, entry{subject{nic: i.Name, provider: n.Plugin}, i.UpToEpoch})
 		}
 	}
 	return out
@@ -135,7 +135,7 @@ func recordOf(list []entry) *runtimev1alpha1.DelegatedSubjects {
 			i = len(s.Plugins)
 			s.Plugins = append(s.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: e.provider})
 		}
-		s.Plugins[i].Interfaces = append(s.Plugins[i].Interfaces, e.nic)
+		s.Plugins[i].Interfaces = append(s.Plugins[i].Interfaces, runtimev1alpha1.FenceInterface{Name: e.nic, UpToEpoch: e.epoch})
 	}
 	return s
 }
@@ -304,7 +304,7 @@ func (s *state) base(name string) *grant {
 
 // baseOf is the copy of the assignment's grant that e was recorded from: of
 // its subject, k epochs below, or as many as the target of a live migration is. A
-// volume that was removed and added again has a grant at another epoch.
+// volume or interface that was removed and added again has a grant at another epoch.
 func (s *state) baseOf(e entry) *grant {
 	for _, g := range s.bases {
 		if g.subject != e.subject {

@@ -83,7 +83,7 @@ var _ = Describe("a recreated cell's providers", func() {
 		grant := func(machine, plugin string, ref *runtimev1alpha1.CellObjectReference) {
 			inst := machine + ".e1"
 			uid := testenv.NewAssignment(ctx, central, ns.Name, inst, ref, runtimev1alpha1.DelegatedSubjects{
-				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []string{"eth0"}}}})
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0"}}}}})
 			Expect(central.Create(ctx, &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst + ".eth0"},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, InstanceName: inst, InstanceUID: uid,

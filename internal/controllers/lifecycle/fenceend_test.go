@@ -27,7 +27,7 @@ func (w atRest) ended(block runtimev1alpha1.FenceBlock) *runtimev1alpha1.Fence {
 	f.Labels[runtimev1alpha1.FenceCellLabel("cell-a")] = "c1"
 	f.Annotations = map[string]string{runtimev1alpha1.FenceHostAnnotationPrefix + "cell-a": "h1/h1"}
 	f.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "i1"}
-	f.Spec.Enforcers, f.Spec.Network = []string{"evpn"}, &runtimev1alpha1.FenceNetwork{MachineUID: "m1", UpToEpoch: f.Spec.DelegatedUpToEpoch, Interfaces: []string{"eth0"}}
+	f.Spec.Enforcers, f.Spec.Network = []string{"evpn"}, &runtimev1alpha1.FenceNetwork{MachineUID: "m1", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: f.Spec.DelegatedUpToEpoch}}}}}
 	f.Status.Enforcers = []runtimev1alpha1.FenceEnforcerStatus{{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, Block: block, Message: "a block", ObservedGeneration: 1}}
 	return f
 }

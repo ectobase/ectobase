@@ -516,7 +516,7 @@ func (r *Reconciler) dropPreparedHolds(ctx context.Context, a *runtimev1alpha1.M
 	}
 	first := decidingGrant(a)
 	for _, s := range instance.RecordOf(a) {
-		i := slices.IndexFunc(grants, func(g client.Object) bool { return s.Of(a, g) })
+		i := slices.IndexFunc(grants, func(g client.Object) bool { return s.Of(g) })
 		if i < 0 {
 			return nil // it is made again to be released, and nobody holds that one
 		}
@@ -649,7 +649,7 @@ func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine
 		return nil, fmt.Errorf("assignment %s has no grant %q to decide by", p.Name, first)
 	}
 	record := instance.RecordOf(p)
-	s := slices.IndexFunc(record, func(s instance.Subject) bool { return s.Of(p, grants[i]) })
+	s := slices.IndexFunc(record, func(s instance.Subject) bool { return s.Of(grants[i]) })
 	if s < 0 {
 		return nil, fmt.Errorf("grant %s is not in the record of assignment %s", first, p.Name)
 	}
@@ -671,6 +671,6 @@ func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine
 	}
 	e := record[s]
 	f.Spec.Enforcers = []string{runtimev1alpha1.VolumePoolEnforcer(e.Pool)}
-	f.Spec.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: e.VolumeUID, Pool: e.Pool, UpToEpoch: e.GrantEpoch(p)}}
+	f.Spec.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: e.VolumeUID, Pool: e.Pool, UpToEpoch: e.GrantEpoch()}}
 	return f, nil
 }

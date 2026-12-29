@@ -33,9 +33,9 @@ func attrs(cur, old kruntime.Object, kind, resource string, u string) admission.
 
 func TestGrantAssignment(t *testing.T) {
 	const w = int64(runtime.DelegatedEpochs)
-	delegation := &grantassignment.Delegation{Epoch: 1, UpToEpoch: 1 + w, Subjects: &runtime.DelegatedSubjects{
+	delegation := &grantassignment.Delegation{Subjects: &runtime.DelegatedSubjects{
 		Volumes: []runtime.FenceVolume{{VolumeUID: "v", Pool: "ssd", UpToEpoch: 1 + w}},
-		Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+		Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtime.FenceInterface{{Name: "eth0", UpToEpoch: 1 + w}}}},
 	}}
 	instances := map[string]grantassignment.Instance{"web": {UID: "i1", Cell: cellRef("cell-a/ca1"), Delegation: delegation}, "unplaced": {UID: "i2", Delegation: delegation},
 		"deleted":  {UID: "i3", Cell: cellRef("cell-a/ca1"), Deleted: true, Delegation: delegation},
@@ -183,10 +183,10 @@ func TestDelegatedGrants(t *testing.T) {
 	const w = int64(runtime.DelegatedEpochs)
 	// An assignment that is being deleted, whose record is being released or not.
 	ends := func(releasing bool) grantassignment.Instance {
-		return grantassignment.Instance{UID: "i", Deleted: true, Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Releasing: releasing,
+		return grantassignment.Instance{UID: "i", Deleted: true, Delegation: &grantassignment.Delegation{Releasing: releasing,
 			Subjects: &runtime.DelegatedSubjects{
 				Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
-				Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+				Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtime.FenceInterface{{Name: "eth0", UpToEpoch: 3 + w}}}},
 			}}}
 	}
 	instances := map[string]grantassignment.Instance{
@@ -194,10 +194,10 @@ func TestDelegatedGrants(t *testing.T) {
 		"ended":    ends(false), // Active still, Revoking with a reason, or Revoked
 		"place":    {UID: "i"},
 		"gone":     {UID: "i", Deleted: true},
-		"bare":     {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w}},
-		"web": {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Subjects: &runtime.DelegatedSubjects{
+		"bare":     {UID: "i", Delegation: &grantassignment.Delegation{}},
+		"web": {UID: "i", Delegation: &grantassignment.Delegation{Subjects: &runtime.DelegatedSubjects{
 			Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
-			Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+			Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtime.FenceInterface{{Name: "eth0", UpToEpoch: 3 + w}, {Name: "eth2", UpToEpoch: 1004 + w}}}},
 		}}},
 	}
 	p := grantassignment.New()
@@ -226,6 +226,8 @@ func TestDelegatedGrants(t *testing.T) {
 		want string // "" is admitted
 	}{
 		{"a recorded interface", na("web", "eth0", "evpn", 3, 3+w), ""},
+		{"a recorded interface with a range of its own", na("web", "eth2", "evpn", 1004, 1004+w), ""},
+		{"that one at the Machine's epoch", na("web", "eth2", "evpn", 3, 3+w), "is recorded with epochs 1004 to"},
 		{"a recorded volume", va("web", "v1", "ssd", 7, 7+w), ""},
 		{"an interface not recorded", na("web", "eth1", "evpn", 3, 3+w), "is not in its record"},
 		{"an interface of another plugin", na("web", "eth0", "bridge", 3, 3+w), "is not in its record"},

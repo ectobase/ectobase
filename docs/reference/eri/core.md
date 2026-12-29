@@ -9,7 +9,7 @@ description: "The messages that several ERI services use, and the rules of deleg
 
 Package `ectobase.eri.core.v1alpha1`, in [`core.proto`](https://github.com/ectobase/ectobase/blob/main/eri/proto/ectobase/eri/core/v1alpha1/core.proto).
 
-**Subjects, holders and epochs.** A subject is what a grant is about: a volume (`volume_id`), an interface of a Machine ([`NetworkSubject`](#networksubject)), or a Machine ([`MachineRef.machine_id`](machine-runtime.md#machineref-machine_id)). A holder is one attachment of a volume or an interface, or one instance of a Machine. An epoch is a number that rises with every new holder of a subject. Central gives the epochs out, to a cell a whole range of them (Delegation). Every volume has epochs of its own; an interface has those of its Machine. A request about a volume therefore carries the epoch of the volume, never that of the Machine.
+**Subjects, holders and epochs.** A subject is what a grant is about: a volume (`volume_id`), an interface of a Machine ([`NetworkSubject`](#networksubject)), or a Machine ([`MachineRef.machine_id`](machine-runtime.md#machineref-machine_id)). A holder is one attachment of a volume or an interface, or one instance of a Machine. An epoch is a number that rises with every new holder of a subject. Central gives the epochs out, to a cell a whole range of them (Delegation). Every volume and every interface has epochs of its own, though those of an interface often equal the Machine's. A request about one therefore carries its epoch, never that of the Machine.
 
 **Epoch rules.** They decide about every call that makes a holder: CreateMachine, Publish, Commit, Stage and Attach. In this order:
 
@@ -117,7 +117,7 @@ EndedDelegation names a delegation that central ends, on the calls that end one:
 
 A network backend therefore never answers `NotFound` to such a call. A VolumeRuntime does for a volume it does not know, and only then: it refuses a Delegate of that volume as well, so the caller takes `NotFound` as done.
 
-While another delegation is active, a Fence is judged by its `up_to_epoch` alone (Delegation); one below that one's `base_epoch` leaves the record as it is. A release is OK and changes nothing if that one's `base_epoch` is above `up_to_epoch`, as this one is over already. Otherwise it is `DELEGATED_TO_ANOTHER`, and the caller must Fence. Another delegation may be one of the same assignment: a volume removed and added again has a new range, which a delayed release of the old one must not end.
+While another delegation is active, a Fence is judged by its `up_to_epoch` alone (Delegation); one below that one's `base_epoch` leaves the record as it is. A release is OK and changes nothing if that one's `base_epoch` is above `up_to_epoch`, as this one is over already. Otherwise it is `DELEGATED_TO_ANOTHER`, and the caller must Fence. Another delegation may be one of the same assignment: a volume or interface removed and added again has a new range, which a delayed release of the old one must not end.
 
 `assignment_uid`{ #endeddelegation-assignment_uid } string
 :   `assignment_uid` is the UID of the assignment that the delegation was given to.

@@ -158,7 +158,7 @@ func (s *cellSide) grant(epoch int64, mode runtimev1alpha1.GrantMode) *runtimev1
 		ObjectMeta: metav1.ObjectMeta{Namespace: "cell-a", Name: fmt.Sprintf("web.e%d.eth0", epoch), UID: types.UID(fmt.Sprintf("web.e%d", epoch)), Generation: 1,
 			Labels:     map[string]string{runtimev1alpha1.LabelProvider: "net", runtimev1alpha1.LabelMachineUID: "m-web"},
 			Finalizers: []string{runtimev1alpha1.FinalizerNetworkProvider}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", Epoch: epoch, Mode: mode, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: "n1"}, Epoch: epoch, Mode: mode, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web", UID: "a1", GrantUID: "g1"}},
 	}
 }
@@ -475,7 +475,7 @@ func (s *cellSide) fence(epoch int64) *runtimev1alpha1.Fence {
 	f := &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "cell-a", Name: runtimev1alpha1.FenceName(runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}, epoch), Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"}, Epoch: epoch, Reason: runtimev1alpha1.FenceReasonHostLost,
-			Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: epoch, Interfaces: []string{"eth0"}}, Enforcers: []string{"net"}}}
+			Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "net", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: epoch}}}}}, Enforcers: []string{"net"}}}
 	s.ok(s.Create(s.t.Context(), f))
 	return f
 }

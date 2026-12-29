@@ -109,8 +109,8 @@ func asRecorded(f *runtimeapi.Fence, s *runtimeapi.DelegatedSubjects) error {
 	if !volumes.Equal(sets.New(f.Spec.Volumes...)) {
 		return errors.New("spec.volumes must be the frozen record's (status.execution.subjects)")
 	}
-	byPlugin := func(plugins []runtimeapi.FenceNetworkPlugin) map[string]sets.Set[string] {
-		out := map[string]sets.Set[string]{}
+	byPlugin := func(plugins []runtimeapi.FenceNetworkPlugin) map[string]sets.Set[runtimeapi.FenceInterface] {
+		out := map[string]sets.Set[runtimeapi.FenceInterface]{}
 		for _, n := range plugins {
 			out[n.Plugin] = sets.New(n.Interfaces...)
 		}
@@ -118,7 +118,7 @@ func asRecorded(f *runtimeapi.Fence, s *runtimeapi.DelegatedSubjects) error {
 	}
 	recorded := byPlugin(s.Plugins)
 	n := f.Spec.Network
-	if (n != nil) != (len(recorded) > 0) || n != nil && !maps.EqualFunc(recorded, byPlugin(n.Plugins), sets.Set[string].Equal) {
+	if (n != nil) != (len(recorded) > 0) || n != nil && !maps.EqualFunc(recorded, byPlugin(n.Plugins), sets.Set[runtimeapi.FenceInterface].Equal) {
 		return errors.New("spec.network.plugins must be the frozen record's (status.execution.subjects)")
 	}
 	for plugin := range recorded {

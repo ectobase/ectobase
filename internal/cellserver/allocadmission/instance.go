@@ -182,15 +182,15 @@ func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	}
 	// The entry keys on the copy that owns the grant (its controller, by
 	// UID): a grant copy's spec.instanceUID names its central original's
-	// instance. Only the entry of the grant's own epoch counts (review
-	// minor 11).
+	// instance. That copy has one epoch for good. The grant's may be another one.
 	owner := metav1.GetControllerOfNoCopy(g)
 	if owner == nil {
 		return fmt.Errorf("grant %s has no controller owner: it is labelled for no instance", g.Name)
 	}
-	e := entryFor(rec, owner.UID, g.Spec.Epoch)
-	if e == nil || !slices.ContainsFunc(e.Interfaces, func(f runtimeapi.AllocationInterface) bool {
-		return f.Attachment == g.Name && f.Plugin == g.Spec.PluginName()
+	if !slices.ContainsFunc(rec.Spec.Entries, func(e runtimeapi.AllocationEntry) bool {
+		return e.InstanceUID == owner.UID && slices.ContainsFunc(e.Interfaces, func(f runtimeapi.AllocationInterface) bool {
+			return f.Attachment == g.Name && f.Plugin == g.Spec.PluginName()
+		})
 	}) {
 		return fmt.Errorf("the grant's owner holds no NIC slot for it on plugin %q in host %s's record: grow its entry first", g.Spec.PluginName(), to.Name)
 	}

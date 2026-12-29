@@ -4,6 +4,7 @@
 package testenv
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -26,8 +27,8 @@ import (
 
 // NewAssignment creates the assignment namespace/name (<machine>.e<epoch>, class "small")
 // on central, committed to cell unless that is nil, with subjects on its record, and
-// returns its UID. A base grant is created only for a subject on record (central's
-// GrantAssignment admission).
+// returns its UID. An interface without an epoch ends with the assignment's range. A base
+// grant is created only for a subject on record (central's GrantAssignment admission).
 func NewAssignment(ctx context.Context, c client.Client, namespace, name string, cell *runtimev1alpha1.CellObjectReference, subjects runtimev1alpha1.DelegatedSubjects) types.UID {
 	machine, number, _ := strings.Cut(name, ".e")
 	epoch, err := strconv.ParseInt(number, 10, 64)
@@ -44,6 +45,12 @@ func NewAssignment(ctx context.Context, c client.Client, namespace, name string,
 		},
 	}
 	gomega.Expect(c.Create(ctx, asg)).To(gomega.Succeed())
+	subjects = *subjects.DeepCopy()
+	for _, n := range subjects.Plugins {
+		for i := range n.Interfaces {
+			n.Interfaces[i].UpToEpoch = cmp.Or(n.Interfaces[i].UpToEpoch, asg.Spec.Delegation.UpToEpoch)
+		}
+	}
 	asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing, Subjects: &subjects}
 	gomega.Expect(c.Status().Update(ctx, asg)).To(gomega.Succeed())
 	return asg.UID

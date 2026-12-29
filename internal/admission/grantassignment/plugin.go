@@ -62,9 +62,7 @@ type Instance struct {
 
 // Delegation is what an assignment delegates.
 type Delegation struct {
-	// Epoch and UpToEpoch are the assignment's, and every interface's.
-	Epoch, UpToEpoch int64
-	Subjects         *runtimeapi.DelegatedSubjects
+	Subjects *runtimeapi.DelegatedSubjects
 	// Releasing is set while it is Revoking without a reason: what is on
 	// record is being released, not fenced.
 	Releasing bool
@@ -211,11 +209,13 @@ func Recorded(obj any, d *Delegation) error {
 			plugin = ref.Name
 		}
 		for _, p := range subjects.Plugins {
-			if p.Plugin != plugin || !slices.Contains(p.Interfaces, g.Spec.Interface) {
+			i := slices.IndexFunc(p.Interfaces, func(i runtimeapi.FenceInterface) bool { return i.Name == g.Spec.Interface })
+			if p.Plugin != plugin || i < 0 {
 				continue
 			}
-			if g.Spec.Epoch != d.Epoch || delegation.UpToEpoch != d.UpToEpoch {
-				return fmt.Errorf("interface %s is recorded with epochs %d to %d, not %d to %d", g.Spec.Interface, d.Epoch, d.UpToEpoch, g.Spec.Epoch, delegation.UpToEpoch)
+			upTo := p.Interfaces[i].UpToEpoch
+			if epoch := upTo - runtimeapi.DelegatedEpochs; g.Spec.Epoch != epoch || delegation.UpToEpoch != upTo {
+				return fmt.Errorf("interface %s is recorded with epochs %d to %d, not %d to %d", g.Spec.Interface, epoch, upTo, g.Spec.Epoch, delegation.UpToEpoch)
 			}
 			return nil
 		}

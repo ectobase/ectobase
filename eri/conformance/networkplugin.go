@@ -37,10 +37,7 @@ const maxBindingSize = 4096
 type NetworkPluginFixture struct {
 	// Dial connects to the NetworkPlugin server on one host. Required.
 	Dial Dialer
-	// NewContext returns a valid opaque grant context for subject. It is
-	// called once per subject and gets no attachment id or epoch: every
-	// attachment of the subject, at any epoch and in either mode, uses the
-	// context it returns. Required.
+	// NewContext is NetworkRuntimeFixture.NewContext. Required.
 	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
 	// AcceptedDeviceKinds are the device kinds every Attach accepts.
 	// Default: every kind.
@@ -97,10 +94,10 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		subject *corev1alpha1.NetworkSubject
 		context []byte
 	}
-	newNetwork := func(t *testing.T) network {
-		s := newNetworkSubject()
+	networkOf := func(t *testing.T, s *corev1alpha1.NetworkSubject) network {
 		return network{subject: s, context: f.NewContext(t, s)}
 	}
+	newNetwork := func(t *testing.T) network { return networkOf(t, newNetworkSubject()) }
 	attachReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networkpluginv1alpha1.AttachRequest {
 		return &networkpluginv1alpha1.AttachRequest{
 			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode,
@@ -229,6 +226,38 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 				expectOK(t, detach(t, left), "Detach of an attachment of the boot before")
 			}
 		}
+	})
+
+	t.Run("of two interfaces of one Machine one comes back above, with another context, and the other stays at its epoch", func(t *testing.T) {
+		stays := newNetwork(t)
+		other := &corev1alpha1.NetworkSubject{MachineId: stays.subject.GetMachineId(), Interface: "eth1"}
+		eth0 := attachReq(stays, unique("att"), 11, active)
+		first, err := attach(t, eth0)
+		expectOK(t, err, "Attach")
+		same := func(when string) {
+			t.Helper()
+			again, err := attach(t, eth0)
+			expectOK(t, err, "repeated Attach "+when)
+			if !proto.Equal(first, again) {
+				t.Fatalf("%s, a repeated Attach returned %v, want the first response %v", when, again, first)
+			}
+		}
+		left := attachReq(networkOf(t, other), unique("att"), 11, active)
+		_, err = attach(t, left)
+		expectOK(t, err, "Attach of the second interface")
+		same("beside the second interface")
+		expectOK(t, detach(t, left), "Detach of the second interface")
+		same("after the second interface left")
+		back := attachReq(networkOf(t, other), unique("att"), 1012, active)
+		_, err = attach(t, back)
+		expectOK(t, err, "Attach of the interface that comes back")
+		same("after the second interface came back")
+		expectOK(t, detach(t, left), "a delayed Detach of its first attachment")
+		_, err = attach(t, back)
+		expectOK(t, err, "repeated Attach of the interface that came back")
+		expectOK(t, detach(t, eth0), "Detach of the first interface")
+		_, err = attach(t, back)
+		expectOK(t, err, "repeated Attach of the interface that came back, alone")
 	})
 
 	// A plugin without records may refuse, or go on; but its OK to a Detach has to be true.

@@ -148,7 +148,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 			if m.asg.Status.Delegation == nil {
 				m.asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Subjects: &runtimev1alpha1.DelegatedSubjects{
 					Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: types.UID(m.disk.Labels[storagev1alpha1.LabelVolumeUID]), Pool: pool, UpToEpoch: 7 + runtimev1alpha1.DelegatedEpochs}},
-					Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []string{"eth0", "eth1"}}}}}
+					Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs}, {Name: "eth1", UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs}}}}}}
 			}
 			m.asg.Status.Delegation.Phase = p
 			if p == runtimev1alpha1.DelegationPhaseRevoking {
@@ -333,7 +333,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 				func(a *runtimev1alpha1.MachineInstance) { a.Spec.Interfaces = a.Spec.Interfaces[:1] },
 				func(a *runtimev1alpha1.MachineInstance) bool { return len(a.Spec.Interfaces) > 1 },
 				func(r *runtimev1alpha1.DelegatedSubjects) bool {
-					return slices.Contains(r.Plugins[0].Interfaces, "eth1")
+					return slices.ContainsFunc(r.Plugins[0].Interfaces, func(i runtimev1alpha1.FenceInterface) bool { return i.Name == "eth1" })
 				}},
 		} {
 			copied := func(g Gomega) client.Object {

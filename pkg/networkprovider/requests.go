@@ -108,18 +108,13 @@ func PromoteRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alp
 	return &networkruntimev1alpha1.PromoteRequest{AttachmentId: na.BackendAttachmentID(), Subject: subject, Epoch: na.Spec.Epoch}, nil
 }
 
-// Interfaces are the interfaces of f's network part that plugin fences:
-// those network.plugins gives it, or, on a Fence that names no plugins (one
-// from before they were), every one.
-func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
-	n := f.Spec.Network
-	if n == nil {
+// Interfaces are the interfaces of f's network part that plugin fences, each
+// with the epoch up to which it does.
+func Interfaces(f *runtimev1alpha1.Fence, plugin string) []runtimev1alpha1.FenceInterface {
+	if f.Spec.Network == nil {
 		return nil
 	}
-	if len(n.Plugins) == 0 {
-		return n.Interfaces
-	}
-	for _, c := range n.Plugins {
+	for _, c := range f.Spec.Network.Plugins {
 		if c.Plugin == plugin {
 			return c.Interfaces
 		}
@@ -129,22 +124,21 @@ func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 
 // FenceRequests are plugin's Fence calls of f's network part, one per
 // interface it fences (see Interfaces): the subject {machineUID, interface}
-// up to its upToEpoch, with f's reason. A Fence without a network part has none. A
+// up to the interface's upToEpoch, with f's reason. A Fence without a network part has none. A
 // Fence of a whole assignment (delegatedUpToEpoch) also ends its delegation of each
 // interface.
 func FenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1alpha1.FenceRequest {
-	n := f.Spec.Network
 	ifaces := Interfaces(f, plugin)
 	reqs := make([]*networkruntimev1alpha1.FenceRequest, 0, len(ifaces))
 	for _, iface := range ifaces {
 		req := &networkruntimev1alpha1.FenceRequest{
-			Subject:   &corev1alpha1.NetworkSubject{MachineId: string(n.MachineUID), Interface: iface},
-			UpToEpoch: n.UpToEpoch,
+			Subject:   &corev1alpha1.NetworkSubject{MachineId: string(f.Spec.Network.MachineUID), Interface: iface.Name},
+			UpToEpoch: iface.UpToEpoch,
 			Reason:    string(f.Spec.Reason),
 		}
-		if end := f.Spec.DelegatedUpToEpoch; end != 0 {
-			// Not n.UpToEpoch, which may be a burned epoch above the range.
-			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: end}
+		if f.Spec.DelegatedUpToEpoch != 0 {
+			// The end of the interface's range, or of one prepared above it, which ends too.
+			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: iface.UpToEpoch}
 			if ref := f.Spec.AssignmentRef; ref != nil {
 				req.EndsDelegation.AssignmentUid = string(ref.UID)
 			}

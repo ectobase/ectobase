@@ -78,7 +78,7 @@ var _ = Describe("a status that is sent with a create", func() {
 				Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: said}},
 			"Fence": &runtimev1alpha1.Fence{ObjectMeta: meta(runtimev1alpha1.FenceName(runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, 1)),
 				Spec: runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost,
-					Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+					Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}},
 					Enforcers: []string{"evpn"}},
 				Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1}},
 					Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: "Saved", LastTransitionTime: metav1.Now()}}}},

@@ -130,7 +130,6 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Forbidden(spec.Child("cellLost"), "only central calls a cell lost, and this Fence is a cell's"))
 	}
 	enforcers := sets.New[string]()
-	networkEnforcers := 0
 	for i, e := range f.Spec.Enforcers {
 		p := spec.Child("enforcers").Index(i)
 		for _, msg := range validation.IsQualifiedName(e) {
@@ -140,9 +139,6 @@ func validateFence(f *Fence) field.ErrorList {
 			errs = append(errs, field.Duplicate(p, e))
 		}
 		enforcers.Insert(e)
-		if !strings.HasPrefix(e, volumePoolEnforcerPrefix) {
-			networkEnforcers++
-		}
 	}
 	// A Fence never fences beyond the epochs it is for (its own, and the
 	// burned ones above it), and fences what it lists through an enforcer
@@ -152,35 +148,9 @@ func validateFence(f *Fence) field.ErrorList {
 		if n.MachineUID != f.Spec.MachineRef.UID {
 			errs = append(errs, field.Invalid(p.Child("machineUID"), n.MachineUID, "must be the fenced Machine's UID"))
 		}
-		// Up to the fenced epoch, or up to a burned migration target's above
-		// it, which a recovery that ends the migration cuts off too: an epoch
-		// a migration attempt took is never handed out again. The Fence says
-		// how far the burned epochs go (burnedUpToEpoch), the Machine's
-		// lastAttemptEpoch when it was made; never beyond. A Fence that ends a
-		// delegation starts from the range's end instead.
-		from := max(f.Spec.Epoch, f.Spec.DelegatedUpToEpoch)
-		switch upTo := max(from, f.Spec.BurnedUpToEpoch); {
-		case n.UpToEpoch < from:
-			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, fmt.Sprintf("must be at least %d, the fenced epoch or the end of its delegated range", from)))
-		case n.UpToEpoch > upTo:
-			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch,
-				fmt.Sprintf("must be at most %d, the fenced epoch, the end of its delegated range, or the highest burned epoch above it (spec.burnedUpToEpoch)", upTo)))
-		}
-		if networkEnforcers == 0 {
-			errs = append(errs, field.Invalid(p, "", "a fenced network needs at least one enforcer that is not a volume pool's"))
-		}
-		interfaces := sets.New[string]()
-		for i, iface := range n.Interfaces {
-			ip := p.Child("interfaces").Index(i)
-			switch {
-			case iface == "":
-				errs = append(errs, field.Required(ip, ""))
-			case interfaces.Has(iface):
-				errs = append(errs, field.Duplicate(ip, iface))
-			}
-			interfaces.Insert(iface)
-		}
-		errs = append(errs, validateFenceNetworkPlugins(n, interfaces, enforcers, p.Child("plugins"))...)
+		// An interface has the fenced epochs of the Machine, or, if it was added
+		// later, epochs of its own above them.
+		errs = append(errs, validateFenceNetworkPlugins(n, max(f.Spec.Epoch, f.Spec.DelegatedUpToEpoch), enforcers, p.Child("plugins"))...)
 	}
 	// A Volume appears once per pool: a Fence derived while it moved
 	// between pools lists it in each pool that holds an attachment of it.
@@ -308,17 +278,15 @@ func validateFenceEntries(f, old *Fence) field.ErrorList {
 	return errs
 }
 
-// validateFenceNetworkPlugins checks a Fence's network plugins, when set: each
-// plugin is one of the Fence's enforcers and lists an interface once, and
-// each of the Fence's interfaces belongs to at least one plugin: to every
-// plugin with a grant on it (a class change between epochs can give it
-// two).
-func validateFenceNetworkPlugins(n *FenceNetwork, interfaces, enforcers sets.Set[string], p *field.Path) field.ErrorList {
+// validateFenceNetworkPlugins checks a Fence's network plugins: each is one of the Fence's
+// enforcers and lists an interface once, up to from at least. An interface may belong to
+// two plugins: a class change between epochs can give it two.
+func validateFenceNetworkPlugins(n *FenceNetwork, from int64, enforcers sets.Set[string], p *field.Path) field.ErrorList {
 	if len(n.Plugins) == 0 {
-		return nil
+		return field.ErrorList{field.Required(p, "which plugin cuts off which interfaces")}
 	}
 	var errs field.ErrorList
-	plugins, covered := sets.New[string](), sets.New[string]()
+	plugins := sets.New[string]()
 	for i, c := range n.Plugins {
 		cp := p.Index(i)
 		switch {
@@ -328,21 +296,23 @@ func validateFenceNetworkPlugins(n *FenceNetwork, interfaces, enforcers sets.Set
 			errs = append(errs, field.Duplicate(cp.Child("plugin"), c.Plugin))
 		}
 		plugins.Insert(c.Plugin)
+		if len(c.Interfaces) == 0 {
+			errs = append(errs, field.Required(cp.Child("interfaces"), "a plugin without one has nothing to cut off"))
+		}
 		seen := sets.New[string]()
 		for j, iface := range c.Interfaces {
 			ip := cp.Child("interfaces").Index(j)
 			switch {
-			case !interfaces.Has(iface):
-				errs = append(errs, field.Invalid(ip, iface, "must be an interface of spec.network.interfaces"))
-			case seen.Has(iface):
-				errs = append(errs, field.Duplicate(ip, iface))
+			case iface.Name == "":
+				errs = append(errs, field.Required(ip.Child("name"), ""))
+			case seen.Has(iface.Name):
+				errs = append(errs, field.Duplicate(ip.Child("name"), iface.Name))
 			}
-			seen.Insert(iface)
-			covered.Insert(iface)
+			seen.Insert(iface.Name)
+			if iface.UpToEpoch < from {
+				errs = append(errs, field.Invalid(ip.Child("upToEpoch"), iface.UpToEpoch, fmt.Sprintf("must be at least %d, the fenced epoch or the end of its delegated range", from)))
+			}
 		}
-	}
-	if missing := interfaces.Difference(covered); missing.Len() > 0 {
-		errs = append(errs, field.Invalid(p, sets.List(missing), "every interface belongs to a plugin"))
 	}
 	return errs
 }

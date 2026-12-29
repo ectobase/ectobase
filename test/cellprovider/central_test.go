@@ -66,7 +66,7 @@ func newCentral(b *backends) *assigned {
 	c.assignment = string(c.asg.UID)
 	c.asg.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive, Subjects: &runtimev1alpha1.DelegatedSubjects{
 		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, Pool: b.pool, UpToEpoch: diskGen + runtimev1alpha1.DelegatedEpochs}},
-		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: b.plugin, Interfaces: []string{"eth0"}}}}}
+		Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: b.plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: machGen + runtimev1alpha1.DelegatedEpochs}}}}}}
 	Expect(central.Status().Update(ctx, c.asg)).To(Succeed())
 	c.disk = &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: c.ns, Name: "web.e5.disk",
 		Finalizers: []string{storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation},
@@ -160,8 +160,8 @@ func (c *assigned) whole(machine, volume int64) *runtimev1alpha1.Fence {
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: c.ns, Name: runtimev1alpha1.FenceName(c.asg.Spec.MachineRef, machGen)},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: c.asg.Spec.MachineRef, Epoch: machGen, Reason: runtimev1alpha1.FenceReasonManual,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: c.asg.Name, UID: c.asg.UID}, DelegatedUpToEpoch: machine,
-			Network: &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(c.machine), UpToEpoch: machine, Interfaces: []string{"eth0"},
-				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: c.b.plugin, Interfaces: []string{"eth0"}}}},
+			Network: &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(c.machine),
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: c.b.plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: machine}}}}},
 			Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: types.UID(c.volume), Pool: c.b.pool, UpToEpoch: volume}},
 			Enforcers: []string{c.b.plugin, c.b.volumeEnforcer()}}}
 	Expect(central.Create(ctx, f)).To(Succeed())
@@ -399,7 +399,7 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 		plain := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: further.ns, Name: runtimev1alpha1.FenceName(further.asg.Spec.MachineRef, machGen+1)}, Spec: *f.Spec.DeepCopy()}
 		plain.Spec.MachineRef, plain.Spec.Epoch, plain.Spec.AssignmentRef, plain.Spec.DelegatedUpToEpoch = further.asg.Spec.MachineRef, machGen+1, nil, 0
 		plain.Spec.Volumes[0].VolumeUID, plain.Spec.Volumes[0].UpToEpoch = types.UID(further.volume), diskGen+1
-		plain.Spec.Network.MachineUID, plain.Spec.Network.UpToEpoch = types.UID(further.machine), machGen+1
+		plain.Spec.Network.MachineUID, plain.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = types.UID(further.machine), machGen+1
 		Expect(central.Create(ctx, plain)).To(Succeed())
 		for name, message := range entries(central, plain, runtimev1alpha1.FenceEnforcerFailed) {
 			end := fmt.Sprint(machEnd)

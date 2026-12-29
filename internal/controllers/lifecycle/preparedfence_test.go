@@ -44,7 +44,7 @@ func TestFenceOfAPreparedRange(t *testing.T) {
 			if isVolume(s.subject) {
 				record.Volumes = append(record.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: types.UID(s.subject), Pool: "pool", UpToEpoch: s.base + w})
 			} else {
-				plugin.Interfaces = append(plugin.Interfaces, s.subject)
+				plugin.Interfaces = append(plugin.Interfaces, runtimev1alpha1.FenceInterface{Name: s.subject, UpToEpoch: s.base + w})
 			}
 		}
 		record.Plugins = []runtimev1alpha1.FenceNetworkPlugin{plugin}

@@ -396,7 +396,7 @@ func baseGrant(asg, inst *runtimev1alpha1.MachineInstance, obj client.Object) (b
 				s.Plugins = append(s.Plugins, runtimev1alpha1.FenceNetworkPlugin{Plugin: g.Spec.PluginName()})
 				i = len(s.Plugins) - 1
 			}
-			s.Plugins[i].Interfaces = append(s.Plugins[i].Interfaces, g.Spec.Interface)
+			s.Plugins[i].Interfaces = append(s.Plugins[i].Interfaces, runtimev1alpha1.FenceInterface{Name: g.Spec.Interface, UpToEpoch: g.Spec.Epoch})
 		}
 	case *runtimev1alpha1.VolumeAttachment:
 		g.Spec.CellRef = inst.Spec.CellRef

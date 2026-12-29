@@ -42,7 +42,7 @@ var _ = Describe("fences", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
 				Epoch:      1,
 				Reason:     runtimev1alpha1.FenceReasonHostLost,
-				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1, Interfaces: []string{"eth0"}},
+				Network:    &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1}}}}},
 				Volumes:    []runtimev1alpha1.FenceVolume{{VolumeUID: "v-uid", UpToEpoch: 3, Pool: "vpool-a"}},
 				Enforcers:  []string{"evpn", runtimev1alpha1.VolumePoolEnforcer("vpool-a")},
 			},
@@ -123,7 +123,7 @@ var _ = Describe("fences", func() {
 
 		By("a Fence created with it")
 		confirmed := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: runtimev1alpha1.FenceName(runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, 2), Annotations: got.Annotations}, Spec: *fence.Spec.DeepCopy()}
-		confirmed.Spec.Epoch, confirmed.Spec.Network.UpToEpoch = 2, 2
+		confirmed.Spec.Epoch, confirmed.Spec.Network.Plugins[0].Interfaces[0].UpToEpoch = 2, 2
 		Expect(manager.Create(ctx, confirmed)).To(beForbidden)
 	})
 

@@ -64,7 +64,7 @@ func TestDelegationFenceFor(t *testing.T) {
 		Status: runtimev1alpha1.MachineInstanceStatus{HostRef: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}, Delegation: &runtimev1alpha1.InstanceDelegationStatus{
 			Phase: runtimev1alpha1.DelegationPhaseRevoking, RevokeReason: runtimev1alpha1.FenceReasonManual,
 			Subjects: &runtimev1alpha1.DelegatedSubjects{
-				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth1"}}, {Plugin: "sriov", Interfaces: []string{"eth0", "eth2"}}},
+				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1002}, {Name: "eth1", UpToEpoch: 1002}}}, {Plugin: "sriov", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 1002}, {Name: "eth2", UpToEpoch: 2004}}}},
 				Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 1003, Pool: "vpool-a"}, {VolumeUID: "v-root", UpToEpoch: 1007, Pool: "vpool-b"}},
 			}}}}
 	got := DelegationFenceFor(m, a, HostCut{Addresses: []string{"10.0.0.1", "fd00::1"}, Required: true})
@@ -90,7 +90,7 @@ func TestDelegationFenceFor(t *testing.T) {
 		DelegatedUpToEpoch: 1002,
 		AssignmentRef:      &runtimev1alpha1.AssignmentReference{Name: "web.e2", UID: "a-uid"},
 		Reason:             runtimev1alpha1.FenceReasonManual,
-		Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid", UpToEpoch: 1002, Interfaces: []string{"eth0", "eth1", "eth2"},
+		Network: &runtimev1alpha1.FenceNetwork{MachineUID: "m-uid",
 			Plugins: a.Status.Delegation.Subjects.Plugins},
 		Volumes:       a.Status.Delegation.Subjects.Volumes,
 		Enforcers:     []string{"evpn", "sriov", "volumepool/vpool-a", "volumepool/vpool-b"},
@@ -161,7 +161,7 @@ func TestCovers(t *testing.T) {
 	}
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
 		MachineRef: runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID}, Epoch: 2,
-		Network: &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 2, Interfaces: []string{"eth0"}},
+		Network: &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: 2}}}}},
 		Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 4, Pool: "vpool-a"}, {VolumeUID: "v-data", UpToEpoch: 6, Pool: "vpool-c"}},
 	}}
 

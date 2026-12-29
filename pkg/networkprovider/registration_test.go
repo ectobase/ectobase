@@ -50,7 +50,7 @@ var _ = Describe("a grant's registration", func() {
 			Spec: runtimev1alpha1.FenceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: na.Labels[runtimev1alpha1.LabelMachine], UID: machineUID(na)},
 				Epoch:      na.Spec.Epoch, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: []string{"10.0.0.1"}, Enforcers: []string{plugin},
-				Network: &runtimev1alpha1.FenceNetwork{MachineUID: machineUID(na), UpToEpoch: na.Spec.Epoch, Interfaces: []string{na.Spec.Interface}},
+				Network: &runtimev1alpha1.FenceNetwork{MachineUID: machineUID(na), Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: na.Spec.Interface, UpToEpoch: na.Spec.Epoch}}}}},
 			},
 		}
 		Expect(central.Create(ctx, f)).To(Succeed())
