@@ -30,62 +30,244 @@ func (w *world) addsInterface(ctx context.Context, m *computev1alpha1.Machine) e
 func withoutInterface(s *computev1alpha1.MachineSpec) { s.Interfaces = s.Interfaces[:1] }
 
 var interfaceWhileItRuns = scenario("interface-while-it-runs",
-	"A VM that runs gets another interface. It runs on without it, and its Machine says that it cannot move live. Its host is drained, and it moves once, without its memory, and has the interface then. It gives the interface back: the card leaves the VM first, and then the interface the network. The Machine says nothing any more, and the next drain moves it live.",
+	"A VM that runs gets another interface at once, although the first answer about it is lost. Its host is drained, and it moves live with both interfaces. It gives the new one back: the card leaves the VM first, and then the interface the network. The next drain moves it live too. All the while it is never stopped.",
 	func(ctx context.Context, w *world) error {
-		c, m, from, _, err := w.runsForDisks(ctx, "plugs")
+		c, m, from, stops, err := w.runsForDisks(ctx, "plugs")
 		if err != nil {
 			return err
 		}
-		if err := w.addsInterface(ctx, m); err != nil {
+		if err := from.LoseAnswers(ctx, "AttachInterface", 1); errors.Is(err, sim.ErrExternal) {
+			leaveOut(ctx, "not checked: an interface whose first answer is lost, as the machine runtime is not simulated")
+		} else if err != nil {
 			return err
 		}
-		if err := w.devices(ctx, m, from, []string{volumeName, interfaceName}, []string{extraInterface}); err != nil {
+		if err := errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, from, withExtraInterface, nil), w.saysLiveMigratable(ctx, m, "")); err != nil {
 			return err
 		}
-		if err := w.saysLiveMigratable(ctx, m, extraInterface); err != nil {
-			return err
-		}
-		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
-		if err := w.setDrain(ctx, c, from, true); err != nil {
-			return err
-		}
-		if err := w.runsAt(ctx, m, 2); err != nil {
-			return fmt.Errorf("the host %s is drained:\n%w", from.Name(), err)
-		}
-		x, err := w.execution(ctx, c, m)
+		to, err := w.drainedLive(ctx, c, m, from, stops, withExtraInterface...)
 		if err != nil {
 			return err
 		}
-		if x.Spec.HostRef.Name == from.Name() || x.Spec.Migration != nil && x.Spec.Migration.ReceiveAttemptID != "" {
-			return w.unexpected("the VM runs on another host, and did not come there live, as its guest lacked an interface", errors.New(line(x)), 0, w.in(c, "get machineinstances -o yaml"))
-		}
-		to := w.hostNamed(c, x.Spec.HostRef.Name)
-		if err := w.devices(ctx, m, to, []string{volumeName, interfaceName, extraInterface}, nil); err != nil {
-			return err
-		}
-		if err := errors.Join(w.saysLiveMigratable(ctx, m, ""), w.drained(ctx, c, from), w.undrain(ctx, c, from)); err != nil {
-			return err
-		}
-
 		if err := w.givesBack(ctx, m, to, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
 			return err
 		}
 		if err := w.saysLiveMigratable(ctx, m, ""); err != nil {
 			return err
 		}
-		stops, err := w.watchStops(ctx, c.api)
+		_, err = w.drainedLive(ctx, c, m, to, stops, volumeName, interfaceName)
+		return err
+	}, TwoHosts)
+
+var interfaceAgain = scenario("interface-again",
+	"A VM that runs gets another interface, gives it back, and gets one with the same name again, twice. It has each at once. Its host is drained, and it moves live with it. It is never stopped.",
+	func(ctx context.Context, w *world) error {
+		c, m, from, stops, err := w.runsForDisks(ctx, "again")
 		if err != nil {
 			return err
 		}
-		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, to, false) })
-		if err := w.setDrain(ctx, c, to, true); err != nil {
+		if err := errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, from, withExtraInterface, nil)); err != nil {
 			return err
 		}
-		if _, _, err := w.wentLive(ctx, c, m, to, stops); err != nil {
-			return fmt.Errorf("the host %s is drained:\n%w", to.Name(), err)
+		for range 2 {
+			if err := w.interfaceComesBack(ctx, m, from); err != nil {
+				return err
+			}
+		}
+		to, err := w.drainedLive(ctx, c, m, from, stops, withExtraInterface...)
+		if err != nil {
+			return err
+		}
+		if err := w.interfaceComesBack(ctx, m, to); err != nil {
+			return fmt.Errorf("the VM moved live:\n%w", err)
 		}
 		return nil
 	}, TwoHosts)
+
+var interfaceWhileDrained = scenario("interface-while-drained",
+	"A new interface is on its way to a VM. The user takes it away, and adds it again, and then the host is drained. The VM runs on until the new one has arrived, and moves live with it. The call for the first one arrives late, and changes nothing. On the next host an interface is on its way again as that is drained. The user takes it away, and the VM moves live without it. The VM is never stopped.",
+	func(ctx context.Context, w *world) error {
+		c, m, from, stops, err := w.runsForDisks(ctx, "awaits-card")
+		if err != nil {
+			return err
+		}
+		if err := w.delays(ctx, from, "AttachInterface"); errors.Is(err, sim.ErrExternal) {
+			leaveOut(ctx, "not checked: an interface that takes long to arrive, as the machine runtime is not simulated")
+			return nil
+		} else if err != nil {
+			return err
+		}
+		onItsWay := func(h *sim.Host) error {
+			return errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, h, []string{volumeName, interfaceName}, []string{extraInterface}), w.unresolved(ctx, c, h, "AttachInterface"))
+		}
+		drains := func(h *sim.Host) error {
+			w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, h, false) })
+			if err := w.setDrain(ctx, c, h, true); err != nil {
+				return err
+			}
+			return w.staysOn(ctx, c, m, h, "its interface is on its way")
+		}
+		if err := onItsWay(from); err != nil {
+			return err
+		}
+		first, err := w.attachment(ctx, m, extraInterface)
+		if err != nil {
+			return err
+		}
+		if err := w.givesBack(ctx, m, from, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
+			return fmt.Errorf("the interface is taken away before the VM had it:\n%w", err)
+		}
+		if err := onItsWay(from); err != nil {
+			return fmt.Errorf("the interface is added again:\n%w", err)
+		}
+		if err := errors.Join(drains(from), from.DelaysCalls(ctx, "AttachInterface", false)); err != nil {
+			return err
+		}
+		to, err := w.drainedLive(ctx, c, m, from, stops, withExtraInterface...)
+		if err != nil {
+			return err
+		}
+		for _, h := range []*sim.Host{from, to} {
+			if at, err := w.whereIs(ctx, h, first); err != nil {
+				return err
+			} else if at.vm || at.host || at.backend {
+				return w.unexpected("nobody has the first interface any more", fmt.Errorf("%s: %+v", h.Name(), at), 0)
+			}
+		}
+
+		if err := w.givesBack(ctx, m, to, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
+			return err
+		}
+		if err := errors.Join(w.delays(ctx, to, "AttachInterface"), onItsWay(to), drains(to)); err != nil {
+			return err
+		}
+		if err := w.givesBack(ctx, m, to, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
+			return fmt.Errorf("the interface is taken away while the host %s is drained:\n%w", to.Name(), err)
+		}
+		_, err = w.drainedLive(ctx, c, m, to, stops, volumeName, interfaceName)
+		return err
+	}, TwoHosts)
+
+var interfaceRestart = scenario("interface-restart",
+	"The computelet of a host crashes while it gives a running VM another interface: before the first call for it, then after one, and at last while the runtime has not answered. Each time it starts again, and the VM gets the interface, or loses the one that was taken away. The VM is never stopped.",
+	func(ctx context.Context, w *world) error {
+		c, m, h, stops, err := w.runsForDisks(ctx, "restarts")
+		if err != nil {
+			return err
+		}
+		w.returnAtTheEnd(c, h)
+		// crashes has the computelet crash at point in what change asks for.
+		crashes := func(point sim.CrashPoint, change func() error) error {
+			if err := errors.Join(h.CrashAt(ctx, point), change()); err != nil {
+				return err
+			}
+			crash, cancel := context.WithTimeoutCause(ctx, w.patience, errors.New("it made no call to a provider"))
+			defer cancel()
+			return h.Start(crash)
+		}
+		for _, point := range []sim.CrashPoint{sim.CrashBeforeCall, sim.CrashAfterCall} {
+			if err := errors.Join(crashes(point, func() error { return w.addsInterface(ctx, m) }), w.devices(ctx, m, h, withExtraInterface, nil), w.unresolved(ctx, c, h)); err != nil {
+				return fmt.Errorf("a crash %s for a new interface:\n%w", point, err)
+			}
+			card, err := w.attachment(ctx, m, extraInterface)
+			if err != nil {
+				return err
+			}
+			if err := crashes(point, func() error { return w.edit(ctx, m, withoutInterface) }); err != nil {
+				return err
+			}
+			if err := w.await(ctx, "nobody has the interface any more", func() error {
+				if at, err := w.whereIs(ctx, h, card); err != nil || at.vm || at.host || at.backend {
+					return fmt.Errorf("%+v (%w)", at, err)
+				}
+				return nil
+			}, w.inCentral("get machineinstances,networkattachments -o yaml")); err != nil {
+				return fmt.Errorf("a crash %s for one that is taken away:\n%w", point, err)
+			}
+		}
+
+		if err := w.delays(ctx, h, "AttachInterface"); errors.Is(err, sim.ErrExternal) {
+			leaveOut(ctx, "not checked: a restart while the machine runtime does not answer, as it is not simulated")
+			return w.neverStopped(stops, w.run(m, 1))
+		} else if err != nil {
+			return err
+		}
+		if err := errors.Join(w.addsInterface(ctx, m), w.unresolved(ctx, c, h, "AttachInterface")); err != nil {
+			return err
+		}
+		if err := errors.Join(h.Kill(ctx), h.DelaysCalls(ctx, "AttachInterface", false), h.Start(ctx)); err != nil {
+			return err
+		}
+		if err := errors.Join(w.devices(ctx, m, h, withExtraInterface, nil), w.unresolved(ctx, c, h)); err != nil {
+			return fmt.Errorf("the call arrived while the computelet was down:\n%w", err)
+		}
+		return w.neverStopped(stops, w.run(m, 1))
+	})
+
+var interfaceHostLost = withLoss("interface-host-lost",
+	"A VM got an interface back under its name, and its host does not know whether the VM has the card, as the runtime has not answered. Then the host is lost. The VM is cut off from both interfaces, and runs on another host, with both. The host returns, the late call arrives, and nothing is left there. The VM can still give the interface back and get it again.",
+	func(ctx context.Context, w *world) error {
+		c, m, lost, _, err := w.runsForDisks(ctx, "loses")
+		if err != nil {
+			return err
+		}
+		w.returnAtTheEnd(c, lost)
+		if err := errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, lost, withExtraInterface, nil)); err != nil {
+			return err
+		}
+		if err := w.givesBack(ctx, m, lost, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
+			return err
+		}
+		if err := w.delays(ctx, lost, "AttachInterface"); errors.Is(err, sim.ErrExternal) {
+			leaveOut(ctx, "not checked: a call for the interface that has no answer, as the machine runtime is not simulated")
+			err = errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, lost, withExtraInterface, nil))
+		} else if err == nil {
+			err = errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, lost, []string{volumeName, interfaceName}, []string{extraInterface}), w.unresolved(ctx, c, lost, "AttachInterface"))
+		}
+		if err != nil {
+			return err
+		}
+		if err := lost.Kill(ctx); err != nil {
+			return err
+		}
+		if err := w.runsAt(ctx, m, 2); err != nil {
+			return fmt.Errorf("the host %s is lost:\n%w", lost.Name(), err)
+		}
+		x, err := w.execution(ctx, c, m)
+		if err != nil {
+			return err
+		}
+		to := w.hostNamed(c, x.Spec.HostRef.Name)
+		if to == nil || to.Name() == lost.Name() {
+			return w.unexpected("the VM runs on another host", errors.New(line(x)), 0)
+		}
+		if err := w.devices(ctx, m, to, withExtraInterface, nil); err != nil {
+			return err
+		}
+		if err := lost.DelaysCalls(ctx, "AttachInterface", false); err != nil && !errors.Is(err, sim.ErrExternal) {
+			return err
+		}
+		if err := errors.Join(w.returnHost(ctx, c, lost), w.nothingOf(ctx, w.run(m, 1), c)); err != nil {
+			return err
+		}
+		if have, err := lost.Devices(ctx); err != nil || len(have) > 0 {
+			return w.unexpected("the host that was lost has no VM any more", fmt.Errorf("devices %q (%w)", have, err), 0)
+		}
+		return w.interfaceComesBack(ctx, m, to)
+	}, TwoHosts)
+
+// withExtraInterface is what a VM of runsForDisks has once it got the extra interface.
+var withExtraInterface = []string{volumeName, interfaceName, extraInterface}
+
+// interfaceComesBack takes the extra interface from m, whose VM runs on h, and adds it again.
+func (w *world) interfaceComesBack(ctx context.Context, m *computev1alpha1.Machine, h *sim.Host) error {
+	if err := w.givesBack(ctx, m, h, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
+		return err
+	}
+	if err := errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, h, withExtraInterface, nil)); err != nil {
+		return fmt.Errorf("the interface comes back:\n%w", err)
+	}
+	return nil
+}
 
 var stuckInterface = scenario("stuck-interface",
 	"A VM gave an interface up, but its guest keeps the card. After 10 seconds the interface is off the network all the same, and its grant is gone. The VM runs on, and its Machine says that it cannot move live. It is switched off and on: it starts again on its host, without the card, and nothing is left in the way of a live move.",
@@ -94,7 +276,6 @@ var stuckInterface = scenario("stuck-interface",
 		if err != nil {
 			return err
 		}
-		// The interface that it was made with: no other comes into a VM that runs.
 		card, err := w.attachment(ctx, m, interfaceName)
 		if err != nil {
 			return err

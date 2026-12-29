@@ -205,8 +205,8 @@ Limits to know:
   reports the Machine as not placed.
 - **Give a plugin no attribute that differs from host to host**, such as a host name or a serial number. Each
   host would then have a set of its own, and the ComputeCell's status would grow with the cell.
-- **An interface that is added to a running VM** arrives with the VM's next epoch, for example when it moves.
-  Until then its host is asked for a slot only, and the VM does not move live: a drain moves it offline.
+- **An interface that is added to a running VM** needs a slot on the VM's host. Without one the VM runs on without
+  the interface, and a drain moves it offline.
 - After a change of the scheduler's leader, a plugin's room can be given out twice for a short time, as can
   CPU and memory.
 
@@ -280,7 +280,8 @@ appears in `Host.status.inventory.foreignAttachments`. Each such interface takes
 | `CreateMachine` of a machine that the host does not have, `Attach` of a new interface, `Stage` of a new volume, `UpdatePower` from off to on, `PrepareMigration`, every `Promote` | stopping a VM, `Detach`, `Unstage`, `DeleteMachine`, taking over what the host already has, a source's `Migrate` and `CancelMigration` |
 
 If the computelet refuses, the instance says so in `Ready=False`. For a volume that was added to a VM that runs it
-says so in the message of `Ready=True/VolumeNotPlugged`:
+says so in the message of `Ready=True/VolumeNotPlugged`, and for an interface in that of
+`InterfacesPlugged=False/InterfaceNotPlugged`:
 
 | Reason | Meaning | What to do |
 |---|---|---|

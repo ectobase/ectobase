@@ -93,19 +93,7 @@ var diskWhileDrained = scenario("disk-while-drained",
 		if err := w.setDrain(ctx, c, from, true); err != nil {
 			return err
 		}
-		look := w.in(c, "get machineinstances,volumeattachments -o yaml")
-		if err := w.stays(ctx, 5*time.Second, "the VM of "+m.Name+" runs on while its disk is on its way, and looks for no other host", func() error {
-			all := &runtimev1alpha1.MachineInstanceList{}
-			if err := c.api.List(ctx, all); err != nil {
-				return err
-			}
-			for i := range all.Items {
-				if x := &all.Items[i]; x.Namespace == w.ns && x.Spec.Role != runtimev1alpha1.RoleAssignment && (!running(x) || x.Spec.HostRef == nil || x.Spec.HostRef.Name != from.Name()) {
-					return errors.New(line(x))
-				}
-			}
-			return nil
-		}, look); err != nil {
+		if err := w.staysOn(ctx, c, m, from, "its disk is on its way"); err != nil {
 			return err
 		}
 		if err := from.DelaysCalls(ctx, "AttachVolume", false); err != nil {
@@ -369,9 +357,29 @@ func (w *world) showsNoDisk(ctx context.Context, m *computev1alpha1.Machine) err
 	}, w.inCentral("get machines,machineinstances,volumeattachments -o yaml"))
 }
 
+// staysOn checks for a while that the VM of m, the only one, runs on h, and looks for no other
+// host, while why.
+func (w *world) staysOn(ctx context.Context, c *cell, m *computev1alpha1.Machine, h *sim.Host, why string) error {
+	return w.stays(ctx, 5*time.Second, "the VM of "+m.Name+" runs on while "+why+", and looks for no other host", func() error {
+		all := &runtimev1alpha1.MachineInstanceList{}
+		if err := c.api.List(ctx, all); err != nil {
+			return err
+		}
+		for i := range all.Items {
+			if x := &all.Items[i]; x.Namespace == w.ns && x.Spec.Role != runtimev1alpha1.RoleAssignment && (!running(x) || x.Spec.HostRef == nil || x.Spec.HostRef.Name != h.Name()) {
+				return errors.New(line(x))
+			}
+		}
+		return nil
+	}, w.in(c, "get machineinstances,volumeattachments,networkattachments -o yaml"))
+}
+
 // drainedLive drains the host from, and checks that the VM of m goes live to the host it
-// returns, and has both disks there.
-func (w *world) drainedLive(ctx context.Context, c *cell, m *computev1alpha1.Machine, from *sim.Host, stops *stops) (*sim.Host, error) {
+// returns, and has devices there, both disks if none are given.
+func (w *world) drainedLive(ctx context.Context, c *cell, m *computev1alpha1.Machine, from *sim.Host, stops *stops, devices ...string) (*sim.Host, error) {
+	if len(devices) == 0 {
+		devices = []string{volumeName, extraVolume}
+	}
 	w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
 	if err := w.setDrain(ctx, c, from, true); err != nil {
 		return nil, err
@@ -381,7 +389,7 @@ func (w *world) drainedLive(ctx context.Context, c *cell, m *computev1alpha1.Mac
 		return nil, fmt.Errorf("the host %s is drained:\n%w", from.Name(), err)
 	}
 	to := w.hostNamed(c, x.Spec.HostRef.Name)
-	if err := w.devices(ctx, m, to, []string{volumeName, extraVolume}, nil); err != nil {
+	if err := w.devices(ctx, m, to, devices, nil); err != nil {
 		return nil, err
 	}
 	if err := errors.Join(w.drained(ctx, c, from), w.nothingOf(ctx, old, c)); err != nil {

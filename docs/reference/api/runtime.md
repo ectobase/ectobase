@@ -2337,10 +2337,10 @@ The reasons of these conditions, by name. The message of a condition has the det
     On Ready of a VolumeAttachment that was not Ready before: the provider refuses to publish it for that. On `HostScheduled`: the instance waits for such a grant.
 
 `InterfaceNotPlugged`{ #reason-interfacenotplugged }
-:   An interface was added while the VM ran. The VM gets it with its next epoch, for example when it moves.
+:   An interface was added, and the VM does not have it yet. The message says what it waits for.
 
 `InterfaceStillPlugged`{ #reason-interfacestillplugged }
-:   An interface was removed, and the guest has not let go of its card yet. After about 10 seconds the interface is taken off the network all the same. The card is out once the guest lets go of it, or the VM is off.
+:   An interface was removed, and the guest has not let go of its card yet. After about 10 seconds the interface is taken off the network all the same, unless the host does not know whether the VM has the card. The card is out once the guest lets go of it, or the VM is off.
 
 `Invalid`{ #reason-invalid }
 :   A request was invalid or is not supported, or could not be built from what the grant contains.

@@ -117,6 +117,23 @@ added again.
 
 A VM that never ran does not wait: it starts anew with the network that the user names.
 
+### A new interface that the VM does not get
+
+**You see** `InterfacesPlugged=False` with the reason `InterfaceNotPlugged` on the VM's instance. The user added an
+interface while the VM ran, and the VM does not have it yet. The VM runs on without it and stays `Ready`. It
+moves live again once it has the interface, or offline at any time. The message says what the interface waits for:
+
+| The message says | What to do |
+|---|---|
+| its grant is not Ready | look at the conditions of the NetworkAttachment. The network provider has not accepted it, or its host has no [free slot](repair-host.md#nic-slots-of-interfaces-added-to-a-running-instance) |
+| a plugin is missing or refuses it | look at the network plugin on the host |
+| the runtime did not answer | nothing. The host repeats the call until it is answered |
+| the runtime has no room | the VM has too many devices. Remove a disk or an interface |
+| it arrives with the next power cycle | switch the VM off and on. This machine runtime cannot plug a card into a VM that runs |
+
+An interface that the user removes again holds nothing any more. A VM that is off does not start without an
+interface that it names.
+
 ### A drain that does not go on
 
 How many Machines leave drained hosts at the same time is limited, for the cell and not for each
