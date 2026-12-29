@@ -213,16 +213,26 @@ func (r *Reconciler) live(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		ctrl.LoggerFrom(ctx).Info("giving up a live migration", "epoch", e.Epoch, "to", e.LastEpoch, "cause", cause.Message)
 		now := s.kept()
 		now.Migration.RollingBack = cause.Message
-		next, err := r.write(ctx, s, now, s.said())
+		why, onlyLive := s.said(), cause.TargetTimedOut && !lifecycle.ModeAllowed(x, computev1alpha1.MigrationModeOffline)
+		if onlyLive { // central is asked too, and the search goes on
+			why = stays(x, runtimev1alpha1.ReasonNoPlaceInCell, cause.Message)
+		}
+		next, err := r.write(ctx, s, now, why)
 		if next == wrote {
 			r.note(s, func(l *lives) {
 				if cause.MigrateFailed {
 					l.failed++
 				}
-				if cause.TargetTimedOut {
+				if cause.TargetTimedOut && !onlyLive {
 					l.unplaced = cause.Message
 				}
 			})
+			if onlyLive {
+				// Each attempt takes an epoch of the cell, and a turn of the drain.
+				r.mu.Lock()
+				r.keepLocked(s, asking{gaveUp: time.Now(), wait: lifecycle.DefaultMigrationPrepareTimeout})
+				r.mu.Unlock()
+			}
 		}
 		return move{next: next}, err
 	}

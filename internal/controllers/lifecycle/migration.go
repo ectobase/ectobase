@@ -376,8 +376,10 @@ func ChooseMode(requested computev1alpha1.MigrationMode, liveRefusal string, off
 // FallsBack reports whether an Auto attempt of a Machine at epoch goes
 // Offline after its earlier live attempts from that epoch: one rolled back
 // as no compatible target became Ready in time, or Migrate failed on two.
-func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64) bool {
-	return st != nil && st.SourceEpoch == epoch && (st.TargetTimedOut || st.LiveAttempts >= 2)
+// If the class does not allow Offline (offline), the want of a target never ends the search: a
+// host that fits may still come (see retryAt).
+func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64, offline bool) bool {
+	return st != nil && st.SourceEpoch == epoch && (offline && st.TargetTimedOut || st.LiveAttempts >= 2)
 }
 
 // NextEpoch is the epoch m moves to next, by a migration or by recovery:

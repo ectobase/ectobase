@@ -249,12 +249,14 @@ type asking struct {
 	asked time.Time
 	// gaveUp is when it last found none, zero if it has not looked yet.
 	gaveUp time.Time
+	// wait is how long after that it looks again, zero for retryDelay.
+	wait time.Duration
 }
 
 // keepLocked keeps a for s's Machine, and drops those that asked no more.
 func (r *Reconciler) keepLocked(s *state, a asking) {
 	for uid, o := range r.asking {
-		if time.Since(o.asked) > 3*drainPoll && time.Since(o.gaveUp) > r.retryDelay()+3*drainPoll {
+		if time.Since(o.asked) > 3*drainPoll && time.Since(o.gaveUp) > cmp.Or(o.wait, r.retryDelay())+3*drainPoll {
 			delete(r.asking, uid)
 		}
 	}
@@ -270,7 +272,7 @@ func (r *Reconciler) asks(s *state) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	a := r.asking[s.uid()]
-	if left := r.retryDelay() - time.Since(a.gaveUp); left > 0 {
+	if left := cmp.Or(a.wait, r.retryDelay()) - time.Since(a.gaveUp); left > 0 {
 		return left
 	}
 	a.asked = time.Now()

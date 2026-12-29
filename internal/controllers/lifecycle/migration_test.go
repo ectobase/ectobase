@@ -339,15 +339,18 @@ func TestFallsBack(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		st   *computev1alpha1.MachineMigrationStatus
+		only bool // the class allows only Live
 		want bool
 	}{
 		{name: "never migrated", st: nil},
 		{name: "one failed Migrate", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 1}},
 		{name: "two failed Migrates", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, want: true},
 		{name: "a target that timed out", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, want: true},
+		{name: "a target that timed out, and no Offline", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, TargetTimedOut: true}, only: true},
+		{name: "two failed Migrates, and no Offline", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 2, LiveAttempts: 2}, only: true, want: true},
 		{name: "counted from an earlier epoch", st: &computev1alpha1.MachineMigrationStatus{SourceEpoch: 1, LiveAttempts: 5, TargetTimedOut: true}},
 	} {
-		if got := FallsBack(tt.st, 2); got != tt.want {
+		if got := FallsBack(tt.st, 2, !tt.only); got != tt.want {
 			t.Errorf("%s: %v", tt.name, got)
 		}
 	}

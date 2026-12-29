@@ -67,7 +67,8 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 		res, err := r.setMigration(ctx, m, st, ptr.To(MigrationBlocked(fmt.Sprintf("epoch %d is being recovered", m.Status.Epoch))))
 		return false, res, !res.IsZero(), err
 	}
-	if wait := r.retryAt(st, m.Status.Epoch).Sub(r.now()); wait > 0 {
+	offline := ModeAllowed(a, computev1alpha1.MigrationModeOffline)
+	if wait := r.retryAt(st, m.Status.Epoch, offline).Sub(r.now()); wait > 0 {
 		return false, ctrl.Result{RequeueAfter: wait}, true, nil
 	}
 	blocked, mode, offlineReason := req.Blocked, computev1alpha1.MigrationMode(""), ""
@@ -79,7 +80,7 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 		if err != nil {
 			return false, ctrl.Result{}, true, err
 		}
-		mode, offlineReason, blocked = ChooseMode(req.Mode, refusal, ModeAllowed(a, computev1alpha1.MigrationModeOffline), FallsBack(st, m.Status.Epoch), Stopped(m, a))
+		mode, offlineReason, blocked = ChooseMode(req.Mode, refusal, offline, FallsBack(st, m.Status.Epoch, offline), Stopped(m, a))
 		if mode == computev1alpha1.MigrationModeLive && wait > 0 {
 			res, err := r.setMigration(ctx, m, st, ptr.To(MigrationHeld("its guest gets a new volume first, which takes a minute at most")))
 			if err == nil && res.IsZero() {
