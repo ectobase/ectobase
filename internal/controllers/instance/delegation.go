@@ -466,6 +466,47 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		return nil
 	}
 	added := false
+	// What the assignment begins with has its range: nothing was recorded before. An
+	// interface that comes later may have been there before, and its backend ended that range
+	// for good. Those of a prepared range do not change (see prepare).
+	//
+	// The interfaces come first: the write that takes their range is refused if m changed since it
+	// was read, and the pass ends. So no volume has taken a range by then.
+	upTo := a.Spec.Delegation.UpToEpoch
+	if a.Status.Delegation != nil && from == nil {
+		upTo = 0
+	}
+	for _, iface := range m.Spec.Interfaces {
+		res, ok := networks[iface.Name]
+		if !ok || entryOf(func(s Subject) bool { return s.Interface == iface.Name }) != nil {
+			continue
+		}
+		if held, err := r.nameTaken(ctx, m, GrantName(m, a.Spec.Epoch, iface.Name), taken, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+			return nil, err
+		} else if held {
+			p.waits = true
+			continue
+		}
+		refused, err := r.pluginRefusals(ctx, iface.Name, res.PluginRef)
+		if err != nil {
+			return nil, err
+		}
+		if len(refused) > 0 {
+			p.refused.merge(refused)
+			p.networks.merge(refused)
+			continue
+		}
+		if upTo == 0 {
+			if refused, upTo, err = r.interfaceRange(ctx, m, iface.Name); err != nil {
+				return nil, err
+			}
+			if upTo == 0 {
+				p.networks.merge(refused)
+				continue
+			}
+		}
+		record, added = append(record, Subject{Interface: iface.Name, Plugin: res.PluginRef.Name, UpToEpoch: upTo}), true
+	}
 	for i, mv := range m.Spec.Volumes {
 		issue := func(reason, format string, args ...any) {
 			p.issues = append(p.issues, VolumeIssue{Volume: mv.Name, Reason: reason, Message: fmt.Sprintf(format, args...)})
@@ -520,44 +561,6 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		}
 		p.foreign[vol.UID] = false
 		record, added = append(record, Subject{VolumeUID: g.VolumeUID, Pool: g.Pool, UpToEpoch: g.Epoch + runtimev1alpha1.DelegatedEpochs}), true
-	}
-	// What the assignment begins with has its range: nothing was recorded before. An
-	// interface that comes later may have been there before, and its backend ended that range
-	// for good. Those of a prepared range do not change (see prepare).
-	upTo := a.Spec.Delegation.UpToEpoch
-	if a.Status.Delegation != nil && from == nil {
-		upTo = 0
-	}
-	for _, iface := range m.Spec.Interfaces {
-		res, ok := networks[iface.Name]
-		if !ok || entryOf(func(s Subject) bool { return s.Interface == iface.Name }) != nil {
-			continue
-		}
-		if held, err := r.nameTaken(ctx, m, GrantName(m, a.Spec.Epoch, iface.Name), taken, &runtimev1alpha1.NetworkAttachment{}); err != nil {
-			return nil, err
-		} else if held {
-			p.waits = true
-			continue
-		}
-		refused, err := r.pluginRefusals(ctx, iface.Name, res.PluginRef)
-		if err != nil {
-			return nil, err
-		}
-		if len(refused) > 0 {
-			p.refused.merge(refused)
-			p.networks.merge(refused)
-			continue
-		}
-		if upTo == 0 {
-			if refused, upTo, err = r.interfaceRange(ctx, m, iface.Name); err != nil {
-				return nil, err
-			}
-			if upTo == 0 {
-				p.networks.merge(refused)
-				continue
-			}
-		}
-		record, added = append(record, Subject{Interface: iface.Name, Plugin: res.PluginRef.Name, UpToEpoch: upTo}), true
 	}
 	if added {
 		if err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Subjects = Record(record) }); err != nil {
