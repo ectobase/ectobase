@@ -105,6 +105,7 @@ func (h *heartbeat) report(ctx context.Context) error {
 	// Before the list is asked for: it says nothing of a call given up later.
 	given := j.Unresolved()
 	resp, err := h.listMachines(ctx)
+	grants := h.grantCopies(ctx)
 	switch {
 	case j.Err() != nil:
 		r.incompleteReason = JournalReason(j.Err())
@@ -126,8 +127,8 @@ func (h *heartbeat) report(ctx context.Context) error {
 		var explained map[copyKey]bool
 		r.machines = int32(len(resp.GetMachines()))
 		r.explained, r.foreign, explained = classifyMachines(resp.GetMachines(), rec, h.hostUID, copies.Items)
-		held := func(e JournalEntry) bool { return h.heldNIC(ctx, rec, copies.Items, e) }
-		r.attachments = foreignAttachments(j.OpenAttachments(), explained, h.volumeCopy(ctx), held)
+		held := func(e JournalEntry, vm copyKey) bool { return h.heldNIC(ctx, rec, copies.Items, e, vm) }
+		r.attachments = foreignAttachments(j.OpenAttachments(), explained, grants.vmOf, held)
 		r.complete = true
 		if len(r.foreign) > maxForeign {
 			r.foreign, r.complete, r.incompleteReason = r.foreign[:maxForeign], false, reasonTooManyForeign
@@ -136,13 +137,10 @@ func (h *heartbeat) report(ctx context.Context) error {
 	for _, e := range j.Unresolved() {
 		op := runtimev1alpha1.UnresolvedOperation{Entry: int64(e.ID), Op: string(e.Op), Target: e.Key.describe(),
 			Session: e.Session, Since: metav1.NewTime(e.BegunAt.Truncate(1e9))}
-		vm := copyKey{e.Key.MachineUID, e.Key.Epoch}
-		switch e.Key.Kind {
-		case AttachmentVolume:
-			vm, _ = h.volumeCopy(ctx)(e.Key.Attachment)
-		case AttachmentNetwork:
-			op.Attachment = h.networkCopy(ctx, e.Key.Attachment)
+		if e.Key.Kind == AttachmentNetwork {
+			op.Attachment = grants[attachmentKey{e.Key.Kind, e.Key.Attachment}].name
 		}
+		vm := grants.vmOf(e.Key)
 		op.MachineUID, op.Epoch = types.UID(vm.machineUID), vm.epoch
 		r.unresolved = append(r.unresolved, op)
 	}
@@ -272,26 +270,24 @@ func explain(ref *machinev1alpha1.MachineRef, rec *runtimev1alpha1.HostAllocatio
 }
 
 // foreignAttachments are the open plugin attachments that neither an
-// explained VM nor a held NIC slot accounts for. A volume's copy is its
-// grant copy's owner, as volumeCopy finds it from the ERI attachment id.
+// explained VM nor a held NIC slot accounts for. vmOf tells whose one is.
 // Sorted by kind, plugin and target.
-func foreignAttachments(open []JournalEntry, explained map[copyKey]bool, volumeCopy func(attachment string) (copyKey, bool),
-	heldNIC func(JournalEntry) bool) []runtimev1alpha1.ForeignAttachment {
+func foreignAttachments(open []JournalEntry, explained map[copyKey]bool, vmOf func(JournalKey) copyKey,
+	heldNIC func(JournalEntry, copyKey) bool) []runtimev1alpha1.ForeignAttachment {
 	var out []runtimev1alpha1.ForeignAttachment
 	for _, e := range open {
-		k := copyKey{e.Key.MachineUID, e.Key.Epoch}
 		var target string
 		switch e.Key.Kind {
 		case AttachmentNetwork:
 			target = e.Key.MachineUID + "/" + e.Key.Name
 		case AttachmentVolume:
-			k, _ = volumeCopy(e.Key.Attachment)
 			target = e.Key.Name
 		default:
 			continue
 		}
-		known, listed := explained[k]
-		if known || !listed && e.Key.Kind == AttachmentNetwork && heldNIC(e) {
+		vm := vmOf(e.Key)
+		known, listed := explained[vm]
+		if known || !listed && e.Key.Kind == AttachmentNetwork && heldNIC(e, vm) {
 			continue
 		}
 		out = append(out, runtimev1alpha1.ForeignAttachment{Kind: e.Key.Kind, Plugin: e.Key.Plugin, Target: target, Session: e.Session})
@@ -305,8 +301,8 @@ func foreignAttachments(open []JournalEntry, explained map[copyKey]bool, volumeC
 // Attach can succeed before a disk is authorized and the VM exists. Counting
 // the same NIC as foreign can then make the record Overcommitted and bar
 // CreateMachine. The slot accounts for it only while the host holds the
-// exact grant for its bound copy. A journal entry can still be unresolved.
-func (h *heartbeat) heldNIC(ctx context.Context, rec *runtimev1alpha1.HostAllocation, copies []runtimev1alpha1.MachineInstance, op JournalEntry) bool {
+// exact grant for its bound copy, that of vm. A journal entry can still be unresolved.
+func (h *heartbeat) heldNIC(ctx context.Context, rec *runtimev1alpha1.HostAllocation, copies []runtimev1alpha1.MachineInstance, op JournalEntry, vm copyKey) bool {
 	if rec == nil || rec.Spec.HostUID != h.hostUID || op.HostUID != string(h.hostUID) {
 		return false
 	}
@@ -314,7 +310,7 @@ func (h *heartbeat) heldNIC(ctx context.Context, rec *runtimev1alpha1.HostAlloca
 	host := runtimev1alpha1.HostReference{Name: h.opts.HostName, UID: h.hostUID}
 	for i := range rec.Spec.Entries {
 		e := &rec.Spec.Entries[i]
-		if string(e.MachineUID) != k.MachineUID || e.Epoch != k.Epoch {
+		if (copyKey{string(e.MachineUID), e.Epoch}) != vm {
 			continue
 		}
 		if e.State != runtimev1alpha1.AllocationBound && e.State != runtimev1alpha1.AllocationReserved {
@@ -362,46 +358,58 @@ func (h *heartbeat) holdsGrant(ctx context.Context, inst *runtimev1alpha1.Machin
 		na.Spec.Epoch == k.Epoch && na.Spec.Interface == k.Name && na.Spec.PluginName() == k.Plugin
 }
 
-// networkCopy is the name of the host's cached grant copy with the ERI attachment id
-// attachment, "" if it has none.
-func (h *heartbeat) networkCopy(ctx context.Context, attachment string) string {
-	nas := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := h.client.List(ctx, nas, client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName}); err != nil {
-		return ""
-	}
-	for i := range nas.Items {
-		if id, err := attachmentID(&nas.Items[i]); err == nil && id == attachment {
-			return nas.Items[i].Name
-		}
-	}
-	return ""
+// attachmentKey is an attachment as the journal names it: its kind and its ERI attachment id
+// (attachmentID).
+type attachmentKey struct{ kind, id string }
+
+// grantCopies are the host's cached grant copies: the name of each, and the VM of its owner,
+// nothing if the host does not have that.
+type grantCopies map[attachmentKey]struct {
+	name string
+	vm   copyKey
 }
 
-// volumeCopy finds the copy a volume attachment belongs to, from the
-// host's cached grant copies: the one with the ERI attachment id
-// (attachmentID), and its owner's Machine and epoch.
-func (h *heartbeat) volumeCopy(ctx context.Context) func(string) (copyKey, bool) {
-	return func(attachment string) (copyKey, bool) {
-		vas := &runtimev1alpha1.VolumeAttachmentList{}
-		if err := h.client.List(ctx, vas, client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName}); err != nil {
-			return copyKey{}, false
+func (h *heartbeat) grantCopies(ctx context.Context) grantCopies {
+	out := grantCopies{}
+	add := func(kind string, g interface {
+		metav1.Object
+		BackendAttachmentID() string
+	}) {
+		id, err := attachmentID(g)
+		if err != nil {
+			return
 		}
-		i := slices.IndexFunc(vas.Items, func(va runtimev1alpha1.VolumeAttachment) bool {
-			id, err := attachmentID(&va)
-			return err == nil && id == attachment
-		})
-		if i < 0 {
-			return copyKey{}, false
-		}
-		va := &vas.Items[i]
-		owner := metav1.GetControllerOf(va)
-		if owner == nil {
-			return copyKey{}, false
-		}
+		c := out[attachmentKey{kind, id}]
+		c.name = g.GetName()
 		inst := &runtimev1alpha1.MachineInstance{}
-		if err := h.client.Get(ctx, client.ObjectKey{Namespace: va.Namespace, Name: owner.Name}, inst); err != nil || inst.UID != owner.UID {
-			return copyKey{}, false
+		if owner := metav1.GetControllerOf(g); owner != nil && h.client.Get(ctx, client.ObjectKey{Namespace: g.GetNamespace(), Name: owner.Name}, inst) == nil && inst.UID == owner.UID {
+			c.vm = copyKey{string(inst.Spec.MachineRef.UID), inst.Spec.Epoch}
 		}
-		return copyKey{string(inst.Spec.MachineRef.UID), inst.Spec.Epoch}, true
+		out[attachmentKey{kind, id}] = c
 	}
+	here := client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName}
+	nas := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := h.client.List(ctx, nas, here); err == nil {
+		for i := range nas.Items {
+			add(AttachmentNetwork, &nas.Items[i])
+		}
+	}
+	vas := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := h.client.List(ctx, vas, here); err == nil {
+		for i := range vas.Items {
+			add(AttachmentVolume, &vas.Items[i])
+		}
+	}
+	return out
+}
+
+// vmOf is the VM that a call of the key k is for. A volume and an interface have epochs of
+// their own, so it is the one of their grant copy. Without that the key of an interface still
+// has a Machine and an epoch, and the key of a volume says nothing.
+func (g grantCopies) vmOf(k JournalKey) copyKey {
+	vm := g[attachmentKey{k.Kind, k.Attachment}].vm
+	if vm == (copyKey{}) && k.Kind != AttachmentVolume {
+		vm = copyKey{k.MachineUID, k.Epoch}
+	}
+	return vm
 }
