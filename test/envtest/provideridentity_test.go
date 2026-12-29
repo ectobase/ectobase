@@ -72,6 +72,12 @@ var _ = Describe("a provider's identity", func() {
 					return c.Patch(ctx, o, p)
 				}
 			}
+			// The spec of a NetworkAttachment never changes: its validation refuses that before anybody
+			// asks who writes it.
+			fixed := func(who string, err error) {
+				GinkgoHelper()
+				Expect(apierrors.IsForbidden(err) || apierrors.IsInvalid(err)).To(BeTrue(), "%s provider: the spec of the %T %s: %v", who, x.obj, x.obj.GetName(), err)
+			}
 			finalizers := func(f string) string { return fmt.Sprintf(`{"metadata":{"finalizers":[%s]}}`, f) }
 			refused := func(who, what string, err error) {
 				GinkgoHelper()
@@ -81,10 +87,10 @@ var _ = Describe("a provider's identity", func() {
 				refused(who, "the status", write(c, true, x.status))
 				refused(who, "the finalizers, all removed", write(c, false, finalizers("")))
 				refused(who, "a finalizer more", write(c, false, finalizers(fmt.Sprintf("%q,%q", x.finalizer, "identity.test/x"))))
-				refused(who, "the spec", write(c, false, x.spec))
+				fixed(who, write(c, false, x.spec))
 				refused(who, "the deletion", c.Delete(ctx, x.obj.DeepCopyObject().(client.Object)))
 			}
-			refused("its own", "the spec", write(x.own, false, x.spec))
+			fixed("its own", write(x.own, false, x.spec))
 			refused("its own", "a label", write(x.own, false, `{"metadata":{"labels":{"identity.test/x":"y"}}}`))
 			refused("its own", "the deletion", x.own.Delete(ctx, x.obj.DeepCopyObject().(client.Object)))
 		}
