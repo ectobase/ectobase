@@ -217,7 +217,7 @@ var interfaceHostLost = withLoss("interface-host-lost",
 		if err := w.givesBack(ctx, m, lost, extraInterface, &runtimev1alpha1.NetworkAttachment{}, withoutInterface); err != nil {
 			return err
 		}
-		if err := w.delays(ctx, lost, "AttachInterface"); errors.Is(err, sim.ErrExternal) {
+		if err = w.delays(ctx, lost, "AttachInterface"); errors.Is(err, sim.ErrExternal) {
 			leaveOut(ctx, "not checked: a call for the interface that has no answer, as the machine runtime is not simulated")
 			err = errors.Join(w.addsInterface(ctx, m), w.devices(ctx, m, lost, withExtraInterface, nil))
 		} else if err == nil {
