@@ -101,6 +101,9 @@ func TestDeliverable(t *testing.T) {
 		{name: "a disk has its own epoch", inst: instance(cell), grants: changed(func(g Grants) {
 			g.Volume["web.e1.root"].Spec.Epoch = 7
 		}), want: true},
+		{name: "an interface that was added later has its own epoch", inst: instance(cell), grants: changed(func(g Grants) {
+			g.Network["web.e1.eth0"].Spec.Epoch = 1006
+		}), want: true},
 		{name: "an interface of an earlier assignment", inst: instance(cell), grants: changed(func(g Grants) {
 			g.Network["web.e1.eth0"].Spec.InstanceUID = "earlier"
 		})},
