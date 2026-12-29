@@ -698,7 +698,7 @@ func (r *Reconciler) now() time.Time {
 // copy bound to a Lost or deleted Host is handled as soon as it appears. A network
 // grant that is being deleted does so too, and an assignment whose delegation is
 // Revoked, with the host of its execution: a deleted Host's holds wait for them. So does
-// one with the evictionStrategy External, which the Host's Drained names.
+// one with the evictionStrategy External, or that cannot move for now (cannotMove), which the Host's Drained names.
 // A leader-election runnable forgets every renewal seen before this
 // leadership began, so nothing is Lost before a whole Lease duration plus
 // grace has passed under it (Frozen, see liveness.Observer). Unless one is
@@ -728,7 +728,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	byHostLabel := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		host := obj.GetLabels()[runtimev1alpha1.LabelHost]
-		if asg, ok := obj.(*runtimev1alpha1.MachineInstance); ok && (revoked(asg) || external(asg)) && asg.Status.Execution != nil && asg.Status.Execution.HostRef != nil {
+		if asg, ok := obj.(*runtimev1alpha1.MachineInstance); ok && (revoked(asg) || external(asg) || cannotMove(asg) != nil) && asg.Status.Execution != nil && asg.Status.Execution.HostRef != nil {
 			host = asg.Status.Execution.HostRef.Name
 		}
 		if host == "" {
@@ -750,9 +750,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // drain carries host's drain onto its copies and itself: while spec.drain is
 // set, MigrationRequested=True/Drain on every execution
 // bound to it and not being deleted, and Drained, False with the number of
-// copies still bound (places and terminating ones included) and the Machines whose own
-// controller is to evict them (evictionStrategy External), True once none is. Otherwise
-// both are taken back. Everything is applied under DrainFieldManager.
+// copies still bound (places and terminating ones included), the Machines whose own
+// controller is to evict them (evictionStrategy External) and those that cannot move for now
+// (cannotMove), True once none is. Otherwise both are taken back. Everything is applied under DrainFieldManager.
 func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances, index.Host.Is(host.Name)); err != nil {
@@ -761,7 +761,7 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 	// Only the copies of the Host's current incarnation drain from it; one
 	// of an earlier incarnation is lost (lostIncarnations), not draining.
 	bound := 0
-	var waitsFor []string
+	var waitsFor, stuck []string
 	for i := range instances.Items {
 		inst := &instances.Items[i]
 		if staleIncarnation(inst, host) {
@@ -779,11 +779,39 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 		if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: inst.Spec.AssignmentRef.Name}, asg); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("reading the assignment of %s: %w", inst.Name, err)
 		}
+		name := inst.Namespace + "/" + inst.Spec.MachineRef.Name
 		if external(asg) {
-			waitsFor = append(waitsFor, inst.Namespace+"/"+inst.Spec.MachineRef.Name)
+			waitsFor = append(waitsFor, name)
+		} else if c := cannotMove(asg); c != nil {
+			stuck = append(stuck, fmt.Sprintf("%s (%s: %.500s)", name, c.Reason, c.Message))
 		}
 	}
-	return r.setDrained(ctx, host, bound, waitsFor)
+	return r.setDrained(ctx, host, bound, named(waitsFor, "stay until their controllers replace and delete the Machines (evictionStrategy External)")+
+		named(stuck, "cannot move for now"))
+}
+
+// cannotMove is what the cell says of asg if its VM is to leave a drained host and there is no way
+// for now: no host takes it, or an operator has to act.
+func cannotMove(asg *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	c := meta.FindStatusCondition(asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonNoPlaceInCell && c.Reason != runtimev1alpha1.ReasonAwaitingOperator {
+		return nil
+	}
+	return c
+}
+
+// named says what holds of machines, and names the first of them.
+func named(machines []string, what string) string {
+	n := len(machines)
+	if n == 0 {
+		return ""
+	}
+	slices.Sort(machines)
+	s := fmt.Sprintf("; %d of them %s: %s", n, what, strings.Join(machines[:min(n, maxNamed)], ", "))
+	if n > maxNamed {
+		s += ", ..."
+	}
+	return s
 }
 
 // external: nobody but the Machine's own controller moves the Machine of asg off a drained host.
@@ -791,7 +819,7 @@ func external(asg *runtimev1alpha1.MachineInstance) bool {
 	return asg.Spec.EvictionStrategy == runtimev1alpha1.EvictionStrategyExternal
 }
 
-// maxNamed is how many Machines a Host's Drained names.
+// maxNamed is how many Machines a Host's Drained names for each of the two causes.
 const maxNamed = 10
 
 // requestMigration applies MigrationRequested=True/Drain to inst (want),
@@ -829,23 +857,16 @@ func (r *Reconciler) requestMigration(ctx context.Context, inst *runtimev1alpha1
 }
 
 // setDrained applies host's Drained condition while it drains, bound copies
-// being bound to it, or takes it back once it does not. waitsFor are the Machines among
-// them that only their own controllers evict.
-func (r *Reconciler) setDrained(ctx context.Context, host *runtimev1alpha1.Host, bound int, waitsFor []string) error {
+// being bound to it, or takes it back once it does not. stay names the Machines among
+// them that do not go by themselves.
+func (r *Reconciler) setDrained(ctx context.Context, host *runtimev1alpha1.Host, bound int, stay string) error {
 	prev := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionDrained)
 	status := runtimeac.HostStatus()
 	switch {
 	case host.Spec.Drain:
 		c := metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrained, Message: "no instance is bound to the host"}
 		if bound > 0 {
-			c.Status, c.Reason, c.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonDraining, fmt.Sprintf("%d instance(s) are still bound to the host", bound)
-			if n := len(waitsFor); n > 0 {
-				slices.Sort(waitsFor)
-				c.Message += fmt.Sprintf("; %d of them stay until their controllers replace and delete the Machines (evictionStrategy External): %s", n, strings.Join(waitsFor[:min(n, maxNamed)], ", "))
-				if n > maxNamed {
-					c.Message += ", ..."
-				}
-			}
+			c.Status, c.Reason, c.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonDraining, fmt.Sprintf("%d instance(s) are still bound to the host", bound)+stay
 		}
 		transition := metav1.Now()
 		if prev != nil && prev.Status == c.Status {

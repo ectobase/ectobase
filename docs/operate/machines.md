@@ -129,6 +129,16 @@ host. Two drained hosts of a cell share the limit. There are two of them, and bo
 
 Each Machine takes room twice while it moves, so a higher value needs more free room.
 
+Some Machines cannot move for now. `Drained=False` on the Host names up to ten of them and says why:
+
+- `NoPlaceInCell`: no other host of the cell takes the VM. The cell looks again by itself, and asks
+  central for a place in another cell. If the class allows only `Live`, a host of the same
+  [migration group](live-migration.md#live-migration-capabilities) has to have room. Add one, or shut the VM down.
+- `AwaitingOperator`: the class allows only `Live` and a live move is refused, or the guest is paused.
+  Remove the cause that the message names, or shut the VM down.
+
+You can also end the drain. The VMs run on where they are.
+
 A guest that shuts down slowly keeps its turn. It is cut off after 10 minutes at the latest, so a
 drain gets past it by itself. To find the Machine that holds the turn:
 

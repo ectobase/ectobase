@@ -18,6 +18,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -121,7 +122,7 @@ var _ = Describe("drain", func() {
 		}).Should(Succeed())
 	})
 
-	It("names the Machines that their own controllers are to evict, for as long as that is so", func() {
+	It("names the Machines that their own controllers are to evict, and those that cannot move, for as long as that is so", func() {
 		h := newHost()
 		web := newExecution(ctx, ns.Name, "web", h)
 		newExecution(ctx, ns.Name, "db", h)
@@ -148,6 +149,21 @@ var _ = Describe("drain", func() {
 		strategy(runtimev1alpha1.EvictionStrategyExternal)
 		says("; 1 of them stay until their controllers replace and delete the Machines (evictionStrategy External): " + ns.Name + "/web")
 		strategy("")
+		says("")
+
+		By("the guest of one stands still, so the cell does not move it, and then it runs again")
+		state := func(s runtimev1alpha1.InstanceState) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				x := &runtimev1alpha1.MachineInstance{}
+				g.Expect(pool.Get(ctx, key("web.e2"), x)).To(Succeed())
+				x.Status.State = s
+				g.Expect(pool.Status().Update(ctx, x)).To(Succeed())
+			}).Should(Succeed())
+		}
+		state(runtimev1alpha1.InstanceStatePaused)
+		says("; 1 of them cannot move for now: " + ns.Name + "/web (AwaitingOperator: epoch 2 stays on host " + h + ", which is drained: " + lifecycle.PausedMessage + ")")
+		state(runtimev1alpha1.InstanceStateRunning)
 		says("")
 	})
 
