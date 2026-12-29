@@ -126,7 +126,7 @@ The controller manager of central.
     | [`health-probe-bind-address`](cli/ectobase-controller-manager.md#health-probe-bind-address) | `":8081"` |  |
     | [`leader-elect`](cli/ectobase-controller-manager.md#leader-elect) | `true` |  |
     | [`leader-election-namespace`](cli/ectobase-controller-manager.md#leader-election-namespace) | `""` | empty: the release namespace |
-    | [`live-migration-max-volumes`](cli/ectobase-controller-manager.md#live-migration-max-volumes) | `0` |  |
+    | [`live-migration-max-volumes`](cli/ectobase-controller-manager.md#live-migration-max-volumes) | `8` |  |
     | [`max-advance-backoff`](cli/ectobase-controller-manager.md#max-advance-backoff) | `5m` |  |
     | [`metrics-bind-address`](cli/ectobase-controller-manager.md#metrics-bind-address) | `":8080"` |  |
     | [`migration-prepare-timeout`](cli/ectobase-controller-manager.md#migration-prepare-timeout) | `5m` |  |
@@ -215,7 +215,7 @@ One replica works at a time, by leader election. More replicas stand by.
     | [`leader-elect`](cli/ectobase-cell-controller-manager.md#leader-elect) | `true` |
     | [`leader-election-namespace`](cli/ectobase-cell-controller-manager.md#leader-election-namespace) | `ectobase-election` |
     | [`lease-namespace`](cli/ectobase-cell-controller-manager.md#lease-namespace) | `ectobase-system` |
-    | [`live-migration-max-volumes`](cli/ectobase-cell-controller-manager.md#live-migration-max-volumes) | `0` |
+    | [`live-migration-max-volumes`](cli/ectobase-cell-controller-manager.md#live-migration-max-volumes) | `8` |
     | [`metrics-bind-address`](cli/ectobase-cell-controller-manager.md#metrics-bind-address) | `":8080"` |
     | [`progress-stall-bound`](cli/ectobase-cell-controller-manager.md#progress-stall-bound) | `2m` |
     | [`release-timeout`](cli/ectobase-cell-controller-manager.md#release-timeout) | `10m` |

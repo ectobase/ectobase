@@ -68,7 +68,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.migrationPrepareTimeout, "migration-prepare-timeout", lifecycle.DefaultMigrationPrepareTimeout, "How long a planned move waits for its target before it rolls back: for a host, and a live one also for the grants and the endpoint there.")
 	fs.DurationVar(&c.migrationTimeout, "migration-timeout", lifecycle.DefaultMigrationTimeout, "How long a live migration may take before it rolls back.")
 	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines of one cell leave a draining host at once; the draining hosts of a cell share it.")
-	fs.IntVar(&c.maxLiveVolumes, "live-migration-max-volumes", 0, "How many volumes a VM may have that moves live. Each makes the guest stand still longer. A VM with more moves without its memory, and its Machine says so (LiveMigratable). 0 sets no limit. ectobase-cell-controller-manager has the same flag; give both the same number.")
+	fs.IntVar(&c.maxLiveVolumes, "live-migration-max-volumes", lifecycle.DefaultMaxLiveVolumes, "How many volumes a VM may have that moves live. Each makes the guest stand still longer. A VM with more moves without its memory, and its Machine says so (LiveMigratable). 0 sets no limit. ectobase-cell-controller-manager has the same flag; give both the same number.")
 	fs.Func("provider-cas", "Names of the providers' CAs, separated by commas: every cell lets in the providers of these. NAME is the tls.crt of the Secret ectobase-provider-ca-NAME in "+runtimev1alpha1.ProviderNamespace+".", func(s string) error {
 		c.providerCAs = nil
 		for _, name := range strings.Split(s, ",") {

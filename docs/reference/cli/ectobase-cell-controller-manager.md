@@ -41,7 +41,7 @@ ectobase-cell-controller-manager --cell-kubeconfig=PATH [flags]
 `--lease-namespace`{ #lease-namespace } string · default `ectobase-system`
 :   Namespace of the hosts' Leases, which computelets renew.
 
-`--live-migration-max-volumes`{ #live-migration-max-volumes } int
+`--live-migration-max-volumes`{ #live-migration-max-volumes } int · default `8`
 :   How many volumes a VM may have that moves live. Each makes the guest stand still longer. A VM with more moves without its memory, and its Machine says so (LiveMigratable). 0 sets no limit. ectobase-controller-manager has the same flag; give both the same number.
 
 `--metrics-bind-address`{ #metrics-bind-address } string · default `:8080`

@@ -40,6 +40,9 @@ const (
 	// DefaultDrainConcurrency is how many Machines of one cell leave a draining
 	// host at once, unless configured otherwise (--drain-concurrency).
 	DefaultDrainConcurrency = 1
+	// DefaultMaxLiveVolumes is how many volumes a VM may have that moves live: the guest
+	// stands still for each, about 2 s in all with this many.
+	DefaultMaxLiveVolumes = 8
 	// DefaultMigrationRetryDelay is how long a rolled-back attempt waits
 	// before the next while its trigger persists.
 	DefaultMigrationRetryDelay = 30 * time.Second

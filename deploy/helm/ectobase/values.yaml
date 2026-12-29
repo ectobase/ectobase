@@ -109,7 +109,7 @@ controllerManager:
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ""   # empty: the release namespace
-    live-migration-max-volumes: 0
+    live-migration-max-volumes: 8
     max-advance-backoff: 5m
     metrics-bind-address: ":8080"
     migration-prepare-timeout: 5m
@@ -194,7 +194,7 @@ cellControllerManager:
     leader-elect: true
     leader-election-namespace: ectobase-election
     lease-namespace: ectobase-system
-    live-migration-max-volumes: 0
+    live-migration-max-volumes: 8
     metrics-bind-address: ":8080"
     progress-stall-bound: 2m
     release-timeout: 10m

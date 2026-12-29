@@ -208,7 +208,7 @@ Set them in `cellScheduler.flags` and `cellControllerManager.flags`. The chart s
 | `--leader-election-namespace` | `ectobase-election` | must stay `ectobase-election` |
 | `--progress-stall-bound` | `2m` | how long one step may run before the process counts as stalled |
 | `--drain-concurrency` | `1` | controller manager only: how many Machines of the cell leave drained hosts at once |
-| `--live-migration-max-volumes` | `0` | controller manager only: [how many volumes a VM may have that moves live](../operate/live-migration.md#limit-the-volumes). `0`: no limit |
+| `--live-migration-max-volumes` | `8` | controller manager only: [how many volumes a VM may have that moves live](../operate/live-migration.md#limit-the-volumes). `0`: no limit |
 | `--release-timeout` | `10m` | controller manager only: how long a live host may take to stop a VM, and then to let go of it. After that the cell cuts it off, and its last writes may be missing. `0`: no limit |
 | `--cell-api-qps`, `--cell-api-burst` | scheduler `100`, `200`; controller manager `50`, `100` | the rate limit of the process for the cell-apiserver. One placement costs the scheduler about 8 requests |
 | `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |

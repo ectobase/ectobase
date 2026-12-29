@@ -599,7 +599,7 @@ spec:
             - "--leader-elect=true"
             - "--leader-election-namespace=ectobase-election"
             - "--lease-namespace=ectobase-system"
-            - "--live-migration-max-volumes=0"
+            - "--live-migration-max-volumes=8"
             - "--metrics-bind-address=:8080"
             - "--progress-stall-bound=2m"
             - "--release-timeout=10m"

@@ -837,7 +837,7 @@ spec:
             - "--drain-concurrency=1"
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
-            - "--live-migration-max-volumes=0"
+            - "--live-migration-max-volumes=8"
             - "--max-advance-backoff=5m"
             - "--metrics-bind-address=:8080"
             - "--migration-prepare-timeout=5m"

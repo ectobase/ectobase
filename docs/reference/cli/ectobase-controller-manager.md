@@ -41,7 +41,7 @@ ectobase-controller-manager [flags]
 `--leader-election-namespace`{ #leader-election-namespace } string
 :   Namespace for the leader-election lease; required when running outside a cluster with `--leader-elect`.
 
-`--live-migration-max-volumes`{ #live-migration-max-volumes } int
+`--live-migration-max-volumes`{ #live-migration-max-volumes } int · default `8`
 :   How many volumes a VM may have that moves live. Each makes the guest stand still longer. A VM with more moves without its memory, and its Machine says so (LiveMigratable). 0 sets no limit. ectobase-cell-controller-manager has the same flag; give both the same number.
 
 `--max-advance-backoff`{ #max-advance-backoff } duration · default `5m0s`
