@@ -529,11 +529,11 @@ func TestAnExecutionsInventory(t *testing.T) {
 	h.setGrant(t, func(va *runtimev1alpha1.VolumeAttachment) {
 		va.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(inst, runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"))}
 	})
-	find := (&heartbeat{client: h.r.Client, opts: Options{HostName: testHost}}).volumeCopy(t.Context())
-	if k, ok := find("g-root.8"); !ok || !copies[k] {
-		t.Errorf("the volume g-root.8 is of %+v (%t), want the execution", k, ok)
+	grants := (&heartbeat{client: h.r.Client, opts: Options{HostName: testHost}}).grantCopies(t.Context())
+	if k := grants.vmOf(JournalKey{Kind: AttachmentVolume, Attachment: "g-root.8"}); !copies[k] {
+		t.Errorf("the volume g-root.8 is of %+v, want the execution", k)
 	}
-	if k, ok := find("g-root.9"); ok {
+	if k := grants.vmOf(JournalKey{Kind: AttachmentVolume, Attachment: "g-root.9"}); k != (copyKey{}) {
 		t.Errorf("the volume of another epoch is of %+v", k)
 	}
 }

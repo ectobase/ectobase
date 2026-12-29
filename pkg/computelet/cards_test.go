@@ -419,3 +419,40 @@ func TestAQuarantineEndsWithTheRepeatedCard(t *testing.T) {
 	h.expectCards(t, "eth0", "eth1", "eth2")
 	h.expectDiffers(t, "")
 }
+
+// TestTheInventoryKnowsWhoseANewInterfaceIs: an interface that came to a running VM has epochs
+// of its own. It is the VM's all the same: its slot is not charged twice, and a call for it that
+// nobody answered holds this VM alone (HostAllocationSpec.HoldsHost).
+func TestTheInventoryKnowsWhoseANewInterfaceIs(t *testing.T) {
+	inst := gatedInstance(withEth1)
+	eth1 := eth1On("evpn")
+	ownedGrant(eth1)
+	eth1.Spec.Epoch = 1006
+	h := newHarness(t, inst, boundGrant(withFinalizer, ownedGrant), eth1)
+	conn := h.withSession(t).Conn(h.machineConn, "").(*sessionConn)
+	h.reconcileOK(t)
+	h.expectCards(t, "eth0", "eth1")
+	call, err := h.r.journal.Begin(JournalAttach, JournalKey{Kind: AttachmentNetwork, Attachment: eth1.BackendAttachmentID(), MachineUID: "m-web", Epoch: 1006, Name: "eth1", Plugin: "evpn"})
+	if err == nil {
+		err = h.r.journal.End(call, JournalUncertain, "")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv := h.reported(t, conn, inst, boundGrant(withFinalizer, ownedGrant), eth1)
+	if *inv.Explained != 1 {
+		t.Errorf("%d machines explained, want 1", *inv.Explained)
+	}
+	for _, a := range inv.ForeignAttachments {
+		if *a.Kind == AttachmentNetwork {
+			t.Errorf("%s is said to be of no VM", *a.Target)
+		}
+	}
+	if len(inv.UnresolvedOperations) != 1 {
+		t.Fatalf("%d calls without an answer, want 1", len(inv.UnresolvedOperations))
+	}
+	if u := inv.UnresolvedOperations[0]; *u.MachineUID != "m-web" || *u.Epoch != inst.Spec.Epoch || *u.Attachment != eth1.Name {
+		t.Errorf("the call is of %s at epoch %d, grant %s, want m-web at %d, %s", *u.MachineUID, *u.Epoch, *u.Attachment, inst.Spec.Epoch, eth1.Name)
+	}
+}

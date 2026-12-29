@@ -222,7 +222,7 @@ func TestForeignAttachments(t *testing.T) {
 	v, _ := j.Begin(JournalStage, JournalKey{Kind: AttachmentVolume, Attachment: "va-gone", Name: "vol", Epoch: 3})
 	_ = j.End(v, JournalCompleted, "")
 	explained := map[copyKey]bool{{machineUID: "m-ok", epoch: 1}: true}
-	got := foreignAttachments(j.OpenAttachments(), explained, func(string) (copyKey, bool) { return copyKey{}, false }, func(JournalEntry) bool { return false })
+	got := foreignAttachments(j.OpenAttachments(), explained, func(k JournalKey) copyKey { return copyKey{k.MachineUID, k.Epoch} }, func(JournalEntry, copyKey) bool { return false })
 	if len(got) != 2 || got[0].Kind != AttachmentNetwork || got[0].Plugin != "evpn" || got[1].Kind != AttachmentVolume {
 		t.Fatalf("foreign %+v: gone's NIC and its volume", got)
 	}
