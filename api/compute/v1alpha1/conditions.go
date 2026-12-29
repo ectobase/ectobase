@@ -17,6 +17,10 @@ const (
 	ReasonVolumesReady = "VolumesReady"
 	// ReasonVolumeNotFound: a Volume the Machine names does not exist, or is being deleted.
 	ReasonVolumeNotFound = "VolumeNotFound"
+	// ReasonVolumeUIDMismatch: a Volume of the name that the Machine names exists, but has
+	// another UID than the Machine expects (volumeUID). It is not attached. The message has
+	// both UIDs. On DelegationReady and Recovery it keeps the Machine from its next epoch.
+	ReasonVolumeUIDMismatch = "VolumeUIDMismatch"
 	// ReasonVolumeInUse: another Machine holds a Volume the Machine names.
 	ReasonVolumeInUse = "VolumeInUse"
 	// ReasonVolumeReleasing: an earlier attachment under the same name is

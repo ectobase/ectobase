@@ -326,6 +326,29 @@ var _ = Describe("a delegated Machine", func() {
 		movedOn(m, vol, 1)
 	})
 
+	It("waits there too once its boot disk was made again, if it expects the one before", func() {
+		m, vol := machineNamed("web", "small", func(m *computev1alpha1.Machine) {
+			root := &storagev1alpha1.Volume{}
+			Expect(k8sClient.Get(ctx, key("web-root"), root)).To(Succeed())
+			m.Spec.Volumes[0].VolumeUID = root.UID
+		})
+		active(1)
+		Expect(k8sClient.Delete(ctx, vol)).To(Succeed())
+		again := newVolume("web-root")
+		annotate(m, "1")
+		inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeUIDMismatch))
+			g.Expect(c.Message).To(And(ContainSubstring(string(again.UID)), ContainSubstring(string(vol.UID))))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			g.Expect(k8sClient.Get(ctx, key("web-root"), again)).To(Succeed())
+			g.Expect(again.Status.Holder).To(BeNil())
+		}).WithTimeout(time.Second).Should(Succeed())
+	})
+
 	It("goes by a Fence made by hand that ends above its record, and by no other", func() {
 		m, vol := machine()
 		a := active(1)

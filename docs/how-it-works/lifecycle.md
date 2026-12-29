@@ -74,6 +74,21 @@ spec:
 A Machine has at least one Volume and boots from the first one, which cannot be replaced or moved to another
 position.
 
+`volumeRef` is only a name. If it has to be one exact Volume, add its `metadata.uid` as `volumeUID`:
+
+```yaml
+  volumes:
+    - name: root
+      volumeRef: {name: web-root}
+      volumeUID: 6c1f0f6e-2f7b-4f0a-9d3e-8a4f5b6c7d8e   # optional
+```
+
+Central then treats a Volume of that name with another UID as one that is not there, each time it looks the name up:
+before the first start, for a disk that is added, and before a move or a recovery through central. A move or a
+recovery inside the cell goes on with the same volume and looks nothing up. For a program that creates a Volume and
+then a Machine this closes the gap between the two
+([what the Machine says](../operate/volumes.md#another-volume-under-the-name)).
+
 ```mermaid
 sequenceDiagram
   participant R as Central's controllers

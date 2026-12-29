@@ -5,6 +5,7 @@ package instance_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -506,6 +508,111 @@ var _ = Describe("instance controller", func() {
 			Expect(k8sClient.Delete(ctx, attached(Default, "web", "data"))).To(Succeed())
 		}, "data", 2+w),
 	)
+
+	Describe("a volume that is expected with a UID", func() {
+		const other = types.UID("0f7e6a52-3c1d-4b8e-9a60-5d2c8b1e4f73")
+		meant := func(name, volume string, uid types.UID) computev1alpha1.MachineVolume {
+			v := ref(name, volume)
+			v.VolumeUID = uid
+			return v
+		}
+		both := func(is, want types.UID) string {
+			return fmt.Sprintf("has the UID %s, and the Machine expects %s", is, want)
+		}
+		untaken := func(volume string) {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				g.Expect(f.holder(volume)).To(BeEmpty())
+				g.Expect(f.counter(volume)).To(BeZero())
+			}).WithTimeout(holdsFor).Should(Succeed())
+		}
+		// again makes the Volume name anew, once somebody took it away by force.
+		again := func(name string) *storagev1alpha1.Volume {
+			GinkgoHelper()
+			vol := &storagev1alpha1.Volume{}
+			Expect(k8sClient.Get(ctx, f.key(name), vol)).To(Succeed())
+			f.remove(vol)
+			return f.newVolume(name, f.pool)
+		}
+
+		It("is what the Machine starts with, and no other one of its name", func() {
+			vol := f.newVolume("web-root", f.pool)
+			m := f.machine(func(m *computev1alpha1.Machine) {
+				m.Spec.Volumes = []computev1alpha1.MachineVolume{meant("root", "web-root", other)}
+			})
+			f.shows(m, computev1alpha1.ReasonVolumeUIDMismatch, "volume root: Volume web-root "+both(vol.UID, other))
+			untaken("web-root")
+			Expect(f.status(Default, m).Epoch).To(BeZero())
+
+			f.remove(m)
+			m = f.machine(func(m *computev1alpha1.Machine) {
+				m.Spec.Volumes = []computev1alpha1.MachineVolume{meant("root", "web-root", vol.UID)}
+			})
+			f.shows(m, computev1alpha1.ReasonDelegated, "")
+			volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
+			Expect(f.holder("web-root")).To(Equal("web"))
+		})
+
+		It("says as before that no Volume of that name is there", func() {
+			m := f.machine(func(m *computev1alpha1.Machine) {
+				m.Spec.Volumes = []computev1alpha1.MachineVolume{meant("root", "web-root", other)}
+			})
+			f.shows(m, computev1alpha1.ReasonNoProvider, "Volume web-root does not exist")
+		})
+
+		It("is added to a Machine that runs, and given back once another one is expected", func() {
+			m := f.started()
+			data := f.newVolume("data", f.pool)
+			expects := func(uid types.UID) {
+				GinkgoHelper()
+				f.update(m, func(m *computev1alpha1.Machine) {
+					m.Spec.Volumes = append(m.Spec.Volumes[:1:1], meant("data", "data", uid))
+				})
+			}
+			expects(other)
+			volumesSay(m, computev1alpha1.ReasonVolumeUIDMismatch, "volume data: Volume data "+both(data.UID, other))
+			untaken("data")
+			Expect(hasAttachment("web", "data")).To(BeFalse())
+			f.shows(m, computev1alpha1.ReasonDelegated, "")
+			Expect(f.instanceAt(Default, 1).Spec.Volumes).To(HaveLen(1), "the rest goes on")
+
+			expects(data.UID)
+			volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
+			Expect(f.holder("data")).To(Equal("web"))
+			Expect(attached(Default, "web", "data").Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(data.UID)))
+
+			expects(other)
+			volumesSay(m, computev1alpha1.ReasonVolumeUIDMismatch, both(data.UID, other))
+			Eventually(f.holder).WithArguments("data").Should(BeEmpty(), "somebody else can have it")
+			Expect(hasAttachment("web", "data")).To(BeFalse())
+			f.shows(m, computev1alpha1.ReasonDelegated, "")
+		})
+
+		It("is not replaced by the one that was made again under its name while the VM runs", func() {
+			root, data := f.newVolume("web-root", f.pool), f.newVolume("data", f.pool)
+			m := f.machine(func(m *computev1alpha1.Machine) {
+				m.Spec.Volumes = []computev1alpha1.MachineVolume{meant("root", "web-root", root.UID), meant("data", "data", data.UID)}
+			})
+			f.activeAt(1)
+			volumesSay(m, computev1alpha1.ReasonVolumesReady, "")
+
+			By("the disk that was added")
+			now := again("data")
+			volumesSay(m, computev1alpha1.ReasonVolumeUIDMismatch, "volume data: Volume data "+both(now.UID, data.UID))
+			Eventually(hasAttachment).WithArguments("web", "data").Should(BeFalse())
+			untaken("data")
+			f.shows(m, computev1alpha1.ReasonDelegated, "")
+
+			By("the boot disk, at the next epoch")
+			now = again("web-root")
+			volumesSay(m, computev1alpha1.ReasonVolumeUIDMismatch, "volume root: Volume web-root "+both(now.UID, root.UID))
+			f.advance(m, 2+w)
+			Eventually(func(g Gomega) { f.instanceAt(g, 2+w) }).Should(Succeed())
+			volumesSay(m, computev1alpha1.ReasonVolumeUIDMismatch, both(now.UID, root.UID))
+			untaken("web-root")
+			untaken("data")
+		})
+	})
 
 	It("shows a binding conflict of an interface on the Machine, until it is gone", func() {
 		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth1", f.plugin)) })

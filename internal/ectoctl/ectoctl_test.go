@@ -68,7 +68,10 @@ func TestWords(t *testing.T) {
 		"Migration": {computev1alpha1.ReasonPreparing, computev1alpha1.ReasonMigrating, computev1alpha1.ReasonSwitchingOver, computev1alpha1.ReasonRollingBack,
 			computev1alpha1.ReasonStopping, computev1alpha1.ReasonRolledBack, computev1alpha1.ReasonBlocked, computev1alpha1.ReasonQueued},
 		"Recovery": {computev1alpha1.ReasonFencing, computev1alpha1.ReasonFenceFailed, computev1alpha1.ReasonAwaitingOperator, computev1alpha1.ReasonHostsLost,
-			computev1alpha1.ReasonReleasing, computev1alpha1.ReasonAdvancing, computev1alpha1.ReasonBackingOff, computev1alpha1.ReasonAwaitingExclusion},
+			computev1alpha1.ReasonReleasing, computev1alpha1.ReasonAdvancing, computev1alpha1.ReasonBackingOff, computev1alpha1.ReasonAwaitingExclusion,
+			computev1alpha1.ReasonVolumeUIDMismatch},
+		"VolumesReady":    {computev1alpha1.ReasonVolumeUIDMismatch},
+		"DelegationReady": {computev1alpha1.ReasonVolumeUIDMismatch},
 	} {
 		for _, reason := range all {
 			if _, ok := meanings[condition+"/"+reason]; !ok {

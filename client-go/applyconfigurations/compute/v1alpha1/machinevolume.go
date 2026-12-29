@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+import (
+	types "k8s.io/apimachinery/pkg/types"
+)
+
 // MachineVolumeApplyConfiguration represents a declarative configuration of the MachineVolume type for use
 // with apply.
 //
@@ -15,6 +19,12 @@ type MachineVolumeApplyConfiguration struct {
 	Name *string `json:"name,omitempty"`
 	// VolumeRef names the Volume.
 	VolumeRef *LocalObjectReferenceApplyConfiguration `json:"volumeRef,omitempty"`
+	// VolumeUID is the UID of the Volume that is meant, from its metadata.uid. A Volume of
+	// that name with another UID, such as one that was deleted and made again, counts as one
+	// that is not there, and the Machine says VolumeUIDMismatch. Without this the Machine
+	// takes whichever Volume has the name. It can be set, changed and removed, but for the
+	// boot volume, whose entry is fixed.
+	VolumeUID *types.UID `json:"volumeUID,omitempty"`
 }
 
 // MachineVolumeApplyConfiguration constructs a declarative configuration of the MachineVolume type for use with
@@ -36,5 +46,13 @@ func (b *MachineVolumeApplyConfiguration) WithName(value string) *MachineVolumeA
 // If called multiple times, the VolumeRef field is set to the value of the last call.
 func (b *MachineVolumeApplyConfiguration) WithVolumeRef(value *LocalObjectReferenceApplyConfiguration) *MachineVolumeApplyConfiguration {
 	b.VolumeRef = value
+	return b
+}
+
+// WithVolumeUID sets the VolumeUID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the VolumeUID field is set to the value of the last call.
+func (b *MachineVolumeApplyConfiguration) WithVolumeUID(value types.UID) *MachineVolumeApplyConfiguration {
+	b.VolumeUID = &value
 	return b
 }

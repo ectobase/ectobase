@@ -39,6 +39,7 @@ func NextEpoch(m *computev1alpha1.Machine) int64 {
 // (DelegationReady): the first that holds is shown.
 var refusalOrder = []string{
 	computev1alpha1.ReasonEpochsExhausted,
+	computev1alpha1.ReasonVolumeUIDMismatch,
 	computev1alpha1.ReasonNoProvider,
 	computev1alpha1.ReasonProviderUnavailable,
 	computev1alpha1.ReasonIntegrityIncident,
@@ -86,8 +87,9 @@ func (r refusals) condition() *metav1.Condition {
 //     advertise delegation is not Ready
 //
 // A Volume that does not exist or is on no pool yet has no provider to ask,
-// so it counts as NoProvider. Everything is read past the cache but the
-// provider's Lease, which is timed by the local clock, and the incidents.
+// so it counts as NoProvider. One with another UID than m expects is
+// VolumeUIDMismatch. Everything is read past the cache but the provider's Lease,
+// which is timed by the local clock, and the incidents.
 func (r *Reconciler) Ineligible(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*metav1.Condition, error) {
 	out := refusals{}
 	if _, err := runtimev1alpha1.DelegatedRangeEnd(epoch, runtimev1alpha1.MaxDelegatedMachineEpoch); err != nil {
@@ -98,12 +100,15 @@ func (r *Reconciler) Ineligible(ctx context.Context, m *computev1alpha1.Machine,
 		return nil, err
 	}
 	for i, mv := range m.Spec.Volumes {
-		vol := volumes[i]
-		if vol == nil {
-			out.add(computev1alpha1.ReasonNoProvider, "volume %s: Volume %s does not exist", mv.Name, mv.VolumeRef.Name)
+		if is := notThere(mv, volumes[i]); is != nil {
+			reason := is.Reason
+			if reason == computev1alpha1.ReasonVolumeNotFound {
+				reason = computev1alpha1.ReasonNoProvider
+			}
+			out.add(reason, "volume %s: %s", mv.Name, is.Message)
 			continue
 		}
-		refused, err := r.volumeRefusals(ctx, mv.Name, vol)
+		refused, err := r.volumeRefusals(ctx, mv.Name, volumes[i])
 		if err != nil {
 			return nil, err
 		}

@@ -416,14 +416,14 @@ func (p *subjectsPass) conditions() (volumes metav1.Condition, network *metav1.C
 // The grants of a range that is prepared name those of from that they take over from.
 func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, from *source) (*subjectsPass, error) {
 	p := &subjectsPass{refused: refusals{}, networks: refusals{}, foreign: map[types.UID]bool{}}
-	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that exist
+	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that are there
 	names := map[types.UID]string{}                 // the grant each Volume wants
 	current, err := r.machineVolumes(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	for i, mv := range m.Spec.Volumes {
-		if vol := current[i]; vol != nil {
+		if vol := current[i]; notThere(mv, vol) == nil {
 			volumes[mv.Name], names[vol.UID] = vol, GrantName(m, a.Spec.Epoch, mv.Name)
 			p.foreign[vol.UID] = !holds(m, vol)
 		}
@@ -465,13 +465,13 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		return nil
 	}
 	added := false
-	for _, mv := range m.Spec.Volumes {
+	for i, mv := range m.Spec.Volumes {
 		issue := func(reason, format string, args ...any) {
 			p.issues = append(p.issues, VolumeIssue{Volume: mv.Name, Reason: reason, Message: fmt.Sprintf(format, args...)})
 		}
 		vol := volumes[mv.Name]
-		if vol == nil {
-			issue(computev1alpha1.ReasonVolumeNotFound, "%s", volumeNotFound(mv.VolumeRef.Name).Message)
+		if is := notThere(mv, current[i]); is != nil {
+			p.issues = append(p.issues, *is)
 			continue
 		}
 		name := names[vol.UID]
@@ -506,7 +506,7 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			issue(reason, "%s", message)
 			continue
 		}
-		g, unavailable, err := r.allocate(ctx, m, client.ObjectKeyFromObject(vol))
+		g, unavailable, err := r.allocate(ctx, m, mv)
 		if err != nil {
 			return nil, err
 		}

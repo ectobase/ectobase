@@ -165,6 +165,7 @@ conditions. These are the steps that are easily forgotten:
 | What you see | What is missing |
 |---|---|
 | `DelegationReady=False/NoProvider`, and the message names a pool or plugin | the provider does not run. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
+| `DelegationReady=False/VolumeUIDMismatch` | the Volume with the UID in `volumeUID`: one with [another UID](volumes.md#another-volume-under-the-name) has its name |
 | `DelegationReady=False/ProviderUnavailable` | the provider runs, and its backend does not answer or cannot do what ectobase needs. The message has what its check found |
 | `NetworkReady=False/AttachmentNotPrepared` | the network provider waits for something, and the message says for what, such as another Machine that still has the interface. The VM starts by itself once that is gone |
 | `HostScheduled=False/Unschedulable`, and the message names a provider that does not serve the cell | the provider has no valid certificate for the cells, or no way to the cell's API. Look at [Check both sides](providers.md#check-both-sides). For evpn, the ComputeCell may lack [its label](https://evpn.ectobase.dev/install/#cells) |

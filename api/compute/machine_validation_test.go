@@ -117,6 +117,20 @@ func TestValidateMachine(t *testing.T) {
 			},
 		},
 		{
+			name:   "a volume with the UID that is expected",
+			mutate: func(m *Machine) { m.Spec.Volumes[1].VolumeUID = "6c1f0f6e-2f7b-4f0a-9d3e-8a4f5b6c7d8e" },
+		},
+		{
+			name:    "a volumeUID that is no UID",
+			mutate:  func(m *Machine) { m.Spec.Volumes[1].VolumeUID = "web-0-data" },
+			wantErr: "spec.volumes[1].volumeUID: Invalid value",
+		},
+		{
+			name:    "a volumeUID in capitals, as no object has it",
+			mutate:  func(m *Machine) { m.Spec.Volumes[1].VolumeUID = "6C1F0F6E-2F7B-4F0A-9D3E-8A4F5B6C7D8E" },
+			wantErr: "spec.volumes[1].volumeUID: Invalid value",
+		},
+		{
 			name:   "interface and volume may share a name",
 			mutate: func(m *Machine) { m.Spec.Volumes[1].Name = "eth0" },
 		},
@@ -222,6 +236,20 @@ func TestValidateMachineUpdateKeepsTheBootVolume(t *testing.T) {
 			name:    "the boot volume naming another Volume",
 			mutate:  func(m *Machine) { m.Spec.Volumes[0].VolumeRef.Name = "web-0-other" },
 			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:    "the boot volume expecting a UID",
+			mutate:  func(m *Machine) { m.Spec.Volumes[0].VolumeUID = "6c1f0f6e-2f7b-4f0a-9d3e-8a4f5b6c7d8e" },
+			wantErr: "spec.volumes[0]: Forbidden",
+		},
+		{
+			name:   "a later volume expecting a UID",
+			mutate: func(m *Machine) { m.Spec.Volumes[1].VolumeUID = "6c1f0f6e-2f7b-4f0a-9d3e-8a4f5b6c7d8e" },
+		},
+		{
+			name:   "a later volume expecting none any more",
+			old:    func(m *Machine) { m.Spec.Volumes[1].VolumeUID = "6c1f0f6e-2f7b-4f0a-9d3e-8a4f5b6c7d8e" },
+			mutate: func(*Machine) {},
 		},
 	}
 	for _, tt := range tests {

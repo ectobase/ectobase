@@ -119,6 +119,9 @@ MachineVolume is one disk of a Machine. A local disk that is lost with each run 
 `volumeRef`{ #machinevolume-volumeref } [LocalObjectReference](#localobjectreference) · **required**
 :   `volumeRef` names the Volume.
 
+`volumeUID`{ #machinevolume-volumeuid } string, a UID
+:   `volumeUID` is the UID of the Volume that is meant, from its `metadata.uid`. A Volume of that name with another UID, such as one that was deleted and made again, counts as one that is not there, and the Machine says `VolumeUIDMismatch`. Without this the Machine takes whichever Volume has the name. It can be set, changed and removed, but for the boot volume, whose entry is fixed.
+
 ### EvictionStrategy { #evictionstrategy }
 
 *In [`Machine.spec.evictionStrategy`](#machinespec-evictionstrategy)*
@@ -1004,6 +1007,9 @@ The reasons of these conditions, by name. The message of a condition has the det
 
 `VolumeReleasing`{ #reason-volumereleasing }
 :   An earlier attachment under the same name is still being released.
+
+`VolumeUIDMismatch`{ #reason-volumeuidmismatch }
+:   A Volume of the name that the Machine names exists, but has another UID than the Machine expects (`volumeUID`). It is not attached. The message has both UIDs. On `DelegationReady` and Recovery it keeps the Machine from its next epoch.
 
 `VolumesReady`{ #reason-volumesready }
 :   Every volume has its attachment.

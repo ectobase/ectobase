@@ -5,6 +5,7 @@ package instance
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,6 +42,27 @@ type VolumeIssue struct {
 	// Reason is a VolumesReady reason.
 	Reason  string
 	Message string
+}
+
+// notThere says why vol, the Volume that has the name mv.VolumeRef now, or nil, is not the one
+// that mv means: there is none, or it has another UID than mv expects. It is nil if it is.
+func notThere(mv computev1alpha1.MachineVolume, vol *storagev1alpha1.Volume) *VolumeIssue {
+	switch {
+	case vol == nil:
+		return &VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeNotFound, Message: fmt.Sprintf("Volume %s does not exist", mv.VolumeRef.Name)}
+	case mv.VolumeUID != "" && mv.VolumeUID != vol.UID:
+		return &VolumeIssue{Volume: mv.Name, Reason: computev1alpha1.ReasonVolumeUIDMismatch,
+			Message: fmt.Sprintf("Volume %s has the UID %s, and the Machine expects %s", vol.Name, vol.UID, mv.VolumeUID)}
+	}
+	return nil
+}
+
+// entryFor is the volume of m that names vol, nil if none does. A Machine names a Volume once.
+func entryFor(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume) *computev1alpha1.MachineVolume {
+	if i := slices.IndexFunc(m.Spec.Volumes, func(v computev1alpha1.MachineVolume) bool { return v.VolumeRef.Name == vol.Name }); i >= 0 {
+		return &m.Spec.Volumes[i]
+	}
+	return nil
 }
 
 // VolumesReady is a Machine's VolumesReady condition, given why some of its

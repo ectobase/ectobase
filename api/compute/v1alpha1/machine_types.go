@@ -118,6 +118,13 @@ type MachineVolume struct {
 	Name string `json:"name"`
 	// VolumeRef names the Volume.
 	VolumeRef LocalObjectReference `json:"volumeRef"`
+	// VolumeUID is the UID of the Volume that is meant, from its metadata.uid. A Volume of
+	// that name with another UID, such as one that was deleted and made again, counts as one
+	// that is not there, and the Machine says VolumeUIDMismatch. Without this the Machine
+	// takes whichever Volume has the name. It can be set, changed and removed, but for the
+	// boot volume, whose entry is fixed.
+	// +optional
+	VolumeUID types.UID `json:"volumeUID,omitempty"`
 }
 
 // LocalObjectReference names an object in the same namespace.

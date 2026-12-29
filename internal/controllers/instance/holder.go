@@ -62,7 +62,8 @@ func (r *Reconciler) inUse(ctx context.Context, vol *storagev1alpha1.Volume) (*V
 }
 
 // holderWants reports whether the holder of vol, as reader shows it, goes on with vol: it
-// is not being deleted, and names it. stays is only the first of the two.
+// is not being deleted, and names it, with the UID of vol if with any. stays is only the
+// first of the two.
 func holderWants(ctx context.Context, reader client.Reader, vol *storagev1alpha1.Volume) (wants, stays bool, err error) {
 	m := &computev1alpha1.Machine{}
 	found, err := lookupIn(ctx, reader, m, client.ObjectKey{Namespace: vol.Namespace, Name: vol.Status.Holder.Name})
@@ -70,7 +71,8 @@ func holderWants(ctx context.Context, reader client.Reader, vol *storagev1alpha1
 		return false, false, fmt.Errorf("reading the holder of volume %s: %w", vol.Name, err)
 	}
 	stays = found && holds(m, vol) && m.DeletionTimestamp.IsZero()
-	return stays && slices.ContainsFunc(m.Spec.Volumes, func(v computev1alpha1.MachineVolume) bool { return v.VolumeRef.Name == vol.Name }), stays, nil
+	mv := entryFor(m, vol)
+	return stays && mv != nil && notThere(*mv, vol) == nil, stays, nil
 }
 
 // releaseVolumes clears the holder of every Volume that a Machine named machine has and is
@@ -132,7 +134,8 @@ func (r *Reconciler) releaseVolumes(ctx context.Context, machine types.Namespace
 
 // holderDone returns the assignments read for closeRecords and reports whether
 // nothing of the holder of vol is left on it, as reader shows it:
-//  1. the Machine is gone or being deleted, or does not name the Volume any more
+//  1. the Machine is gone or being deleted, or does not name the Volume any more, or
+//     expects another one of its name
 //  2. no assignment of it has the Volume on record. Unless the Machine stays, each is also
 //     Revoked, as the record of one that is not could still get it
 //  3. the Volume has no attachment

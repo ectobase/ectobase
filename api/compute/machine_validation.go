@@ -6,6 +6,7 @@ package compute
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -180,6 +181,9 @@ func validateMachine(m *Machine) field.ErrorList {
 			errs = append(errs, field.Duplicate(p.Child("volumeRef", "name"), vol.VolumeRef.Name))
 		}
 		refs.Insert(vol.VolumeRef.Name)
+		if vol.VolumeUID != "" && !uidForm.MatchString(string(vol.VolumeUID)) {
+			errs = append(errs, field.Invalid(p.Child("volumeUID"), vol.VolumeUID, "must be the metadata.uid of a Volume: a UUID in lower case"))
+		}
 	}
 
 	errs = append(errs, ValidateMachineAnnotations(m.Annotations, field.NewPath("metadata", "annotations"))...)
@@ -187,6 +191,9 @@ func validateMachine(m *Machine) field.ErrorList {
 	errs = append(errs, validateDelegated(m)...)
 	return errs
 }
+
+// uidForm is how the API server writes a UID.
+var uidForm = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // validateChildName checks an interface or volume name: a DNS-1123 label,
 // unique within its list.

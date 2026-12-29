@@ -2026,6 +2026,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineVolume(ref common.ReferenceCall
 							Ref:         ref(v1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
+					"volumeUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VolumeUID is the UID of the Volume that is meant, from its metadata.uid. A Volume of that name with another UID, such as one that was deleted and made again, counts as one that is not there, and the Machine says VolumeUIDMismatch. Without this the Machine takes whichever Volume has the name. It can be set, changed and removed, but for the boot volume, whose entry is fixed.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"name", "volumeRef"},
 			},

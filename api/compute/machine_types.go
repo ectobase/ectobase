@@ -95,6 +95,9 @@ type TypedObjectReference struct {
 type MachineVolume struct {
 	Name      string
 	VolumeRef LocalObjectReference
+	// VolumeUID is the UID of the Volume that is meant. A Volume of that name with another UID
+	// is not attached. Empty takes whichever has the name.
+	VolumeUID types.UID
 }
 
 // LocalObjectReference names an object in the same namespace.

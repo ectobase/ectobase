@@ -276,7 +276,11 @@ func (t *target) disks(ctx context.Context, m *computev1alpha1.Machine, r *repor
 			if h := volume.Status.Holder; h != nil && h.UID != m.UID {
 				d.State += ", Machine " + h.Name + " has it"
 			}
-			r.volume(volume)
+			if v.VolumeUID != "" && v.VolumeUID != volume.UID {
+				d.State += ", not the one that is expected"
+			} else {
+				r.volume(volume)
+			}
 		}
 		r.Disks = append(r.Disks, d)
 	}

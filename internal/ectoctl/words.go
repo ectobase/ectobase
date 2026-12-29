@@ -16,6 +16,9 @@ const (
 	nothing    = "nothing, it goes on by itself."
 	operator   = "tell your operator."
 	checkDrain = "check the drain and the VM's current placement with its controller."
+
+	otherVolume   = "a Volume that it names is another one than it expects (volumeUID)"
+	correctVolume = "take the disk out of spec.volumes, or correct its volumeUID. If it is the boot disk, make the Machine anew."
 )
 
 var unconfirmedDrain = words{means: "the last drain request is unconfirmed"}
@@ -25,6 +28,7 @@ var unconfirmedDrain = words{means: "the last drain request is unconfirmed"}
 var meanings = map[string]words{
 	// Of a Machine.
 	"VolumesReady/VolumeNotFound":      {"a disk that it names does not exist, or is being deleted", "create the Volume, or take it out of spec.volumes."},
+	"VolumesReady/VolumeUIDMismatch":   {otherVolume, correctVolume},
 	"VolumesReady/VolumeInUse":         {"another VM has one of its disks", "delete that VM, or take the disk out of its spec.volumes. Each Volume is for one VM."},
 	"VolumesReady/VolumeReleasing":     {"a disk is still being taken from where it was", nothing},
 	"VolumesReady/NoProvider":          {"the storage provider of a disk does not run", operator},
@@ -72,6 +76,7 @@ var meanings = map[string]words{
 
 	"DelegationReady/DelegationPreparing": {"its storage or network has not agreed yet that its cell may run it", "wait. If it stays, " + operator},
 	"DelegationReady/DelegationRevoking":  {"it is being taken from its cell, and its storage or network has not confirmed that yet", nothing},
+	"DelegationReady/VolumeUIDMismatch":   {otherVolume, correctVolume},
 	"DelegationReady/NoProvider":          {"no storage or network provider has taken it on. The message names what is missing", "correct what the message names, or " + operator},
 	"DelegationReady/ProviderUnavailable": {"its storage or network is not ready", "wait. If it stays, " + operator},
 	"DelegationReady/IntegrityIncident":   {"the storage refuses a disk, as it is not sure that it can keep an old writer out", operator},
@@ -95,6 +100,7 @@ var meanings = map[string]words{
 	"Recovery/AwaitingOperator":  {"nothing goes on by itself. The message says what an operator has to do", operator},
 	"Recovery/AwaitingExclusion": {"central has not heard from its cell for long, and does not know whether it still runs there. What you see of it is old", "wait for the cell, or tell your operator: they take the cell back, or confirm that nothing runs there."},
 	"Recovery/HostsLost":         {"its host is away together with most of its cell. That looks like a fault of the network, so it is not started elsewhere: it may still run", "wait. If it stays, " + operator},
+	"Recovery/VolumeUIDMismatch": {"it cannot start anew: " + otherVolume, correctVolume},
 	"Recovery/Releasing":         {"its old run is over, and its host has not let go of everything yet", "nothing: a host that does not answer is cut off after a while."},
 	"Recovery/Advancing":         {"it starts anew", nothing},
 	"Recovery/BackingOff":        {"it was started anew a moment ago, and waits before the next attempt", nothing},

@@ -17,6 +17,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/index"
@@ -42,10 +43,17 @@ func (r *Reconciler) hold(ctx context.Context, m *computev1alpha1.Machine) (held
 
 // expandable reports whether m may be expanded at the epoch it shows, as the
 // apiserver has it: a cache that lags would otherwise bring back what a release
-// deleted. So may the range that its live migration prepares.
-func (r *Reconciler) expandable(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
+// deleted. So may the range that its live migration prepares. It may not take vol if it
+// expects another Volume of that name by now.
+func (r *Reconciler) expandable(ctx context.Context, m *computev1alpha1.Machine, vol *storagev1alpha1.Volume) (bool, error) {
 	live, err := r.live(ctx, client.ObjectKeyFromObject(m), m.UID)
-	return live != nil && (live.Status.Epoch == m.Status.Epoch || PreparedEpoch(live) == m.Status.Epoch) && live.DeletionTimestamp.IsZero(), err
+	if err != nil || live == nil {
+		return false, err
+	}
+	if mv := entryFor(live, vol); mv != nil && notThere(*mv, vol) != nil {
+		return false, nil
+	}
+	return (live.Status.Epoch == m.Status.Epoch || PreparedEpoch(live) == m.Status.Epoch) && live.DeletionTimestamp.IsZero(), nil
 }
 
 // live reads the Machine named key past the cache, nil if it is gone or not
