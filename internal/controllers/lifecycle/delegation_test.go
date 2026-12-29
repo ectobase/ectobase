@@ -593,6 +593,37 @@ var _ = Describe("a delegated Machine", func() {
 		})
 	})
 
+	It("starts anew with the network that the user corrected, if nothing ran yet, and leaves a VM that may run alone", func() {
+		to := func(name string) *computev1alpha1.TypedObjectReference {
+			return &computev1alpha1.TypedObjectReference{APIGroup: "test", Kind: "Network", Name: name}
+		}
+		names := func(m *computev1alpha1.Machine, network string) {
+			GinkgoHelper()
+			Eventually(func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+					return err
+				}
+				m.Spec.Interfaces[0].Attachment.Ref = to(network)
+				return k8sClient.Update(ctx, m)
+			}).Should(Succeed())
+		}
+		mine := ns.Name
+		delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
+			return s == testenv.StepDelegate && obj.GetNamespace() == mine && obj.GetName() == "web.e1.eth0"
+		})
+		m, vol := machine()
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		names(m, "right")
+		movedOn(m, vol, 1)
+		noFence(Default, "web.e1")
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1002.eth0"), na)).To(Succeed())
+		Expect(na.Spec.BackendRef.Name).To(Equal("right"))
+
+		names(m, "other")
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(2 + w)) }).WithTimeout(time.Second).Should(Succeed())
+	})
+
 	Describe("a planned move", func() {
 		// Beside the assignment an instance above its range holds the next place, and
 		// the next range starts above that.

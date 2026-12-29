@@ -33,7 +33,7 @@ const (
 	// AttachmentNotPrepared.
 	//
 	// DelegationEnded: the interface was removed and added again under the same name. It
-	// gets no epochs until the Machine has its next assignment.
+	// gets no epochs until the Machine has its next assignment, which an offline move brings.
 	ConditionNetworkReady = "NetworkReady"
 	// ReasonClassNotFound: the NetworkAttachmentClass of an interface does not exist, and
 	// the interface has no earlier grant to go by. No grant of the epoch is created or
@@ -92,6 +92,18 @@ const (
 	ReasonHostDrain = "HostDrain"
 	// ReasonCellDrain: the Machine's cell is drained (spec.lifecycle of the ComputeCell).
 	ReasonCellDrain = "CellDrain"
+	// ConditionNetworkChangePending is there only while it is True: an interface of the
+	// Machine names another network or class than the one that the VM has. A VM keeps the
+	// network that it started with: in its cell, whatever happens to its host, and when it
+	// moves live to another cell.
+	//
+	// The new one comes with the next offline move, to its own cell too, or with a
+	// recovery by central. If nothing of the Machine could run yet, it starts anew with the
+	// new network by itself.
+	ConditionNetworkChangePending = "NetworkChangePending"
+	// ReasonOfflineMoveNeeded: the message names each interface, the network that the VM has
+	// and the one that waits.
+	ReasonOfflineMoveNeeded = "OfflineMoveNeeded"
 	// ConditionLiveMigratable is there only while it is False: the VM cannot move live, and
 	// the message says why: its class, a network, a volume or its host does not allow it,
 	// or it has more volumes than the operator lets move live. If its host is drained, it

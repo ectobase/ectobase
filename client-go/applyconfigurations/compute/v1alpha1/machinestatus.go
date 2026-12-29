@@ -46,9 +46,9 @@ type MachineStatusApplyConfiguration struct {
 	Volumes []MachineVolumeStatusApplyConfiguration `json:"volumes,omitempty"`
 	// Conditions say what the Machine waits for, and what central does with it.
 	// VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule.
-	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested and
-	// LiveMigratable are there only while there is something to say, and Migration and
-	// Recovery once there was one.
+	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested,
+	// NetworkChangePending and LiveMigratable are there only while there is something to
+	// say, and Migration and Recovery once there was one.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 

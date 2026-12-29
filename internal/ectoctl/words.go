@@ -41,6 +41,7 @@ var meanings = map[string]words{
 	"NetworkReady/DelegationEnded":     {"an interface was removed and added again under the same name, and has no network until the VM gets a new place", "give the interface another name, or move the VM."},
 	"NetworkReady/BindingConflict":     {"the network has an interface of it on record in another way", "wait, it is tried again. If it stays, " + operator},
 	"NetworkReady/*":                   {"an interface has no network yet", "wait. If it stays, " + operator},
+	"NetworkChangePending/*":           {"it was given another network, and runs on with the one that it had", "move it offline (ectoctl move), also to its own cell. A restart or a live move is not enough."},
 
 	"HostScheduled/Unschedulable":         {"no cell takes it. The message says what each lacks", "let it run in more cells (spec.cellSelector), take a smaller class, or ask your operator for room."},
 	"HostScheduled/NoFit":                 {"no host of its cell has room for it", "wait: central looks for another cell. A wider spec.cellSelector or a smaller class helps."},

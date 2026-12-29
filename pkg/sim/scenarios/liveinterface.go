@@ -12,6 +12,8 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
@@ -166,3 +168,56 @@ var stuckInterface = scenario("stuck-interface",
 		}
 		return w.saysLiveMigratable(ctx, m, "")
 	})
+
+var networkChanges = scenario("network-changes",
+	"The user names another network for the interface of a VM that runs. The VM keeps the one it has, and its Machine says that the new one comes with the next offline move. It moves live to another cell, and keeps the old one there too. It moves back offline, and has the new one.",
+	func(ctx context.Context, w *world) error {
+		if w.network.Ref != nil {
+			leaveOut(ctx, "not checked: another network for an interface, as the networks are not simulated")
+			return nil
+		}
+		network := func(name string) *computev1alpha1.TypedObjectReference {
+			return &computev1alpha1.TypedObjectReference{APIGroup: "networks.example.com", Kind: "Network", Name: name}
+		}
+		if err := w.volume(ctx, "vm"); err != nil {
+			return err
+		}
+		m := w.machine("vm", w.cells[:1], withVolume("vm"), func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = network("old") })
+		if err := w.create(ctx, m); err != nil {
+			return err
+		}
+		if err := w.liveNetwork(ctx); err != nil {
+			return err
+		}
+		// has waits until the interface is on the network called name, and the Machine says
+		// that it waits for another one, or not.
+		has := func(name string, waits bool) error {
+			return w.await(ctx, fmt.Sprintf("the interface is on the network %s, and the Machine says that another one waits: %t", name, waits), func() error {
+				now, grant := &computev1alpha1.Machine{}, &runtimev1alpha1.NetworkAttachment{}
+				if err := w.central.Get(ctx, w.key(m.Name), now); err != nil {
+					return err
+				}
+				if err := w.central.Get(ctx, w.key(copyName(m.Name, now.Status.Epoch)+"."+interfaceName), grant); err != nil {
+					return err
+				}
+				c := meta.FindStatusCondition(now.Status.Conditions, computev1alpha1.ConditionNetworkChangePending)
+				if ref := grant.Spec.BackendRef; ref == nil || ref.Name != name || meta.IsStatusConditionTrue(now.Status.Conditions, computev1alpha1.ConditionNetworkChangePending) != waits {
+					return fmt.Errorf("the grant %s names %+v; NetworkChangePending: %+v", grant.Name, ref, c)
+				}
+				return nil
+			}, w.inCentral("get machines,networkattachments -o yaml"))
+		}
+		if err := has("old", false); err != nil {
+			return err
+		}
+		if err := w.edit(ctx, m, func(s *computev1alpha1.MachineSpec) { s.Interfaces[0].Attachment.Ref = network("new") }); err != nil {
+			return err
+		}
+		if err := has("old", true); err != nil {
+			return err
+		}
+		if err := errors.Join(w.moveTo(ctx, m, w.cells[1], computev1alpha1.MigrationModeLive), has("old", true)); err != nil {
+			return err
+		}
+		return errors.Join(w.move(ctx, m, w.cells[0]), has("new", false))
+	}, TwoCells, LiveNetwork)

@@ -15,6 +15,9 @@ type NetworkAttachmentSourceApplyConfiguration struct {
 	ClassName *string `json:"className,omitempty"`
 	// Ref names an object of the network provider in the Machine's namespace, a network
 	// for example. What can be set for an interface is in the provider's objects.
+	//
+	// A VM that runs keeps the network that it has. Another one comes with its next offline
+	// move, and the Machine says NetworkChangePending until then.
 	Ref *TypedObjectReferenceApplyConfiguration `json:"ref,omitempty"`
 }
 

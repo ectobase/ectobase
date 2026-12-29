@@ -21,8 +21,9 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). The epoch and the pinned selectors, device kinds and
-// liveMigration are immutable, and spec.pluginRef and spec.cellRef are set once.
+// status update). The epoch, the class, the backendRef and the pinned selectors, device
+// kinds and liveMigration are immutable, as the provider prepared the grant for them.
+// spec.pluginRef and spec.cellRef are set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
 	prev, ok := old.(*NetworkAttachment)
@@ -31,6 +32,8 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	}
 	spec := field.NewPath("spec")
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.ClassName, prev.Spec.ClassName, spec.Child("className"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.BackendRef, prev.Spec.BackendRef, spec.Child("backendRef"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)

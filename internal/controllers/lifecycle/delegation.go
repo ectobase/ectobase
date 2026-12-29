@@ -125,6 +125,11 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	}
 	// What its cell gave away or back, and no other one has, starts anew: there is nothing to move.
 	left := (LeftItsCell(a) || GaveBack(a)) && !computev1alpha1.MigrationActive(m.Status.Migration)
+	if !left && a.DeletionTimestamp.IsZero() {
+		if left, err = r.neverRanOutdated(ctx, m, a); err != nil {
+			return ctrl.Result{}, false, err
+		}
+	}
 	if a.DeletionTimestamp.IsZero() && !left {
 		if reason == "" {
 			held, res, err := r.showHeld(ctx, m, a)
@@ -169,6 +174,32 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 		return ctrl.Result{}, false, nil
 	}
 	return r.writeRevoking(ctx, a, runtimev1alpha1.FenceReason(reason))
+}
+
+// neverRanOutdated reports whether m names another network than a grant of its assignment a
+// was made with, and nothing of a could run yet, as a backend has not accepted it. A grant
+// keeps its network, so m would wait for ever for one that it named by mistake. A move that
+// still leaves a gives m a new range anyway.
+func (r *Reconciler) neverRanOutdated(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (bool, error) {
+	if st := m.Status.Migration; instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhasePreparing ||
+		computev1alpha1.MigrationActive(st) && st.TargetEpoch > m.Status.Epoch {
+		return false, nil
+	}
+	// The cache will do: what a grant was made with never changes, and an assignment that is
+	// ended in vain costs m only its epochs.
+	var grants []client.Object
+	for _, iface := range m.Spec.Interfaces {
+		na := &runtimev1alpha1.NetworkAttachment{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: instance.GrantName(m, a.Spec.Epoch, iface.Name)}, na); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return false, fmt.Errorf("reading the grant of the interface %s: %w", iface.Name, err)
+		}
+		if na.Spec.InstanceUID == a.UID {
+			grants = append(grants, na)
+		}
+	}
+	return len(instance.NetworksOutdated(m, grants)) > 0, nil
 }
 
 // endReason is why a's delegation must be ended by a Fence, "" for nothing:

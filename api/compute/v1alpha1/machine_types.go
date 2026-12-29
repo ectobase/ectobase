@@ -96,6 +96,9 @@ type NetworkAttachmentSource struct {
 	ClassName string `json:"className"`
 	// Ref names an object of the network provider in the Machine's namespace, a network
 	// for example. What can be set for an interface is in the provider's objects.
+	//
+	// A VM that runs keeps the network that it has. Another one comes with its next offline
+	// move, and the Machine says NetworkChangePending until then.
 	// +optional
 	Ref *TypedObjectReference `json:"ref,omitempty"`
 }
@@ -353,9 +356,9 @@ type MachineStatus struct {
 	Volumes []MachineVolumeStatus `json:"volumes,omitempty"`
 	// Conditions say what the Machine waits for, and what central does with it.
 	// VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule.
-	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested and
-	// LiveMigratable are there only while there is something to say, and Migration and
-	// Recovery once there was one.
+	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested,
+	// NetworkChangePending and LiveMigratable are there only while there is something to
+	// say, and Migration and Recovery once there was one.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

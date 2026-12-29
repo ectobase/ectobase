@@ -37,9 +37,11 @@ func TestResolveNetworks(t *testing.T) {
 	classes := map[string]NetworkResolution{"evpn": ResolutionOfClass(class, "p1")}
 
 	got, missing := ResolveNetworks(m, 1, nil, classes)
-	want := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "p1"}, LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
+	want := NetworkResolution{ClassName: "evpn", PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "p1"}, LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "now"}}}}
-	if len(missing) != 0 || !reflect.DeepEqual(got["eth0"], want) || !reflect.DeepEqual(got["eth1"], want) {
+	withRef := want
+	withRef.BackendRef = backendRef(m.Spec.Interfaces[0].Attachment.Ref)
+	if len(missing) != 0 || !reflect.DeepEqual(got["eth0"], withRef) || !reflect.DeepEqual(got["eth1"], want) {
 		t.Fatalf("first grants from the class: %+v, missing %v", got, missing)
 	}
 

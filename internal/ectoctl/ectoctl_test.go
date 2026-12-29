@@ -225,6 +225,17 @@ func TestArrived(t *testing.T) {
 	}
 }
 
+// TestNetworkChangePending: the VM has a network, so it waits for nothing.
+func TestNetworkChangePending(t *testing.T) {
+	m := &computev1alpha1.Machine{}
+	m.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionNetworkChangePending, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonOfflineMoveNeeded, Message: "eth0"}}
+	r := &report{}
+	r.machine(m)
+	if len(r.WaitsFor) != 0 || len(r.Notes) != 1 || r.Notes[0].Message != "eth0" || !strings.Contains(r.Notes[0].Do, "ectoctl move") {
+		t.Errorf("it waits for %+v, with the notes %+v", r.WaitsFor, r.Notes)
+	}
+}
+
 // TestDisksInTheVM: each disk with what the VM has of it, and one that is not off its host
 // after them, also if another has its name.
 func TestDisksInTheVM(t *testing.T) {

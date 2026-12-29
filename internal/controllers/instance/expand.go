@@ -134,7 +134,7 @@ func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alph
 // VolumePool, by which the pool's volumeprovider selects it. An entry with a
 // UID keeps an existing attachment, and its apply is guarded by that UID.
 //
-// networks holds, by interface name, what each interface's grant pins (see
+// networks holds, by interface name, what each interface's grant is made with (see
 // ResolveNetworks); an interface without an entry gets no NetworkAttachment
 // this time. The grant's runtime.ectobase.dev/provider label is its plugin.
 func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID, volumes map[string]VolumeGrant, networks map[string]NetworkResolution) ([]*runtimeac.NetworkAttachmentApplyConfiguration, []*runtimeac.VolumeAttachmentApplyConfiguration) {
@@ -148,7 +148,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 			continue
 		}
 		spec := runtimeac.NetworkAttachmentSpec().
-			WithClassName(iface.Attachment.ClassName).
+			WithClassName(res.ClassName).
 			WithInstanceName(instance).
 			WithInstanceUID(instanceUID).
 			WithInterface(iface.Name).
@@ -168,7 +168,7 @@ func ExpandGrants(m *computev1alpha1.Machine, epoch int64, instanceUID types.UID
 		if res.LiveMigration {
 			spec.WithLiveMigration(true)
 		}
-		if ref := iface.Attachment.Ref; ref != nil {
+		if ref := res.BackendRef; ref != nil {
 			spec.WithBackendRef(runtimeac.TypedObjectReference().
 				WithAPIGroup(ref.APIGroup).
 				WithKind(ref.Kind).

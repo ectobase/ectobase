@@ -34,7 +34,8 @@ import (
 //     none), for a pass that decided nothing about the volumes
 //   - network, the NetworkReady condition (see NetworkReady and ClassNotFound),
 //     and authorized, the VolumesAuthorized one (see refusedVolumes)
-//   - more, the conditions DelegationReady, LocalEpochsAvailable and LiveMigratable
+//   - more, the conditions DelegationReady, LocalEpochsAvailable, LiveMigratable and
+//     NetworkChangePending
 //
 // A condition that is nil, or not given, is left out, which removes it. The
 // others are stamped with m's generation, and keep their lastTransitionTime
@@ -82,7 +83,7 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		authorizedSame = stampCondition(authorized, m, now)
 	}
 	moreSame := true
-	for _, t := range []string{computev1alpha1.ConditionDelegationReady, computev1alpha1.ConditionLocalEpochsAvailable, computev1alpha1.ConditionLiveMigratable} {
+	for _, t := range []string{computev1alpha1.ConditionDelegationReady, computev1alpha1.ConditionLocalEpochsAvailable, computev1alpha1.ConditionLiveMigratable, computev1alpha1.ConditionNetworkChangePending} {
 		given := slices.ContainsFunc(more, func(c *metav1.Condition) bool { return c != nil && c.Type == t })
 		moreSame = moreSame && (given || meta.FindStatusCondition(m.Status.Conditions, t) == nil)
 	}
@@ -280,7 +281,7 @@ func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 	}
 	if len(ended) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
-			Reason: runtimev1alpha1.ReasonDelegationEnded, Message: strings.Join(ended, "; ")}
+			Reason: runtimev1alpha1.ReasonDelegationEnded, Message: strings.Join(ended, "; ") + ". It comes with the next " + offlineMove}
 	}
 	if len(conflicts) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,

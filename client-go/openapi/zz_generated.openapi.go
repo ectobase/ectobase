@@ -1985,7 +1985,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions say what the Machine waits for, and what central does with it. VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule. NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested and LiveMigratable are there only while there is something to say, and Migration and Recovery once there was one.",
+							Description: "Conditions say what the Machine waits for, and what central does with it. VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule. NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested, NetworkChangePending and LiveMigratable are there only while there is something to say, and Migration and Recovery once there was one.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2151,7 +2151,7 @@ func schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref common.Ref
 					},
 					"ref": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ref names an object of the network provider in the Machine's namespace, a network for example. What can be set for an interface is in the provider's objects.",
+							Description: "Ref names an object of the network provider in the Machine's namespace, a network for example. What can be set for an interface is in the provider's objects.\n\nA VM that runs keeps the network that it has. Another one comes with its next offline move, and the Machine says NetworkChangePending until then.",
 							Ref:         ref(v1alpha1.TypedObjectReference{}.OpenAPIModelName()),
 						},
 					},

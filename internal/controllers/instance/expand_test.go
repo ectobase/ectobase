@@ -130,12 +130,14 @@ func testVolumes() map[string]VolumeGrant {
 	return map[string]VolumeGrant{"root": {Epoch: 7, VolumeUID: "v-uid", Pool: "vpool-a"}}
 }
 
-// testNetworks is what testMachine's interfaces pin: plugin
+// testNetworks is what the grants of testMachine's interfaces are made with: plugin
 // evpn.ectobase.dev, its fabric selector, live migration, no host fencing.
 func testNetworks() map[string]NetworkResolution {
-	res := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true,
+	res := NetworkResolution{ClassName: "evpn", PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true,
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: `plugin.attributes["evpn.ectobase.dev/fabric"].string == "default"`}}}}
-	return map[string]NetworkResolution{"eth0": res, "eth1": res}
+	withRef := res
+	withRef.BackendRef = backendRef(testMachine().Spec.Interfaces[0].Attachment.Ref)
+	return map[string]NetworkResolution{"eth0": withRef, "eth1": res}
 }
 
 func TestExpandGrants(t *testing.T) {

@@ -142,4 +142,40 @@ var _ = Describe("network classes", func() {
 			g.Expect(meta.FindStatusCondition(f.status(g, m).Conditions, computev1alpha1.ConditionNetworkReady)).To(BeNil())
 		}).Should(Succeed())
 	})
+	It("keeps the class and the ref that a grant was made with, and says on the Machine that another one waits for the next assignment", func() {
+		to := func(name string) *computev1alpha1.TypedObjectReference {
+			return &computev1alpha1.TypedObjectReference{APIGroup: "test", Kind: "Network", Name: name}
+		}
+		refOf := func(grant string) string {
+			GinkgoHelper()
+			return granted(grant).Spec.BackendRef.Name
+		}
+		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("a") })
+		noChange := func(g Gomega) {
+			g.Expect(meta.FindStatusCondition(f.status(g, m).Conditions, computev1alpha1.ConditionNetworkChangePending)).To(BeNil())
+		}
+		noChange(Default)
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("b") })
+		Eventually(func(g Gomega) {
+			c := f.condition(g, m, computev1alpha1.ConditionNetworkChangePending)
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonOfflineMoveNeeded))
+			g.Expect(c.Message).To(And(ContainSubstring("interface eth0"), ContainSubstring("Network a"), ContainSubstring("Network b"), ContainSubstring("offline move")))
+		}).Should(Succeed())
+		Expect(refOf("web.e1.eth0")).To(Equal("a"))
+		na := granted("web.e1.eth0")
+		na.Spec.BackendRef.Name = "b"
+		Expect(k8sClient.Update(ctx, na)).To(Satisfy(apierrors.IsInvalid), "nobody changes it")
+
+		By("the user taking the change back")
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("a") })
+		Eventually(noChange).Should(Succeed())
+
+		By("the next assignment")
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("b") })
+		f.advance(m, 2+w)
+		f.activeAt(2 + w)
+		Expect(refOf("web.e1002.eth0")).To(Equal("b"))
+		Eventually(noChange).Should(Succeed())
+	})
 })

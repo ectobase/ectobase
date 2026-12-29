@@ -135,6 +135,34 @@ var _ = Describe("instance controller and a move", func() {
 		f.stays(&runtimev1alpha1.VolumeAttachment{}, "web.e1.root")
 	})
 
+	It("gives the range that a live move prepares the network that the guest has, also if the Machine names another one by now", func() {
+		to := func(name string) *computev1alpha1.TypedObjectReference {
+			return &computev1alpha1.TypedObjectReference{APIGroup: "test", Kind: "Network", Name: name}
+		}
+		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("a") })
+		f.inCell(1, f.newCell("cell"))
+		runs()
+		f.update(m, func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.Ref = to("b") })
+		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhasePreparing})
+		holdsAPlace()
+		f.inCell(held, f.newCell("other"))
+		f.reports(held, runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostRef(hostRef("host-2")))
+		f.activeAt(next)
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, f.key("web.e1003.eth0"), na)).To(Succeed())
+		Expect(na.Spec.BackendRef.Name).To(Equal("a"))
+
+		By("the guest having moved there")
+		migrate(m, attempt{mode: live, phase: computev1alpha1.MigrationPhaseSwitchingOver})
+		f.advance(m, next)
+		Eventually(func(g Gomega) {
+			g.Expect(f.condition(g, m, computev1alpha1.ConditionNetworkChangePending).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(f.status(g, m).Epoch).To(Equal(next))
+		}).Should(Succeed())
+		f.stays(na, "web.e1003.eth0")
+		Expect(na.Spec.BackendRef.Name).To(Equal("a"))
+	})
+
 	It("holds a place for an offline move, stops the source only then, gives the power back on a rollback, and keeps the place until the next range has a host", func() {
 		class := f.class("moved-"+f.ns.Name, nil)
 		m := f.started(func(m *computev1alpha1.Machine) { m.Spec.MachineClassRef.Name = class.Name })

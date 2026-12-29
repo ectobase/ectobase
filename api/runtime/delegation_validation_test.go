@@ -697,6 +697,16 @@ func TestGrantDelegation(t *testing.T) {
 		"spec.delegation.upToEpoch: Invalid", "spec.delegation: Invalid")
 	wantErrs(t, na(execN).ValidateUpdate(ctx, na(baseN)), "spec.delegation: Invalid", "spec.assignmentRef: Invalid")
 	wantErrs(t, na(execN, func(o *NetworkAttachment) { o.Spec.AssignmentRef.GrantUID = "g2" }).ValidateUpdate(ctx, na(execN)), "spec.assignmentRef: Invalid")
+	// The network that the provider prepared it for.
+	net := func(class, ref string) func(*NetworkAttachment) {
+		return func(o *NetworkAttachment) {
+			o.Spec.ClassName, o.Spec.BackendRef = class, &TypedObjectReference{Kind: "Network", Name: ref}
+		}
+	}
+	wantErrs(t, na(baseN, net("evpn", "a")).ValidateUpdate(ctx, na(baseN, net("evpn", "a"))))
+	wantErrs(t, na(baseN, net("evpn", "b")).ValidateUpdate(ctx, na(baseN, net("evpn", "a"))), "spec.backendRef: Invalid")
+	wantErrs(t, na(baseN, net("ovn", "a")).ValidateUpdate(ctx, na(baseN, net("evpn", "a"))), "spec.className: Invalid")
+	wantErrs(t, na(baseN, net("evpn", "a")).ValidateUpdate(ctx, na(baseN)), "spec.className: Invalid", "spec.backendRef: Invalid")
 	wantErrs(t, na(execN, func(o *NetworkAttachment) { o.Spec.Epoch, o.Spec.Interface = 8, "eth1" }).ValidateUpdate(ctx, na(execN)), "spec.epoch: Invalid", "spec.interface: Invalid")
 }
 

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -17,11 +19,13 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// NetworkResolution is what a network grant pins of its interface's
-// NetworkAttachmentClass (network-plugins spec §3.3): the plugin, by the name
-// and UID of its NetworkPlugin, its selectors, the device kinds and the
-// live-migration policy.
+// NetworkResolution is what a network grant is made with: the class and the network that
+// its interface names, and what it pins of that NetworkAttachmentClass (network-plugins
+// spec §3.3): the plugin, by the name and UID of its NetworkPlugin, its selectors, the
+// device kinds and the live-migration policy.
 type NetworkResolution struct {
+	ClassName     string
+	BackendRef    *runtimev1alpha1.TypedObjectReference
 	PluginRef     runtimev1alpha1.NetworkPluginReference
 	Selectors     []runtimev1alpha1.NetworkPluginSelector
 	DeviceKinds   []runtimev1alpha1.DeviceKind
@@ -45,18 +49,19 @@ func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass, pluginUID t
 	return r
 }
 
-// ResolutionOfGrant is what na, a grant with a pluginRef, pinned: the next
-// epoch of its interface copies it, the plugin's UID included. A plugin
+// ResolutionOfGrant is what na, a grant with a pluginRef, was made with: the next
+// epoch of its interface copies what it pinned, the plugin's UID included. A plugin
 // registered again under its name is another provider, which takes over no
 // interface.
 func ResolutionOfGrant(na *runtimev1alpha1.NetworkAttachment) NetworkResolution {
 	spec := na.Spec.DeepCopy()
-	return NetworkResolution{PluginRef: *spec.PluginRef, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration}
+	return NetworkResolution{ClassName: spec.ClassName, BackendRef: spec.BackendRef, PluginRef: *spec.PluginRef, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration}
 }
 
-// ResolveNetworks returns, by interface name, what each of m's interfaces
-// pins at epoch: what its grant at epoch pinned, so an existing grant is
-// never asked to change; else what its grant of the highest epoch below
+// ResolveNetworks returns, by interface name, what a grant of each of m's interfaces is
+// made with at epoch. The class and the network are those that m names; applyBaseGrants puts
+// those of a standing grant over them. What it pins is what its grant at epoch pinned, so
+// an existing grant is never asked to change; else what its grant of the highest epoch below
 // pinned, of the same class (an interface re-added under its name with
 // another class starts over); else its class's, from classes, by class name. A running
 // Machine's network resolution therefore never changes under it, and its
@@ -78,17 +83,69 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 				best = na
 			}
 		}
-		switch class, ok := classes[iface.Attachment.ClassName]; {
-		case best != nil:
-			resolved[iface.Name] = ResolutionOfGrant(best)
-		case ok:
-			resolved[iface.Name] = class
-		default:
-			missing = append(missing, iface.Name)
+		res, ok := classes[iface.Attachment.ClassName]
+		if best != nil {
+			res, ok = ResolutionOfGrant(best), true
 		}
+		if !ok {
+			missing = append(missing, iface.Name)
+			continue
+		}
+		res.ClassName, res.BackendRef = iface.Attachment.ClassName, backendRef(iface.Attachment.Ref)
+		resolved[iface.Name] = res
 	}
 	return resolved, missing
 }
+
+// backendRef is ref as a grant has it.
+func backendRef(ref *computev1alpha1.TypedObjectReference) *runtimev1alpha1.TypedObjectReference {
+	if ref == nil {
+		return nil
+	}
+	return &runtimev1alpha1.TypedObjectReference{APIGroup: ref.APIGroup, Kind: ref.Kind, Name: ref.Name}
+}
+
+// NetworksOutdated names the interfaces of m that name another class or network than their
+// grant among grants, those of m's assignment, was made with. A grant keeps what it was
+// made with: its provider prepared it for that, and the VM has it. nil if there is none.
+func NetworksOutdated(m *computev1alpha1.Machine, grants []client.Object) []string {
+	var out []string
+	for _, g := range grants {
+		na, ok := g.(*runtimev1alpha1.NetworkAttachment)
+		if !ok || !na.DeletionTimestamp.IsZero() {
+			continue
+		}
+		for _, iface := range m.Spec.Interfaces {
+			if class, ref := iface.Attachment.ClassName, backendRef(iface.Attachment.Ref); iface.Name == na.Spec.Interface &&
+				(class != na.Spec.ClassName || !equality.Semantic.DeepEqual(ref, na.Spec.BackendRef)) {
+				out = append(out, fmt.Sprintf("interface %s has %s, and the Machine names %s", iface.Name,
+					networkNamed(na.Spec.ClassName, na.Spec.BackendRef), networkNamed(class, ref)))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func networkNamed(class string, ref *runtimev1alpha1.TypedObjectReference) string {
+	if ref == nil {
+		return "class " + class
+	}
+	return fmt.Sprintf("%s %s of class %s", ref.Kind, ref.Name, class)
+}
+
+// networkChangePending is the condition that says so.
+func networkChangePending(m *computev1alpha1.Machine, grants []client.Object) *metav1.Condition {
+	outdated := NetworksOutdated(m, grants)
+	if len(outdated) == 0 {
+		return nil
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkChangePending, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonOfflineMoveNeeded,
+		Message: strings.Join(outdated, "; ") + ". That comes with the next " + offlineMove}
+}
+
+// offlineMove is what gives a VM the networks that its Machine names.
+const offlineMove = "offline move (ectoctl move), which may be to its own cell"
 
 // networks resolves m's interfaces at epoch (see ResolveNetworks): its
 // network grants are read past the cache (the one at epoch may have been

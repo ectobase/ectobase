@@ -207,6 +207,9 @@ func (r *report) machine(m *computev1alpha1.Machine) {
 				f.Means, f.Do = unconfirmedDrain.means, unconfirmedDrain.do
 				r.Notes = append(r.Notes, f)
 			}
+		case c.Type == computev1alpha1.ConditionNetworkChangePending:
+			// The VM has a network, and needs nothing now.
+			r.Notes = append(r.Notes, explain(object, c))
 		case c.Status == metav1.ConditionTrue:
 		case c.Type == computev1alpha1.ConditionLiveMigratable:
 			// The VM runs, and needs nothing now.

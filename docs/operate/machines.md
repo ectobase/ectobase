@@ -15,6 +15,7 @@ section says so.
 | `Migration=False` with `Queued`, `Stopping`, `RolledBack` or `RollingBack` | [A planned move](#a-planned-move) |
 | you want a Machine in another place, or in a certain cell | [A new place for Machines](#a-new-place-for-machines) |
 | `LiveMigratable=False` | [What a live move needs](live-migration.md#what-you-see-when-it-is-not-possible). The VM runs, and nothing is wrong with it |
+| `NetworkChangePending=True` | [A network that waits for a move](#a-network-that-waits-for-a-move). The VM runs with the network that it had |
 | `EvictionRequested=True`, or a drain that waits for a Machine with `evictionStrategy: External` | [Machines that their own controller replaces](#machines-that-their-own-controller-replaces) |
 | `Recovery=False/Releasing`, or a message that waits for a host "to let go" | [A Machine that waits for its last host to let go](#a-machine-that-waits-for-its-last-host-to-let-go) |
 | `StopOverdue=True` on a MachineInstance | [A VM that is only powered off](#a-vm-that-is-only-powered-off) |
@@ -99,6 +100,22 @@ What happens if something fails on the way:
   user's, so there is nothing to do in the cell. Bring central back: the move goes on, and the VM
   starts at its new place, or at the old one if the move is given up. A move inside the cell does
   not need central.
+
+### A network that waits for a move
+
+**You see** `NetworkChangePending=True` on a Machine. Its user named another network for an interface
+(`attachment.ref`), and the VM keeps the old one, as a change would cut it off while it runs. **The VM gets
+the new one with its next offline move**, which may be to its own cell:
+
+```sh
+ectoctl -n <namespace> move <machine> --to <cell>
+```
+
+A power cycle, a drained host, a lost host and a live move change nothing. To drop the change, name the old
+network again. If the new interface of a running VM was given a wrong network, it can also be removed and
+added again under another name.
+
+A VM that never ran does not wait: it starts anew with the network that the user names.
 
 ### A drain that does not go on
 

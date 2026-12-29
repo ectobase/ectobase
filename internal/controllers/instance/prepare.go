@@ -10,7 +10,6 @@ import (
 	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -150,11 +149,11 @@ func (r *Reconciler) freeze(ctx context.Context, m *computev1alpha1.Machine, a *
 	return p, err
 }
 
-// grantFrom is the grant of the source that the grant of s takes over from, "" if there is
+// grantFrom is the grant of the source that the grant of s takes over from, nil if there is
 // none.
-func (f *source) grantFrom(s Subject) types.UID {
+func (f *source) grantFrom(s Subject) client.Object {
 	if f == nil {
-		return ""
+		return nil
 	}
 	for _, had := range RecordOf(f.assignment) {
 		if had.VolumeUID != s.VolumeUID || had.Pool != s.Pool || had.Interface != s.Interface || had.Plugin != s.Plugin {
@@ -162,11 +161,11 @@ func (f *source) grantFrom(s Subject) types.UID {
 		}
 		for _, g := range f.grants {
 			if had.Of(f.assignment, g) {
-				return g.GetUID()
+				return g
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 // again is when a pass is repeated whose write met a change.
