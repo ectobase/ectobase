@@ -81,11 +81,14 @@ type nicInventory struct {
 
 // inventoryNIC sets up a bound copy with a slot for its grant. The
 // provider still has to authorize the disk.
-func inventoryNIC(t *testing.T) *nicInventory {
+func inventoryNIC(t *testing.T, opts ...func(*runtimev1alpha1.NetworkAttachment)) *nicInventory {
 	t.Helper()
 	inst := gatedInstance(withVolumes("root"))
 	na := boundGrant(ownedGrant, withFinalizer)
 	na.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: testHostUID}
+	for _, o := range opts {
+		o(na)
+	}
 	h := newHarness(t, inst, na, volumeGrant("root", connected, unauthorized))
 	h.r.journal.SetHostUID(testHostUID)
 	f := &nicInventory{
@@ -130,6 +133,20 @@ func TestInventoryBeforeCreate(t *testing.T) {
 	h.reconcileOK(t)
 	if got := h.calls.count(createMachine); got != 1 {
 		t.Fatalf("%d CreateMachine calls after authorization, want one", got)
+	}
+}
+
+// TestInventoryBeforeAnotherStart: an interface that was added while the VM ran has epochs
+// of its own. The VM's slot for it counts all the same while the VM is not there.
+func TestInventoryBeforeAnotherStart(t *testing.T) {
+	h := inventoryNIC(t, func(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Epoch = 1006 })
+	h.reconcileOK(t)
+	h.expectNoStage(t)
+	if open := h.r.journal.OpenAttachments(); len(open) != 1 || open[0].Key.Epoch != 1006 {
+		t.Fatalf("open attachments %+v, want the NIC at epoch 1006", open)
+	}
+	if got := h.report(t).ForeignAttachments; len(got) != 0 {
+		t.Fatalf("foreign %+v, want none before CreateMachine", got)
 	}
 }
 
