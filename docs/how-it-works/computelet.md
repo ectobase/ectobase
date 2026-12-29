@@ -112,13 +112,15 @@ computelet reads its execution anew from the cell-apiserver, past every cache. I
   again right before the machine starts. Until then the execution says
   `Ready=False/WaitingForAuthorization`
 
-A volume that was added to a VM that runs needs the same before it is staged. If something is missing, only that
-volume waits, and the execution stays Ready ([a guest and its disks do not match](../operate/volumes.md#a-volume-grant-that-was-deleted-by-hand)).
+A volume or an interface that was added to a VM that runs needs the same before it is staged or attached. If something
+is missing, only that device waits, and the execution stays Ready ([a guest and its disks do not match](../operate/volumes.md#a-volume-grant-that-was-deleted-by-hand)).
 
-Once it is staged, the computelet calls `AttachVolume`. It does so only if the machine runtime promises that the call
+Then the computelet calls `AttachVolume` or `AttachInterface`. It does so only if the machine runtime promises that the call
 may be repeated (`eri.ectobase.dev/safe-retry`), and never while the VM migrates. Without an answer it repeats the same
 call until there is one, and until then the VM does not migrate live. To take a volume away it always calls
 `DetachVolume` before `Unstage`, also for one that the runtime does not list: the guest could have it all the same.
+An interface is detached from the network after `DetachInterface`, at the latest after 10 seconds, unless the call that
+plugs it has no known outcome: then only an answered `DetachInterface` ends the wait.
 
 Central is not asked for any of this. To keep a VM that runs, to find it again and to clean up need no
 check, and a disk in use stays when its authorization goes.

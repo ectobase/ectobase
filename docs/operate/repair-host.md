@@ -180,7 +180,7 @@ does not count. The entry names the VM (`machineUID`, `epoch`) and, for an `Atta
 
 | Call without an answer | Holds | Why |
 |---|---|---|
-| `AttachVolume`, `UpdatePower` (power-on), `Migrate`, `CancelMigration` | its VM, while the record has that VM's entry | It acts on a machine that exists and that the record counts |
+| `AttachVolume`, `AttachInterface`, `UpdatePower` (power-on), `Migrate`, `CancelMigration` | its VM, while the record has that VM's entry | It acts on a machine that exists and that the record counts |
 | `Stage` | its VM, the same | The volume belongs to a VM that the record counts |
 | `Attach` | its VM, while the entry also counts that interface | The slot of the interface is taken already |
 | `CreateMachine`, `PrepareMigration` | the host | Each makes a machine, which may be there or not |
@@ -192,8 +192,8 @@ However often a call about one VM hangs, that alone does not make the host not R
 
 - **Power off:** the computelet sends the power-off even if the machine shows as off, and the VM is `Stopped`
   only after the answer. That ends the open power-on.
-- **A volume is taken away:** the computelet sends `DetachVolume` even if the runtime does not list the
-  volume.
+- **A volume or an interface is taken away:** the computelet sends `DetachVolume` or `DetachInterface` even if the
+  runtime does not list the device.
 - **Delete or move:** a `DeleteMachine` that was answered ends every open call of that machine.
 
 That holds for a runtime that lists the call in `eri.ectobase.dev/safe-retry`. If yours does not:
@@ -201,8 +201,8 @@ That holds for a runtime that lists the call in `eri.ectobase.dev/safe-retry`. I
 - An open power-on stays in the list until the machine is deleted. It holds nothing but that VM. If it takes
   effect after the power-off, the guest starts and the computelet powers it off again. Its volumes are still
   held by this host then, as they are let go only after `DeleteMachine`.
-- A volume whose `AttachVolume` is open stays with the VM until the VM's machine is deleted, since the late
-  call may still plug it in.
+- A volume whose `AttachVolume` is open, or an interface whose `AttachInterface` is, stays with the VM until the
+  VM's machine is deleted, since the late call may still plug it in.
 
 ??? note "Which calls the computelet settles by itself"
 
@@ -211,7 +211,7 @@ That holds for a runtime that lists the call in `eri.ectobase.dev/safe-retry`. I
     | `CreateMachine` | the runtime lists the machine |
     | `Migrate`, `CancelMigration` | a machine of the call's id, Machine and epoch reports the attempt, in any phase |
     | `PrepareMigration` | the target reports that it receives the attempt |
-    | `AttachVolume` | the runtime lists the volume on that machine; only with safe retry of the call |
+    | `AttachVolume`, `AttachInterface` | the runtime lists the device on that machine; only with safe retry of the call |
     | `UpdatePower` that turns a machine on | the machine is listed as on, if this is its only open one, or a later power-off was answered; only with safe retry of the call |
     | `Attach`, `Stage` | the same attachment was released |
     | every migration call of a machine | its `DeleteMachine` succeeded |
@@ -220,7 +220,7 @@ That holds for a runtime that lists the call in `eri.ectobase.dev/safe-retry`. I
     completes.
 
     While `UnresolvedOperations` is the only reason, the computelet may also repeat an uncertain `Attach`,
-    `Stage`, `CreateMachine`, `AttachVolume` or power-on exactly as it was, at an endpoint that lists it as
+    `Stage`, `CreateMachine`, `AttachVolume`, `AttachInterface` or power-on exactly as it was, at an endpoint that lists it as
     safe to retry. The record must not be `restorePending`, and the current, complete inventory must report
     no foreign machine. On the way to that call it may repeat an `Attach` or a `Stage` of the same VM that
     was answered, for an attachment that the host has since this boot. Any other inventory reason,

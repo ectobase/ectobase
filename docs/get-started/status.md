@@ -80,9 +80,11 @@ etcd that is restored to an older state, and certificates that are renewed.
   without such a host. The cell then gives the Machine back, and central tries another one.
 - **A message does not always name the provider.** If a provider answers but is ready for no host of a cell, central
   passes over the cell without saying which provider it is.
-- **Interfaces are not plugged into a VM that runs.** A new one arrives when the VM gets its next epoch, for example by
-  a move. Until then the VM does not move live, only offline. A new disk is plugged at once, but only by a machine runtime that promises that the call may be repeated.
-  With another one it arrives with the next power cycle.
+- **Not every machine runtime plugs disks and interfaces into a VM that runs.** It has to promise that the call may be
+  repeated (`AttachVolume` and `AttachInterface` in `eri.ectobase.dev/safe-retry`). With another one a new disk or
+  interface arrives with the next power cycle. Until then the VM does not move live, only offline.
+- **An interface that runs does not change its network.** Another `attachment.ref` comes with the next offline move. To
+  change it at once, remove the interface and add it again.
 
 ### Providers and credentials
 
@@ -91,7 +93,7 @@ etcd that is restored to an older state, and certificates that are renewed.
   A volume provider must also implement `AuthorizeHost` and return no credential from `Publish`. Each provider's
   repository says which core it needs.
 - **Some calls without an answer need an operator.** evpn repeats `Attach` safely, the plugin for disks on the host
-  `Stage`, and the Cloud Hypervisor runtime `AttachVolume`. Ceph's volume plugin declares that for nothing
+  `Stage`, and the Cloud Hypervisor runtime `AttachVolume` and `AttachInterface`. Ceph's volume plugin declares that for nothing
   (`eri.ectobase.dev/safe-retry`). A `CreateMachine` without an answer keeps the host from taking anything new, and
   a power-on holds its VM, until it settles by itself or an operator runs
   `ectobase-computelet journal resolve`
@@ -113,7 +115,6 @@ etcd that is restored to an older state, and certificates that are renewed.
 | Networks | a second network provider: evpn is the only one, and the next is planned on OVN. Versions of a class. A condition that says that packets arrive |
 | Placement | GPUs and other devices, NUMA, hugepages, pinned CPUs. A reservation that central can ask a cell for before it assigns a Machine |
 | Availability | room kept free for recoveries, and rules for each VM about restart and recovery |
-| Changes to a running VM | plugging in interfaces |
 | Disks | encryption. ERI has a draft for the keys (`KeyManagement`), which nothing uses |
 | Size | one central over several etcds or API servers |
 | Backups | a way to [take over VMs](../operate/restore.md#restoring-centrals-database) that a central restored from an older backup does not know |
