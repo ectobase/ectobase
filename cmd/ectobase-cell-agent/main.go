@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -26,6 +28,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellagent"
 	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/election"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 )
 
 func main() {
@@ -43,21 +46,28 @@ func main() {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&c.zap)))
 	log := ctrl.Log.WithName("setup")
 
-	scheme := runtime.NewScheme()
-	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
-	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
-
 	ctx := ctrl.SetupSignalHandler()
 	kube, namespace, err := inCluster()
 	if err != nil {
 		log.Error(err, "reaching the Kubernetes that the cell agent runs in")
 		os.Exit(1)
 	}
+	if err := run(ctx, c, kube, namespace); err != nil {
+		log.Error(err, "running the cell agent")
+		os.Exit(1)
+	}
+}
+
+// run runs the cell agent until ctx ends. kube is the Kubernetes that it runs in, and namespace
+// its own there.
+func run(ctx context.Context, c *config, kube kubernetes.Interface, namespace string) error {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 	credential, err := awaitJoin(ctx, celljoin.Options{Secrets: kube.CoreV1().Secrets(namespace), Cell: c.cell}, c.probeAddr)
 	if err != nil {
-		log.Error(err, "waiting for the cell to join central")
-		os.Exit(1)
+		return fmt.Errorf("waiting for the cell to join central: %w", err)
 	}
 	centralCfg := credential.Config()
 	c.centralAPI.Apply(centralCfg)
@@ -67,27 +77,24 @@ func main() {
 	// (spec §3.5).
 	endpoint, err := cellagent.CentralEndpointOf(credential.Central())
 	if err != nil {
-		log.Error(err, "checking the central endpoint")
-		os.Exit(1)
+		return fmt.Errorf("checking the central endpoint: %w", err)
 	}
 
 	cellCfg, err := clientcmd.BuildConfigFromFlags("", c.cellKubeconfig)
 	if err != nil {
-		log.Error(err, "loading the cell kubeconfig")
-		os.Exit(1)
+		return fmt.Errorf("loading the cell kubeconfig: %w", err)
 	}
 	c.cellAPI.Apply(cellCfg)
 	var lock resourcelock.Interface
 	if c.leaderElect {
 		if lock, err = election.Lock(rest.CopyConfig(cellCfg), c.leaderElectionNamespace, cellagent.LeaderElectionID, election.RenewDeadline); err != nil {
-			log.Error(err, "creating the leader-election lock")
-			os.Exit(1)
+			return fmt.Errorf("creating the leader-election lock: %w", err)
 		}
 	}
 	// The manager's recorder provider is lazy and nothing in the cell agent asks
 	// it for a recorder: the cell agent emits no Events (cell-apiserver spec
 	// §3.4; test/cell/election_test.go).
-	mgr, err := ctrl.NewManager(cellCfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(cellCfg, manageroptions.WaitForServer(ctx, ctrl.Options{
 		Scheme:                              scheme,
 		Metrics:                             metricsserver.Options{BindAddress: c.metricsAddr},
 		HealthProbeBindAddress:              c.probeAddr,
@@ -97,10 +104,9 @@ func main() {
 		RenewDeadline:                       ptr.To(election.RenewDeadline),
 		LeaderElectionResourceLockInterface: lock, // no Events (cell-apiserver spec §3.4)
 		Cache:                               cellagent.CellCacheOptions(c.leaseNamespace),
-	})
+	}))
 	if err != nil {
-		log.Error(err, "creating manager")
-		os.Exit(1)
+		return fmt.Errorf("creating manager: %w", err)
 	}
 
 	// Central's ectobase API may be down when the cell agent starts (central
@@ -118,22 +124,16 @@ func main() {
 		Credential:        credential,
 		ConfigMaps:        kube.CoreV1().ConfigMaps(namespace),
 	}); err != nil {
-		log.Error(err, "assembling the cell agent")
-		os.Exit(1)
+		return fmt.Errorf("assembling the cell agent: %w", err)
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		log.Error(err, "adding health check")
-		os.Exit(1)
+		return fmt.Errorf("adding health check: %w", err)
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		log.Error(err, "adding ready check")
-		os.Exit(1)
+		return fmt.Errorf("adding ready check: %w", err)
 	}
 	// A registration that was confirmed and then conflicts stops the
 	// manager (cellagent.RegistrationLoop), and so does a new address or CA of
 	// central (celljoin.Credential): the process exits.
-	if err := mgr.Start(ctx); err != nil {
-		log.Error(err, "running manager")
-		os.Exit(1)
-	}
+	return mgr.Start(ctx)
 }

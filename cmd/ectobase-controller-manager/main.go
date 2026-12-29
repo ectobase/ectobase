@@ -22,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/centralmanager"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 )
 
 func main() {
@@ -59,7 +60,8 @@ func main() {
 		MaxLiveVolumes:          c.maxLiveVolumes,
 		ProviderCAs:             c.providerCAs,
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	ctx := ctrl.SetupSignalHandler()
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), manageroptions.WaitForServer(ctx, ctrl.Options{
 		Scheme:                  scheme,
 		Metrics:                 metricsserver.Options{BindAddress: c.metricsAddr},
 		HealthProbeBindAddress:  c.probeAddr,
@@ -67,7 +69,7 @@ func main() {
 		LeaderElectionID:        "ectobase-controller-manager.ectobase.dev",
 		LeaderElectionNamespace: c.leaderElectionNamespace,
 		Cache:                   centralmanager.CacheOptions(o),
-	})
+	}))
 	if err != nil {
 		log.Error(err, "creating manager")
 		os.Exit(1)
@@ -86,7 +88,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "running manager")
 		os.Exit(1)
 	}

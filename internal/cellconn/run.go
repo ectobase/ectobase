@@ -27,6 +27,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/informer"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -39,7 +40,7 @@ import (
 // A request that is not a watch times out within half the renew deadline, so
 // that a slow API costs a reconcile and never holds it, and a deposed leader's
 // write is not sent long after it lost the lead.
-func ManagerOptions(cfg *rest.Config, cell, electionID string, byObject map[client.Object]cache.ByObject) (ctrl.Options, error) {
+func ManagerOptions(ctx context.Context, cfg *rest.Config, cell, electionID string, byObject map[client.Object]cache.ByObject) (ctrl.Options, error) {
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), runtimev1alpha1.AddToScheme(scheme)); err != nil {
 		return ctrl.Options{}, err
@@ -60,7 +61,7 @@ func ManagerOptions(cfg *rest.Config, cell, electionID string, byObject map[clie
 		},
 	}
 	if electionID == "" {
-		return o, nil
+		return manageroptions.WaitForServer(ctx, o), nil
 	}
 	// A cell serves no Events, which controller-runtime's own lock writes.
 	lock, err := election.Lock(rest.CopyConfig(cfg), runtimev1alpha1.DefaultElectionNamespace, electionID, election.RenewDeadline)
@@ -69,7 +70,7 @@ func ManagerOptions(cfg *rest.Config, cell, electionID string, byObject map[clie
 	}
 	o.LeaderElection, o.LeaderElectionID, o.LeaderElectionNamespace = true, electionID, runtimev1alpha1.DefaultElectionNamespace
 	o.LeaderElectionResourceLockInterface, o.LeaderElectionReleaseOnCancel = &lapsingLock{Interface: lock, deadline: election.RenewDeadline}, true
-	return o, nil
+	return manageroptions.WaitForServer(ctx, o), nil
 }
 
 // lapsingLock is a leader-election lock that fails at once when its last

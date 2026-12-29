@@ -33,8 +33,6 @@ const FieldManager = "ectobase-networkprovider"
 // NetworkProvider is the agent of one network plugin. Create it with
 // New and run it with Start, or both with Run.
 type NetworkProvider struct {
-	// mgr serves central; nil with cells.
-	mgr  manager.Manager
 	opts Options
 	// cells is what the cells' side knows of the backend. It is checked by
 	// this process itself: central's check needs central.
@@ -46,13 +44,6 @@ func New(opts Options) (*NetworkProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
-	if opts.Cells == nil {
-		mgr, err := newCentral(opts)
-		if err != nil {
-			return nil, err
-		}
-		return &NetworkProvider{mgr: mgr}, nil
-	}
 	return &NetworkProvider{opts: opts, cells: &endpoint{plugin: opts.Plugin, conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}}, nil
 }
 
@@ -60,25 +51,29 @@ func New(opts Options) (*NetworkProvider, error) {
 // with an error, when it loses its leader election or cannot read central. With
 // cells it goes on: see cellconn.Run.
 func (p *NetworkProvider) Start(ctx context.Context) error {
-	if p.mgr != nil {
-		return p.mgr.Start(ctx)
+	if p.opts.Cells == nil {
+		mgr, err := newCentral(ctx, p.opts)
+		if err != nil {
+			return err
+		}
+		return mgr.Start(ctx)
 	}
 	go func() { _ = p.cells.Start(ctx) }()
-	central := cellconn.Connection{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(p.opts) }}
+	central := cellconn.Connection{Name: "central", New: func(ctx context.Context) (manager.Manager, error) { return newCentral(ctx, p.opts) }}
 	return cellconn.Run(ctx, central, p.opts.Cells, func(ctx context.Context, cell providercell.Cell) (manager.Manager, error) {
 		return newCell(ctx, p.opts, cell, p.cells)
 	})
 }
 
 // newCentral returns a manager that serves central.
-func newCentral(opts Options) (manager.Manager, error) {
+func newCentral(ctx context.Context, opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, runtimev1alpha1.AddToScheme, computev1alpha1.AddToScheme, networkingv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return nil, err
 		}
 	}
-	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(scheme))
+	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(ctx, scheme))
 	if err != nil {
 		return nil, fmt.Errorf("creating the networkprovider's manager: %w", err)
 	}

@@ -127,3 +127,13 @@ func started() *Central {
 	gomega.Expect(central).NotTo(gomega.BeNil(), "testenv.Start has not run")
 	return central
 }
+
+// WithoutAPI restarts central without its ectobase-apiserver: the kube-apiserver has never
+// seen that one, as at an installation. StartAPI brings it.
+func (c *Central) WithoutAPI() {
+	c.Stop()
+	gomega.Expect(c.env.KubeAPIServer.Start()).To(gomega.Succeed())
+}
+
+// StartAPI starts the ectobase-apiserver. It takes a moment until central serves its API.
+func (c *Central) StartAPI() { gomega.Expect(c.env.Server.Start()).To(gomega.Succeed()) }

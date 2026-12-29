@@ -26,6 +26,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/internal/informer"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -172,9 +173,9 @@ func (o *Options) electionID() string {
 
 // managerOptions are the options of the manager that serves central. Its cache
 // holds the NetworkAttachments of its plugin, and every Fence: Fences are few.
-func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
+func (o *Options) managerOptions(ctx context.Context, scheme *runtime.Scheme) ctrl.Options {
 	ofPlugin := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelProvider: o.Plugin})
-	return ctrl.Options{
+	return manageroptions.WaitForServer(ctx, ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress},
 		// Several networkproviders may run in one process: tests, and
@@ -191,5 +192,5 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 			// Read only with Cells.
 			&computev1alpha1.ComputeCell{}: providercell.ByObject(),
 		}},
-	}
+	})
 }

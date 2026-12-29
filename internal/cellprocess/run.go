@@ -31,6 +31,7 @@ import (
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/flaghelp"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 )
 
 // Scheme is what a cell controller process reads and writes: the cell's
@@ -194,7 +195,7 @@ func run(ctx context.Context, f *Flags, electionID string, assemble func(ctrl.Ma
 	if err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(cfg, opts)
+	mgr, err := ctrl.NewManager(cfg, manageroptions.WaitForServer(ctx, opts))
 	if err != nil {
 		return fmt.Errorf("creating the manager: %w", err)
 	}

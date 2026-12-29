@@ -28,11 +28,12 @@ func (noHooks) Prepare(context.Context, *runtimev1alpha1.NetworkAttachment) ([]b
 }
 func (noHooks) Release(context.Context, *runtimev1alpha1.NetworkAttachment) error { return nil }
 
+func validOptions(t *testing.T) Options {
+	return Options{Plugin: "evpn", Hooks: noHooks{}, Config: &rest.Config{}, NetworkRuntime: fake.Serve(t, fake.NewNetworkRuntime().Register)}
+}
+
 func TestOptionsComplete(t *testing.T) {
-	valid := func() Options {
-		return Options{Plugin: "evpn", Hooks: noHooks{}, Config: &rest.Config{}, NetworkRuntime: fake.Serve(t, fake.NewNetworkRuntime().Register)}
-	}
-	o := valid()
+	o := validOptions(t)
 	if err := o.complete(); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestOptionsComplete(t *testing.T) {
 	if DefaultResyncInterval != 10*time.Second || DefaultCallTimeout != 30*time.Second {
 		t.Errorf("default resync %v, call timeout %v", DefaultResyncInterval, DefaultCallTimeout)
 	}
-	if o.managerOptions(runtime.NewScheme()).Cache.NewInformer == nil {
+	if o.managerOptions(t.Context(), runtime.NewScheme()).Cache.NewInformer == nil {
 		t.Error("the informers are client-go's, which may wait a minute after an outage")
 	}
 
@@ -59,10 +60,38 @@ func TestOptionsComplete(t *testing.T) {
 		"plugin not a name": {func(o *Options) { o.Plugin = "Evpn_Plugin" }, "Plugin"},
 		"negative timeout":  {func(o *Options) { o.CallTimeout = -time.Second }, "CallTimeout"},
 	} {
-		o := valid()
+		o := validOptions(t)
 		tc.mutate(&o)
 		if err := o.complete(); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: complete() = %v, want an error naming %s", name, err, tc.want)
 		}
+	}
+}
+
+// A networkprovider is made while central is away. It waits for it once it runs, and ends when
+// it is told to.
+func TestWithoutCentral(t *testing.T) {
+	o := validOptions(t)
+	o.Config.Host = "https://127.0.0.1:1" // nobody listens there
+	p, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- p.Start(ctx) }()
+	select {
+	case err := <-ended:
+		t.Fatalf("it ended by itself: %v", err)
+	case <-time.After(time.Second):
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("it was told to end: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("it still runs")
 	}
 }

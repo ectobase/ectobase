@@ -47,7 +47,7 @@ var _ = Describe("connections that fail", func() {
 		b.delegate(other, siteB.uid)
 		seen := &probes{ClientConnInterface: b.volumeConn}
 		b.volumeConn = seen
-		b.start(newProxy(centralCfg, cut), reach(siteA, siteB)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA, siteB)...)
 		for s, i := range map[*site]ids{siteA: a, siteB: other} {
 			// Hosts stay for the suite. A Fence needs its own host's address.
 			h := s.host(s.prefix + "8.1")
@@ -85,12 +85,12 @@ var _ = Describe("connections that fail", func() {
 		}
 	})
 
-	for name, mode := range map[string]proxyMode{"refuses connections": cut, "answers nothing": stalled} {
+	for name, mode := range map[string]testenv.ProxyMode{"refuses connections": testenv.Cut, "answers nothing": testenv.Stalled} {
 		It("keep apart: a cell that "+name+" from the start, central that does later", func() {
 			b, inA, inB := newBackends(), newIDs(), newIDs()
 			b.delegate(inA, siteA.uid)
 			b.delegate(inB, siteB.uid)
-			toCentral, toA := newProxy(centralCfg, through), newProxy(siteA.env.AdminConfig(), mode)
+			toCentral, toA := testenv.NewProxy(centralCfg, testenv.Through), testenv.NewProxy(siteA.env.AdminConfig(), mode)
 			b.start(toCentral, link{siteA, toA}, link{siteB, nil})
 			a, other := b.deliver(siteA, inA).run(1), b.deliver(siteB, inB)
 
@@ -102,18 +102,18 @@ var _ = Describe("connections that fail", func() {
 			Expect(a.disk.Status.Phase).To(BeEmpty())
 
 			By("central too")
-			toCentral.set(mode)
+			toCentral.Set(mode)
 			f := first.fence()
 			siteB.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 			siteB.letGo(f)
 			other.run(2).ready()
 
 			By("the cell back, central not")
-			toA.set(through)
+			toA.Set(testenv.Through)
 			a.ready()
 
 			By("central back")
-			toCentral.set(through)
+			toCentral.Set(testenv.Through)
 			newCentral(b).delegated()
 		})
 	}
@@ -179,7 +179,7 @@ var _ = Describe("connections that fail", func() {
 	It("finish what was under way: central gone in the middle of a Delegate, a cell in the middle of a Fence", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		toCentral, toA := newProxy(centralCfg, through), newProxy(siteA.env.AdminConfig(), through)
+		toCentral, toA := testenv.NewProxy(centralCfg, testenv.Through), testenv.NewProxy(siteA.env.AdminConfig(), testenv.Through)
 		b.start(toCentral, link{siteA, toA})
 		e := b.deliver(siteA, i).run(1)
 		e.ready()
@@ -189,7 +189,7 @@ var _ = Describe("connections that fail", func() {
 		waiting := b.network.Holding("Delegate", c.nicKey())
 		c.create()
 		Eventually(waiting).Should(BeClosed())
-		toCentral.set(cut)
+		toCentral.Set(testenv.Cut)
 		release()
 		Eventually(func() any { return b.network.Delegation(c.subject()) }).ShouldNot(BeNil())
 
@@ -197,13 +197,13 @@ var _ = Describe("connections that fail", func() {
 		waiting = b.volumes.Holding("Fence", i.volume)
 		f := e.fence()
 		Eventually(waiting).Should(BeClosed())
-		toA.set(cut)
+		toA.Set(testenv.Cut)
 		release()
 		Eventually(func() bool { return b.volumes.Usable(e.diskID()) }).Should(BeFalse())
-		toA.set(through)
+		toA.Set(testenv.Through)
 		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 
-		toCentral.set(through)
+		toCentral.Set(testenv.Through)
 		c.delegated()
 		Expect(b.hooks.count(c.eth0.Name)).To(Equal(1), "prepared once")
 		var contexts [][]byte
@@ -251,7 +251,7 @@ var _ = Describe("connections that fail", func() {
 	It("are over with the first round of assessments: a restarted backend is asked about the cell's hosts before any grant succeeds", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		stop := b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		stop := b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		h := siteA.host(siteA.prefix + "7.2")
 		b.reports(siteA, h)
 		b.network.FailCall("Commit", i.nicKey(), status.Error(codes.Unavailable, "no backend"))
@@ -262,7 +262,7 @@ var _ = Describe("connections that fail", func() {
 		b.network.Restart()
 		Expect(b.network.Hosts.Assessed(siteA.uid)).To(BeEmpty())
 
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		Eventually(func() []*corev1alpha1.HostTarget { return b.network.Hosts.Assessed(siteA.uid) }).Should(HaveLen(1), "while no Commit succeeds")
 		b.network.FailCall("Commit", i.nicKey(), nil)
 		e.serving()
@@ -305,14 +305,14 @@ var _ = Describe("connections that fail", func() {
 		b.delegate(i, siteA.uid)
 		release := b.volumes.HoldCall("Publish", i.volume)
 		waiting := b.volumes.Holding("Publish", i.volume)
-		toA := newProxy(siteA.env.AdminConfig(), through)
+		toA := testenv.NewProxy(siteA.env.AdminConfig(), testenv.Through)
 		b.start(nil, link{siteA, toA})
 		m := b.deliver(siteA, i)
 		first := m.run(1)
 		Eventually(waiting).Should(BeClosed())
 
 		By("the leader cut off: the next one takes over once its Leases run out")
-		toA.set(cut)
+		toA.Set(testenv.Cut)
 		next := b.replica()
 		next.start(nil, reach(siteA)...)
 		f := first.fence()
@@ -329,7 +329,7 @@ var _ = Describe("connections that fail", func() {
 		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
 
 		By("the first back: it follows")
-		toA.set(through)
+		toA.Set(testenv.Through)
 		second.released()
 		Expect(b.calls.mutating()).To(HaveLen(sent), "the replica that lost the lead made a call")
 	})

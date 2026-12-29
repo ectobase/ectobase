@@ -43,14 +43,9 @@ const joinPoll = 2 * time.Second
 // awaitJoin loads the cell's credential for central. It waits until an operator has
 // applied the Secret of the join, instead of exiting: the kubelet restarts a container
 // that keeps exiting only every 5 minutes. Until then it serves probeAddr: alive, not
-// ready.
+// ready. It does so before it asks the Kubernetes that it runs in, which may not answer.
 func awaitJoin(ctx context.Context, o celljoin.Options, probeAddr string) (*celljoin.Credential, error) {
-	credential, err := celljoin.Load(ctx, o)
-	if err == nil {
-		return credential, nil
-	}
 	log := ctrl.Log.WithName("setup")
-	log.Info("waiting for the cell to join central", "reason", err.Error())
 	if probeAddr != "" && probeAddr != "0" {
 		ln, err := net.Listen("tcp", probeAddr)
 		if err != nil {
@@ -66,21 +61,22 @@ func awaitJoin(ctx context.Context, o celljoin.Options, probeAddr string) (*cell
 		// Closed before the manager listens on the same address.
 		defer func() { _ = srv.Close(); _ = ln.Close() }()
 	}
-	last := err.Error()
+	var last string
 	ticker := time.NewTicker(joinPoll)
 	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
-		if credential, err = celljoin.Load(ctx, o); err == nil {
+		credential, err := celljoin.Load(ctx, o)
+		if err == nil {
 			return credential, nil
 		}
 		if err.Error() != last {
 			last = err.Error()
 			log.Info("waiting for the cell to join central", "reason", last)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
 		}
 	}
 }

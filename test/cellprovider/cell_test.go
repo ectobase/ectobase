@@ -37,7 +37,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		h, h2 := siteA.host(siteA.prefix+"1.1"), siteA.host(siteA.prefix+"1.2")
 		b.reports(siteA, h)
 		b.reports(siteA, h2)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 
 		m := b.deliver(siteA, i)
 		first := m.run(1)
@@ -84,7 +84,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("never include a copy of central's, the base grants", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		m := b.deliver(siteA, i)
 
 		// The provider is at work: it serves the execution's grants.
@@ -109,7 +109,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("reach nothing of another cell's Machine", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA, siteB)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA, siteB)...)
 		h := siteA.host(siteA.prefix + "2.1")
 		b.reports(siteA, h)
 		own := b.deliver(siteA, i).run(1)
@@ -151,7 +151,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("name no host address of another cell", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteB.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA, siteB)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA, siteB)...)
 		foreign, foreign2 := siteA.prefix+"3.1", siteA.prefix+"3.2"
 		h := siteB.host(foreign)
 		vol := siteB.report(h, runtimev1alpha1.ProviderVolumePool, b.pool, poolUID, foreign)
@@ -192,7 +192,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("fence a lost host's disk at its addresses and its interface wherever it is, lift the addresses once the host let go, and keep the epoch fenced", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		address := siteA.prefix + "4.1"
 		h := siteA.host(address)
 		b.reports(siteA, h)
@@ -230,7 +230,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("wait for the operator's word on a lost host the Fence names no address of", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		h := siteA.host()
 		b.reports(siteA, h)
 		m := b.deliver(siteA, i)
@@ -261,7 +261,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("show each refusal as the cell's controller acts on it, and are tried again while it can end", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		h := siteA.host(siteA.prefix + "5.1")
 		b.reports(siteA, h)
 		m := b.deliver(siteA, i)
@@ -311,7 +311,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("are released and fenced once the delegation is over, and not while the backend knows of none", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		m := b.deliver(siteA, i)
 		e := m.run(1)
 		e.ready()
@@ -367,7 +367,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		b, a, other := newBackends(), newIDs(), newIDs()
 		b.delegate(a, siteA.uid)
 		b.delegate(other, siteA.uid)
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		h, h2 := siteA.host(siteA.prefix+"10.1"), siteA.host(siteA.prefix+"10.2")
 		report := b.reports(siteA, h)
 		b.reports(siteA, h2)

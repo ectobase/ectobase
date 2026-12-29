@@ -36,8 +36,6 @@ const FieldManager = "ectobase-volumeprovider"
 // VolumeProvider is the agent of one VolumePool. Create it with New and run it
 // with Start.
 type VolumeProvider struct {
-	// mgr serves central; nil with cells.
-	mgr  manager.Manager
 	opts Options
 	// cells is what the cells' side knows of the backend. It is checked by
 	// this process itself: central's check needs central.
@@ -113,13 +111,6 @@ func New(opts Options) (*VolumeProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
-	if opts.Cells == nil {
-		mgr, err := newCentral(opts)
-		if err != nil {
-			return nil, err
-		}
-		return &VolumeProvider{mgr: mgr}, nil
-	}
 	return &VolumeProvider{opts: opts, cells: &cellEndpoint{conn: opts.VolumeRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}}, nil
 }
 
@@ -127,11 +118,15 @@ func New(opts Options) (*VolumeProvider, error) {
 // with an error, when it loses its leader election or cannot read central. With
 // cells it goes on: see cellconn.Run.
 func (p *VolumeProvider) Start(ctx context.Context) error {
-	if p.mgr != nil {
-		return p.mgr.Start(ctx)
+	if p.opts.Cells == nil {
+		mgr, err := newCentral(ctx, p.opts)
+		if err != nil {
+			return err
+		}
+		return mgr.Start(ctx)
 	}
 	go p.cells.run(ctx)
-	central := cellconn.Connection{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(p.opts) }}
+	central := cellconn.Connection{Name: "central", New: func(ctx context.Context) (manager.Manager, error) { return newCentral(ctx, p.opts) }}
 	return cellconn.Run(ctx, central, p.opts.Cells, func(ctx context.Context, cell providercell.Cell) (manager.Manager, error) {
 		return newCell(ctx, p.opts, cell, &p.cells.endpoints)
 	})
@@ -175,7 +170,7 @@ func (o *Options) fenceReconciler(mgr apis, inCell bool, eps *endpoints, backend
 }
 
 // newCentral returns a manager that serves central.
-func newCentral(opts Options) (manager.Manager, error) {
+func newCentral(ctx context.Context, opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		clientgoscheme.AddToScheme, computev1alpha1.AddToScheme, storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme,
@@ -184,7 +179,7 @@ func newCentral(opts Options) (manager.Manager, error) {
 			return nil, err
 		}
 	}
-	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(scheme))
+	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(ctx, scheme))
 	if err != nil {
 		return nil, fmt.Errorf("creating the volumeprovider's manager: %w", err)
 	}

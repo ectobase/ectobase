@@ -14,6 +14,7 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	"google.golang.org/grpc/codes"
 
@@ -55,7 +56,7 @@ var _ = Describe("a live migration inside a cell", func() {
 	begun := func() (b *backends, source, target *execution) {
 		GinkgoHelper()
 		b = newBackends()
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		source, target = begin(b)
 		return b, source, target
 	}
@@ -140,7 +141,7 @@ var _ = Describe("a live migration inside a cell", func() {
 	It("hands one disk over while the Promote of another takes long", func() {
 		b := newBackends()
 		b.callTimeout = time.Minute // no call times out during the spec
-		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		b.start(testenv.NewProxy(centralCfg, testenv.Cut), reach(siteA)...)
 		promoted := func(g Gomega, e *execution) bool {
 			g.Expect(siteA.admin.Get(ctx, client.ObjectKeyFromObject(e.disk), e.disk)).To(Succeed())
 			return e.disk.Status.PromotedEpoch == diskGen+e.k

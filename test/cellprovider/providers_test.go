@@ -63,7 +63,7 @@ func (b *backends) volumeEnforcer() string { return runtimev1alpha1.VolumePoolEn
 // link is a site as a provider reaches it.
 type link struct {
 	*site
-	via *proxy
+	via *testenv.Proxy
 }
 
 // cells are how the provider enforcer finds its cells: it knows the sites of links from the
@@ -73,7 +73,7 @@ func cells(enforcer string, links []link) *providercell.Cells {
 	GinkgoHelper()
 	p := testenv.NewProviderCells(ctx, central, "suite-"+short(), enforcer)
 	var known []providercell.Cell
-	via := map[string]*proxy{}
+	via := map[string]*testenv.Proxy{}
 	for _, l := range links {
 		known = append(known, l.known())
 		via[l.name] = l.via
@@ -84,7 +84,7 @@ func cells(enforcer string, links []link) *providercell.Cells {
 		case !ours:
 			cfg.CertFile, cfg.KeyFile = "", ""
 		case way != nil:
-			cfg.Host = way.config(cfg).Host
+			cfg.Host = way.Config(cfg).Host
 		}
 	})
 }
@@ -100,18 +100,18 @@ func reach(sites ...*site) []link {
 
 // centralVia are the configurations of b's two registered provider identities
 // at central, over via if not nil.
-func (b *backends) centralVia(via *proxy) (volumes, network *rest.Config) {
+func (b *backends) centralVia(via *testenv.Proxy) (volumes, network *rest.Config) {
 	volumes = testenv.RegisterVolumePool(ctx, central, centralCfg, b.pool, b.pool)
 	network = testenv.RegisterNetworkPlugin(ctx, central, centralCfg, b.plugin, b.plugin)
 	if via != nil {
-		return via.config(volumes), via.config(network)
+		return via.Config(volumes), via.Config(network)
 	}
 	return volumes, network
 }
 
 // start runs both providers of b, for central over via and the sites of links, as one
 // replica, until stop or the end of the spec.
-func (b *backends) start(via *proxy, links ...link) (stop func()) {
+func (b *backends) start(via *testenv.Proxy, links ...link) (stop func()) {
 	GinkgoHelper()
 	volumes, network := b.centralVia(via)
 	var ofPool, ofPlugin *providercell.Cells

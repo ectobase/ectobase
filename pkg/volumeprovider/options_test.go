@@ -4,6 +4,7 @@
 package volumeprovider
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestOptionsDefaults(t *testing.T) {
 		t.Errorf("reachableFrom %v, want the empty selector: every ComputeCell", o.ReachableFrom)
 	}
 
-	mo := o.managerOptions(runtime.NewScheme())
+	mo := o.managerOptions(t.Context(), runtime.NewScheme())
 	if !mo.LeaderElection || mo.LeaderElectionID != "volumeprovider-vpool-a.storage.ectobase.dev" || mo.LeaderElectionNamespace != DefaultLeaderElectionNamespace {
 		t.Errorf("leader election %v %q %q, want on by default", mo.LeaderElection, mo.LeaderElectionID, mo.LeaderElectionNamespace)
 	}
@@ -55,7 +56,7 @@ func TestOptionsDefaults(t *testing.T) {
 	}
 
 	o.DisableLeaderElection = true
-	if o.managerOptions(runtime.NewScheme()).LeaderElection {
+	if o.managerOptions(t.Context(), runtime.NewScheme()).LeaderElection {
 		t.Error("DisableLeaderElection left leader election on")
 	}
 }
@@ -83,5 +84,33 @@ func TestOptionsRejects(t *testing.T) {
 				t.Fatalf("complete() = %v, want an error naming %s", err, tt.want)
 			}
 		})
+	}
+}
+
+// A volumeprovider is made while central is away. It waits for it once it runs, and ends when
+// it is told to.
+func TestWithoutCentral(t *testing.T) {
+	o := validOptions(t)
+	o.Config.Host = "https://127.0.0.1:1" // nobody listens there
+	p, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- p.Start(ctx) }()
+	select {
+	case err := <-ended:
+		t.Fatalf("it ended by itself: %v", err)
+	case <-time.After(time.Second):
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("it was told to end: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("it still runs")
 	}
 }

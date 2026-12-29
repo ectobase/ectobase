@@ -4,6 +4,7 @@
 package volumeprovider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/informer"
+	"github.com/ectobase/ectobase/pkg/manageroptions"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -175,9 +177,9 @@ func (o *Options) electionID() string {
 // managerOptions are the options of the manager that serves central. Its cache
 // holds the Volumes and VolumeAttachments labelled with the pool, and every
 // VolumeClass and VolumePool.
-func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
+func (o *Options) managerOptions(ctx context.Context, scheme *runtime.Scheme) ctrl.Options {
 	onPool := labels.SelectorFromSet(labels.Set{storagev1alpha1.LabelVolumePool: o.Pool})
-	return ctrl.Options{
+	return manageroptions.WaitForServer(ctx, ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress},
 		// Several volumeproviders may run in one process: tests, and providers
@@ -195,5 +197,5 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 			// Read only with Cells.
 			&computev1alpha1.ComputeCell{}: providercell.ByObject(),
 		}},
-	}
+	})
 }

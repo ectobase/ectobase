@@ -38,6 +38,12 @@ A network provider needs Go for its controller. It has steps of its own there, s
 the library calls them as Go code. [`ectobase-networkprovider`](../reference/cli/ectobase-networkprovider.md) has
 none of them, and is only for tests.
 
+A controller of yours has the liveness probe of controller-runtime, which answers only once the manager
+runs. Pass the options of the manager through
+[`manageroptions.WaitForServer`](https://github.com/ectobase/ectobase/blob/main/pkg/manageroptions/manageroptions.go),
+with the kinds of your own API. Otherwise the manager asks its API server for them first, and the
+kubelet restarts your controller while that server is away.
+
 ## The way there
 
 1. Read [The computelet and ERI](../how-it-works/computelet.md) for the shape of the contract, and

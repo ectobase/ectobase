@@ -50,7 +50,7 @@ func TestNoRedirects(t *testing.T) {
 				}
 				cell := providercell.Cell{Name: "a", UID: "uid-a"}
 				cfg := providercell.New(providercell.Config{Wrap: func(_ string, cfg *rest.Config) { *cfg = *given }}).RESTConfig(cell)
-				o, err := cellconn.ManagerOptions(cfg, "a", "lead", nil)
+				o, err := cellconn.ManagerOptions(t.Context(), cfg, "a", "lead", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
