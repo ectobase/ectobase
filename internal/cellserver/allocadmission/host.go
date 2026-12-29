@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -18,6 +20,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // HostGrant is a grant copy whose host label names a host.
@@ -25,17 +28,20 @@ type HostGrant struct {
 	Kind          string
 	Object        metav1.Object
 	AssignmentRef *runtimeapi.AssignmentReference
-	Epoch         int64
+	// Volume is what a Fence has to name to cut off the grant of a volume, which has epochs of
+	// its own. It is nil for an interface.
+	Volume *runtimeapi.FenceVolume
 }
 
 // HostGrants are nets and vols.
 func HostGrants(nets []runtimeapi.NetworkAttachment, vols []runtimeapi.VolumeAttachment) []HostGrant {
 	out := make([]HostGrant, 0, len(nets)+len(vols))
 	for i := range vols {
-		out = append(out, HostGrant{"VolumeAttachment", &vols[i], assignment(vols[i].Spec.AssignmentRef), vols[i].Spec.Epoch})
+		out = append(out, HostGrant{"VolumeAttachment", &vols[i], assignment(vols[i].Spec.AssignmentRef), &runtimeapi.FenceVolume{
+			VolumeUID: types.UID(vols[i].Labels[storagev1alpha1.LabelVolumeUID]), Pool: vols[i].Labels[storagev1alpha1.LabelVolumePool], UpToEpoch: vols[i].Spec.Epoch}})
 	}
 	for i := range nets {
-		out = append(out, HostGrant{"NetworkAttachment", &nets[i], assignment(nets[i].Spec.AssignmentRef), nets[i].Spec.Epoch})
+		out = append(out, HostGrant{"NetworkAttachment", &nets[i], assignment(nets[i].Spec.AssignmentRef), nil})
 	}
 	return out
 }
@@ -214,7 +220,7 @@ func (p *Plugin) notCutOff(ctx context.Context, h *runtimeapi.Host, lost, givenU
 			if owner := metav1.GetControllerOfNoCopy(g.Object); owner != nil && seen[owner.UID] {
 				continue // cut off with its instance, or not over as that is not
 			}
-			over, err := p.cutOff(ctx, g.Object.GetNamespace(), g.AssignmentRef, g.Epoch, givenUp)
+			over, err := p.grantCutOff(ctx, g, givenUp)
 			if err != nil {
 				return nil, err
 			}
@@ -245,15 +251,26 @@ func (p *Plugin) over(ctx context.Context, inst *runtimeapi.MachineInstance, orp
 	case inst.Spec.Role == runtimeapi.RoleMigrationTarget && inst.DeletionTimestamp != nil:
 		return true, nil
 	}
-	return p.cutOff(ctx, inst.Namespace, inst.Spec.AssignmentRef, inst.Spec.Epoch, orphans)
+	return p.cutOff(ctx, inst.Namespace, inst.Spec.AssignmentRef, inst.Spec.Epoch, nil, orphans)
+}
+
+// grantCutOff: g, of a host that is Lost and of an instance that is gone, is cut off. The
+// epoch of its instance is in its label, which is set at its create and never changes
+// (delegation, labelled). Without it g is cut off only once central ended the whole range.
+func (p *Plugin) grantCutOff(ctx context.Context, g HostGrant, orphans bool) (bool, error) {
+	epoch, err := strconv.ParseInt(g.Object.GetLabels()[runtimev1alpha1.LabelEpoch], 10, 64)
+	if err != nil {
+		epoch = math.MaxInt64
+	}
+	return p.cutOff(ctx, g.Object.GetNamespace(), g.AssignmentRef, epoch, g.Volume, orphans)
 }
 
 // cutOff: what a lost host has of epoch of the assignment ref is cut off at every backend. The
 // Machine is at a later epoch, for which the cell asked for that (delegation, advance), or the
-// epoch's Fence is Complete, or central ended the whole range (Revoked). An assignment
-// that is not there says nothing, as the cell may have been restored without it: orphans is the
-// answer then.
-func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.AssignmentReference, epoch int64, orphans bool) (bool, error) {
+// epoch's Fence is Complete, and names volume if that is given, or central ended the whole range
+// (Revoked). An assignment that is not there says nothing, as the cell may have been restored
+// without it: orphans is the answer then.
+func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.AssignmentReference, epoch int64, volume *runtimeapi.FenceVolume, orphans bool) (bool, error) {
 	if ref == nil {
 		return orphans, nil
 	}
@@ -277,6 +294,13 @@ func (p *Plugin) cutOff(ctx context.Context, namespace string, ref *runtimeapi.A
 	if err != nil {
 		return false, readFailed("the Fence of epoch "+fmt.Sprint(epoch)+" of "+asg.Name, err)
 	}
-	return f != nil && f.Spec.AssignmentRef != nil && f.Spec.AssignmentRef.UID == ref.UID && f.Spec.Epoch == epoch &&
+	return f != nil && f.Spec.AssignmentRef != nil && f.Spec.AssignmentRef.UID == ref.UID && f.Spec.Epoch == epoch && (volume == nil || names(f, *volume)) &&
 		meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete), nil
+}
+
+// names: f cuts v off, up to its epoch.
+func names(f *runtimeapi.Fence, v runtimeapi.FenceVolume) bool {
+	return slices.ContainsFunc(f.Spec.Volumes, func(o runtimeapi.FenceVolume) bool {
+		return o.VolumeUID == v.VolumeUID && o.Pool == v.Pool && o.UpToEpoch >= v.UpToEpoch
+	})
 }

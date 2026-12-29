@@ -6,6 +6,7 @@ package allocadmission
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // onHost is what a test has the Host a (hu-a) have. The VM web.e1 is an execution of the
@@ -80,7 +82,7 @@ func (o *onHost) withVM() {
 		Status: runtimeapi.MachineInstanceStatus{Execution: &runtimeapi.InstanceExecution{Epoch: 1}}}
 	meta := func(name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Namespace: "tenant-a", Name: name, Finalizers: []string{finalizerComputelet},
-			Labels: map[string]string{runtimeapi.LabelHost: "a"}, Annotations: map[string]string{runtimeapi.AnnotationHostUID: "hu-a"},
+			Labels: map[string]string{runtimeapi.LabelHost: "a", runtimev1alpha1.LabelEpoch: "1"}, Annotations: map[string]string{runtimeapi.AnnotationHostUID: "hu-a"},
 			OwnerReferences: []metav1.OwnerReference{{Name: x.Name, UID: x.UID, Controller: ptr.To(true)}}}
 	}
 	ref := &runtimeapi.GrantAssignmentReference{Name: "web", UID: "c1"}
@@ -213,6 +215,78 @@ func TestHostDelete(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestALostHostHasAVolume: a volume counts by epochs of its own, which are below or above those
+// of the Machine. So its grant, whose instance is gone, is cut off with the run that it is of,
+// and by a Fence that names the volume up to the epoch of the grant.
+func TestALostHostHasAVolume(t *testing.T) {
+	const run = 500
+	now := metav1.Now()
+	later := func(o *onHost, _ *runtimeapi.VolumeAttachment) { o.assignment.Status.Execution.Epoch = run + 1 }
+	fenced := func(uid types.UID, pool string, above int64) func(*onHost, *runtimeapi.VolumeAttachment) {
+		return func(o *onHost, va *runtimeapi.VolumeAttachment) {
+			o.withFence(true, runtimev1alpha1.ReasonLifted)
+			f := &o.fences[0]
+			f.Name, f.Spec.Epoch = runtimeapi.FenceName(f.Spec.MachineRef, run), run
+			f.Spec.Volumes = []runtimeapi.FenceVolume{{VolumeUID: "v0", Pool: "a", UpToEpoch: 9999}, {VolumeUID: uid, Pool: pool, UpToEpoch: va.Spec.Epoch + above}}
+		}
+	}
+	for name, tc := range map[string]struct {
+		has  func(*onHost, *runtimeapi.VolumeAttachment)
+		goes bool
+	}{
+		"it runs":                       {has: func(*onHost, *runtimeapi.VolumeAttachment) {}},
+		"the Machine is at a later run": {has: later, goes: true},
+		"the grant does not say of which run it is": {has: func(o *onHost, va *runtimeapi.VolumeAttachment) {
+			later(o, va)
+			delete(va.Labels, runtimev1alpha1.LabelEpoch)
+		}},
+		"the Fence names the volume": {has: fenced("v1", "a", 0), goes: true},
+		"the Fence is not Complete": {has: func(o *onHost, va *runtimeapi.VolumeAttachment) {
+			fenced("v1", "a", 0)(o, va)
+			o.fences[0].Status.Conditions = o.fences[0].Status.Conditions[:1]
+		}},
+		"the Fence names an earlier attachment of it": {has: fenced("v1", "a", -1)},
+		"the Fence names another volume":              {has: fenced("v2", "a", 0)},
+		"the Fence names it in another pool":          {has: fenced("v1", "b", 0)},
+		"central ended the range": {has: func(o *onHost, _ *runtimeapi.VolumeAttachment) {
+			o.assignment.Status.Delegation = &runtimeapi.InstanceDelegationStatus{Phase: runtimeapi.DelegationPhaseRevoked}
+		}, goes: true},
+	} {
+		for which, epoch := range map[string]int64{"below": 2, "the same": run, "above": 3004} {
+			for _, forced := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, its epoch is %s, forced %t", name, which, forced), func(t *testing.T) {
+					o := &onHost{host: &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "hu-a"}}, record: &runtimeapi.HostAllocation{}}
+					o.withVM()
+					o.lost()
+					o.instances, o.assignment.Status.Execution.Epoch = nil, run
+					va := &runtimeapi.VolumeAttachment{ObjectMeta: *o.grants[0].Object.(*runtimeapi.VolumeAttachment).ObjectMeta.DeepCopy(),
+						Spec: runtimeapi.VolumeAttachmentSpec{Epoch: epoch, AssignmentRef: &runtimeapi.GrantAssignmentReference{Name: "web", UID: "c1"}}}
+					va.Labels[runtimev1alpha1.LabelEpoch] = fmt.Sprint(run)
+					va.Labels[storagev1alpha1.LabelVolumeUID], va.Labels[storagev1alpha1.LabelVolumePool] = "v1", "a"
+					tc.has(o, va)
+					o.grants = HostGrants(nil, []runtimeapi.VolumeAttachment{*va})
+
+					var err error
+					if forced {
+						o.host.DeletionTimestamp, o.host.Finalizers = &now, []string{runtimev1alpha1.FinalizerHost}
+						goes := o.host.DeepCopy()
+						goes.Finalizers = nil
+						err = o.plugin().Validate(context.Background(), update(controllerManager, "", goes, o.host), nil)
+					} else {
+						err = o.plugin().Validate(context.Background(), del(admin, o.host), nil)
+					}
+					if (err == nil) != tc.goes {
+						t.Errorf("the Host goes: %t, want %t: %v", err == nil, tc.goes, err)
+					}
+					if err != nil && !strings.Contains(err.Error(), "VolumeAttachment tenant-a/web.e1.root") {
+						t.Errorf("%v\ndoes not name the grant", err)
+					}
+				})
+			}
+		}
 	}
 }
 
