@@ -33,11 +33,14 @@ HostLostRun 64
 DelegationCell 107
 DelegationVolume 111
 DelegationRogue 94
-DelegationOffsets 70
+DelegationOffsets 400
 DelegationLateWrite 232
 DelegationVolumeRecordOnly 150
 DelegationVolumeAgain 80
 DelegationVolumeAgainTwo 700
+DelegationInterfaceAgain 80
+DelegationInterfaceAgainTwo 700
+DelegationInterfaceForgetsOne 600
 DelegationCellForgetsFixed 380
 DelegationCellForgetsLiveHosts 76
 DelegationRestore 1351

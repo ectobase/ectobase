@@ -32,8 +32,8 @@ EXTENDS Integers, FiniteSets, Sequences
 CONSTANTS
     MaxA,        \* assignments ever issued
     W,           \* the length of a range
-    Gaps,        \* {0}, or {0, 1}: epochs the volume's counter skips, so that it
-                 \* runs apart from the Machine's
+    Gaps,        \* {0}, or {0, 1}: epochs that a subject's counter skips, each its
+                 \* own, so that they run apart
     Kinds,       \* subset of {"delegated", "plain"}: plain is an undelegated
                  \* Machine of today, whose grant central's own call holds
     Hosts,       \* the hosts of a cell, e.g. {1}
@@ -55,8 +55,11 @@ RuleSet == {"unfenceKeeps",      \* 10.11.1: Unfence lowers no watermark
 \* calm: a host is lost at most once before and once after the restore of a cell,
 \* so that the range is not used up, and nobody revokes the assignment or
 \* removes the volume (RestoredCellRecovers).
-\* again: a removed volume comes back in the same assignment, once, with a second range.
-FaultSet == {"centralDown", "restore", "lateWrite", "cellRestore", "volume", "calm", "again"}
+\* again: a removed volume comes back in the same assignment, with a range of its own:
+\* once, or twice if central may be restored and there is one assignment only.
+\* interface: with "volume". What comes and goes is not the volume but an interface, at the
+\* network. All that is said of the volume below then holds for it.
+FaultSet == {"centralDown", "restore", "lateWrite", "cellRestore", "volume", "calm", "again", "interface"}
 MutationSet == {"none",
     "unfenceLowers", "neverRecorded", "fenceBelowEnd", "nextEpochIgnoresRange",
     "startBeforeAll", "replaceBeforeAll", "fenceOnlyAcked", "releaseNoWatermark",
@@ -69,31 +72,34 @@ MutationSet == {"none",
     "fenceOwnGrants", "fenceBaseGrants", "fenceFirstRange", "answerOfFirstRange"}
 ASSUME /\ Rules \subseteq RuleSet /\ FaultKinds \subseteq FaultSet /\ Gaps \in {{0}, {0, 1}}
        /\ Mutation \in MutationSet /\ Kinds \subseteq {"delegated", "plain"}
-       /\ "again" \in FaultKinds => "volume" \in FaultKinds /\ "restore" \notin FaultKinds
+       /\ {"again", "interface"} \cap FaultKinds # {} => "volume" \in FaultKinds
 
 Backends == {"storage", "network"}
 Cells == {"c1", "c2"}
 Ids == 1..MaxA
-Again == "again" \in FaultKinds
-MaxEpoch == MaxA * (W + Cardinality(Gaps)) * (IF Again THEN 2 ELSE 1)
+\* How often a volume can come back in one assignment.
+Times == IF "again" \notin FaultKinds THEN 0 ELSE IF "restore" \in FaultKinds /\ MaxA = 1 THEN 2 ELSE 1
+MaxEpoch == MaxA * (W + Cardinality(Gaps)) * (1 + Times)
 Max(x, y) == IF x > y THEN x ELSE y
 Mut(m) == Mutation = m
 Rule(r) == /\ r \in Rules
            /\ ~(Mut("neverRecorded") /\ r \in {"unfenceKeeps", "fenceRecords"})
            /\ ~(Mut("delegateBesideHolder") /\ r = "delegateNeedsFree")
 Volume == "volume" \in FaultKinds
-First == IF Volume THEN {"network"} ELSE Backends  \* the subjects from the start
+Later == IF "interface" \in FaultKinds THEN "network" ELSE "storage"
+First == IF Volume THEN Backends \ {Later} ELSE Backends  \* the subjects from the start
 
 VARIABLES
     asg,       \* the assignments ever issued: [base, end (per backend), cell, kind, prev,
-               \* again: the base of the volume's second range, or 0]
-    C,         \* central's etcd: [epoch, upTo (per backend), a, phase, need, ack, fenced]
-               \* need: the subjects recorded on assignment a, beside its phase
+               \* again: the bases of the volume's later ranges]
+    C,         \* central's etcd: [epoch, upTo (per backend), a, nth, phase, need, ack, fenced]
+               \* need: the subjects recorded on assignment a, beside its phase; nth: which
+               \* range the volume has there, 0 for that of a
     up,        \* central: 2 up, 0 down, 1 up again (it goes down once)
     snap,      \* the backup of central's etcd: [st, c]
     cw,        \* a central write "a is Active", admitted, not yet committed
     B,         \* per backend: [rec, st, wm, act, holders, rel]
-    X,         \* per assignment, its cell's etcd: [e, h, need, two, fl, f, fen, auth, run]
+    X,         \* per assignment, its cell's etcd: [e, h, need, nth, fl, f, fen, auth, run]
     lw,        \* a write of a cell's controller, admitted, not yet committed
     crest,     \* a cell's etcd was restored: 1 (calm: + the epoch it went back to), or 0
     \* history: what was sent or answered; never restored. A range is named as Ranges says.
@@ -114,23 +120,25 @@ vars == <<asg, central, B, cellv, hist>>
 
 Zero == [b \in Backends |-> 0]
 None == [b \in Backends |-> {}]
-C0 == [epoch |-> Zero, upTo |-> Zero, a |-> 0, phase |-> "none", need |-> {}, ack |-> {}, fenced |-> {}]
+C0 == [epoch |-> Zero, upTo |-> Zero, a |-> 0, nth |-> 0, phase |-> "none", need |-> {}, ack |-> {}, fenced |-> {}]
 \* Of the current execution, k = e, on host h: need is the record of its
 \* subjects, one object with e. fl: the freeze ("fencing begins"), as the list
 \* of subjects the Fence is built from; f: the Fence object's enforcers, fixed;
 \* fen: those that reported. {} is "not yet". A Fence may begin at any time, so
-\* where the subjects are fixed (not Volume) it always has. two: the volume is recorded
-\* at its second range.
-X0 == [e |-> 0, h |-> 0, need |-> First, two |-> FALSE,
+\* where the subjects are fixed (not Volume) it always has. nth: the range at which the
+\* volume is recorded.
+X0 == [e |-> 0, h |-> 0, need |-> First, nth |-> 0,
        fl |-> IF Volume THEN {} ELSE Backends, f |-> IF Volume THEN {} ELSE Backends,
        fen |-> {}, auth |-> {}, run |-> FALSE]
 NoWrite == [k |-> "none", a |-> 0, e |-> 0, h |-> 0, b |-> "none", r |-> 0]
 
 \* An assignment a has one range at each backend, and names it: a. A volume that was removed
-\* and comes back has a second one, above all that its counter ever gave out: MaxA + a. It is
-\* the UID of the base grant.
-Of(r) == IF r > MaxA THEN r - MaxA ELSE r
-RangeIds == 1..(IF Again THEN 2 * MaxA ELSE MaxA)
+\* and comes back has a second one, above all that its counter gave out as far as central
+\* knows: MaxA + a, and then 2 * MaxA + a. It is the UID of the base grant.
+Range(a, n) == n * MaxA + a
+Of(r) == ((r - 1) % MaxA) + 1
+Nth(r) == (r - 1) \div MaxA
+RangeIds == 1..((1 + Times) * MaxA)
 
 Init ==
     /\ asg = <<>> /\ C = C0 /\ up = 2 /\ snap = [st |-> "none", c |-> C0] /\ cw = 0
@@ -141,11 +149,13 @@ Init ==
 
 Issued == 1..Len(asg)
 Delegated(r) == asg[Of(r)].kind = "delegated"
-Base(r, b) == IF r > MaxA THEN asg[Of(r)].again ELSE asg[r].base[b]
-End(r, b) == IF r > MaxA THEN asg[Of(r)].again + W ELSE asg[r].end[b]
-\* The ranges that a was given at b, the one that it has now, and all of them.
-Ranges(a, b) == {a} \cup (IF b = "storage" /\ asg[a].again # 0 THEN {MaxA + a} ELSE {})
-Now(a, b) == IF a # 0 /\ Cardinality(Ranges(a, b)) = 2 THEN MaxA + a ELSE a
+Base(r, b) == IF Nth(r) > 0 THEN asg[Of(r)].again[Nth(r)] ELSE asg[r].base[b]
+End(r, b) == IF Nth(r) > 0 THEN asg[Of(r)].again[Nth(r)] + W ELSE asg[r].end[b]
+\* The ranges that a was given at b, the last of them, and all of them.
+Ranges(a, b) == {Range(a, n) : n \in 0..(IF b = Later THEN Len(asg[a].again) ELSE 0)}
+Last(a, b) == Range(a, IF b = Later THEN Len(asg[a].again) ELSE 0)
+\* The one that central knows C.a to have.
+Now(b) == IF b = Later THEN Range(C.a, C.nth) ELSE C.a
 AllRanges(b) == UNION {Ranges(a, b) : a \in Issued}
 Active(b) == B[b].st = "active"
 RecEnd(b) == End(B[b].rec, b)
@@ -158,16 +168,16 @@ Above(hs, u) == {x \in hs : x.epoch > u}
 Next1(b) == IF Mut("nextEpochIgnoresRange") THEN C.epoch[b] + 1 ELSE Max(C.epoch[b], C.upTo[b]) + 1
 
 \* The first assignment, or a replacement, in either cell: only after the
-\* revocation of the previous one. g: epochs the volume's counter skipped (a
+\* revocation of the previous one. g: epochs that each counter skipped (a
 \* crash between the counter and the grant).
 Issue(c, k, g) ==
     /\ up > 0 /\ Len(asg) < MaxA /\ (Len(asg) = 0 => c = "c1")  \* the cells are alike
     /\ \/ C.a = 0 \/ C.phase = "Revoked"
        \/ Mut("replaceBeforeAll") /\ C.phase = "Revoking" /\ C.fenced # {}
-    /\ LET base == [b \in Backends |-> Next1(b) + (IF b = "storage" THEN g ELSE 0)]
+    /\ LET base == [b \in Backends |-> Next1(b) + g[b]]
            end == [b \in Backends |-> IF k = "delegated" THEN base[b] + W ELSE base[b]]
-       IN /\ asg' = Append(asg, [base |-> base, end |-> end, cell |-> c, kind |-> k, prev |-> C.a, again |-> 0])
-          /\ C' = [epoch |-> base, upTo |-> end, a |-> Len(asg) + 1, phase |-> "Preparing",
+       IN /\ asg' = Append(asg, [base |-> base, end |-> end, cell |-> c, kind |-> k, prev |-> C.a, again |-> <<>>])
+          /\ C' = [epoch |-> base, upTo |-> end, a |-> Len(asg) + 1, nth |-> 0, phase |-> "Preparing",
                    need |-> First, ack |-> {}, fenced |-> {}]
     /\ asked' = [b \in Backends |-> IF b \in First THEN asked[b] \cup {Len(asg) + 1} ELSE asked[b]]
     /\ UNCHANGED <<up, snap, cw, B, cellv, activated, fsent, rq, rmv, req, acc, dead>>
@@ -206,23 +216,25 @@ AddVolume(b) ==
 \* It is removed: its base grant is released (ReleaseLand), and only then does
 \* it leave the record.
 RemoveVolume(b) ==
-    /\ Volume /\ "calm" \notin FaultKinds /\ up > 0 /\ C.phase = "Active" /\ b \in C.need \ First /\ <<Now(C.a, b), b>> \notin rmv
-    /\ rmv' = rmv \cup {<<Now(C.a, b), b>>}
+    /\ Volume /\ "calm" \notin FaultKinds /\ up > 0 /\ C.phase = "Active" /\ b \in C.need \ First /\ <<Now(b), b>> \notin rmv
+    /\ rmv' = rmv \cup {<<Now(b), b>>}
     /\ C' = IF Mut("unrecordBeforeCentralRelease") THEN [C EXCEPT !.need = @ \ {b}] ELSE C
     /\ UNCHANGED <<asg, up, snap, cw, B, cellv, asked, activated, fsent, rq, req, acc, dead>>
 
 \* It comes back once it has left the record. Its counter goes on above the range before.
 \* Not in the last of several assignments, as nothing comes after it that could show a fault.
+\* A central that was restored may have forgotten that it came back. It knows nothing of the
+\* range then, and can give out the same epochs again.
 AddAgain(b) ==
-    /\ Again /\ (Len(asg) < MaxA \/ MaxA = 1) /\ b \notin First /\ up > 0 /\ C.phase = "Active" /\ b \notin C.need /\ <<C.a, b>> \in rmv /\ asg[C.a].again = 0
-    /\ asg' = [asg EXCEPT ![C.a].again = Next1(b)]
-    /\ C' = [C EXCEPT !.need = @ \cup {b}, !.epoch[b] = Next1(b), !.upTo[b] = Next1(b) + W]
-    /\ asked' = [asked EXCEPT ![b] = @ \cup {MaxA + C.a}]
+    /\ b \notin First /\ up > 0 /\ C.phase = "Active" /\ Len(asg[C.a].again) < Times /\ (Len(asg) < MaxA \/ MaxA = 1) /\ b \notin C.need /\ <<Now(b), b>> \in rmv
+    /\ asg' = [asg EXCEPT ![C.a].again = Append(@, Next1(b))]
+    /\ C' = [C EXCEPT !.need = @ \cup {b}, !.nth = Len(asg[C.a].again) + 1, !.epoch[b] = Next1(b), !.upTo[b] = Next1(b) + W]
+    /\ asked' = [asked EXCEPT ![b] = @ \cup {Range(C.a, Len(asg[C.a].again) + 1)}]
     /\ UNCHANGED <<up, snap, cw, B, cellv, activated, fsent, rq, rmv, req, acc, dead>>
 
 \* The end of what C.a has recorded at b, up to which central fences.
 \* fenceFirstRange: of the range that it began with.
-UpTo(b) == End(IF Mut("fenceFirstRange") THEN C.a ELSE Now(C.a, b), b)
+UpTo(b) == End(IF Mut("fenceFirstRange") THEN C.a ELSE Now(b), b)
 \* A move to another cell, a Lost cell whose exclusion is confirmed, a
 \* deletion, an operator's order; also of a partial delegation.
 StartRevoke ==
@@ -281,7 +293,7 @@ DelegateLand(b, a, reply) ==  \* a: a range
        IN /\ same \/ DelegateOK(b, a)
           /\ B' = [B EXCEPT ![b].rec = a, ![b].st = "active"]
     /\ acc' = [acc EXCEPT ![b] = @ \cup {a}]
-    /\ IF reply THEN up > 0 /\ C.a # 0 /\ Now(C.a, b) = a /\ C.phase \in {"Preparing", "Active"} /\ C' = [C EXCEPT !.ack = @ \cup {b}]
+    /\ IF reply THEN up > 0 /\ C.a # 0 /\ Now(b) = a /\ C.phase \in {"Preparing", "Active"} /\ C' = [C EXCEPT !.ack = @ \cup {b}]
                 ELSE UNCHANGED C
     /\ UNCHANGED <<asg, up, snap, cw, cellv, asked, activated, fsent, rq, rmv, req, dead>>
 
@@ -347,7 +359,7 @@ ReleaseLand(b, a, reply) ==
             ELSE EndedBy(b, End(a, b))]
     /\ dead' = [dead EXCEPT ![b] = @ \cup {a}]
     \* The answer is for the base grant that has the range, never for its name.
-    /\ IF reply THEN /\ up > 0 /\ C.a = Of(a) /\ (Now(C.a, b) = a \/ Mut("answerOfFirstRange"))
+    /\ IF reply THEN /\ up > 0 /\ C.a = Of(a) /\ (Now(b) = a \/ Mut("answerOfFirstRange"))
                      /\ \/ C.phase = "Revoking" /\ C' = [C EXCEPT !.fenced = @ \cup {b}]
                         \/ C.phase = "Active" /\ <<a, b>> \in rmv
                            /\ C' = [C EXCEPT !.need = @ \ {b}, !.ack = @ \ {b}]
@@ -403,7 +415,7 @@ Knows(a) == /\ a \in Issued /\ Delegated(a) /\ asg[a].cell \notin Rogue
 Has(a, b) == Ranges(a, b) \cap acc[b]       \* the base grant copies it can see, also an old one
 Granted(a) == {b \in Backends : Has(a, b) # {}}
 \* The range at which the execution x of a records b.
-At(a, x, b) == IF b = "storage" /\ x.two THEN MaxA + a ELSE a
+At(a, x, b) == IF b = Later THEN Range(a, x.nth) ELSE a
 \* The delegation of the range is over at this backend: ended, or another one is active. The
 \* library takes DELEGATION_ENDED and DELEGATED_TO_ANOTHER for its release or
 \* Fence as done (contracts 2.5; CellAnswers.tla). NOT_DELEGATED is no such answer.
@@ -413,7 +425,7 @@ Over(b, a) == B[b].st = "ended" \/ (Active(b) /\ B[b].rec # a)
 \* the epoch, as far as the cell knows them.
 Execution(a, e) == IF ~Volume THEN {[X0 EXCEPT !.e = e]}
                    ELSE {[X0 EXCEPT !.e = e]} \cup
-                        {[X0 EXCEPT !.e = e, !.need = First \cup Granted(a), !.two = r > MaxA] : r \in UNION {Has(a, b) : b \in Backends \ First}}
+                        {[X0 EXCEPT !.e = e, !.need = First \cup Granted(a), !.nth = Nth(r)] : r \in UNION {Has(a, b) : b \in Backends \ First}}
 Begin(a) ==  \* the first execution: nothing precedes it
     /\ Knows(a) /\ X[a].e = 0
     /\ \E x \in Execution(a, 1) : X' = [X EXCEPT ![a] = x]
@@ -443,7 +455,7 @@ MayRecord(a, b, r) ==
     /\ Base(r, b) + X[a].e \notin B[b].rel
     /\ \/ X[a].fl = {} \/ Mut("addAfterFreeze")
        \/ (Mut("noFreeze") \/ ByGrants) /\ X[a].f = {}
-With(x, b, r) == [x EXCEPT !.need = @ \cup {b}, !.two = @ \/ r > MaxA]
+With(x, b, r) == [x EXCEPT !.need = @ \cup {b}, !.nth = Nth(r)]
 Record(a, b) == \E r \in RangeIds :
     /\ MayRecord(a, b, r)
     /\ X' = [X EXCEPT ![a] = With(@, b, r)] /\ Asks(a, X'[a])
@@ -465,7 +477,7 @@ CellReleaseLand(b, a) ==
 Unrecord(a, b) ==
     /\ Volume /\ Knows(a) /\ X[a].e > 0 /\ b \in X[a].need \ First /\ X[a].fl = {}
     /\ Base(At(a, X[a], b), b) + X[a].e \in B[b].rel \/ Over(b, At(a, X[a], b)) \/ Mut("unrecordBeforeRelease")
-    /\ X' = [X EXCEPT ![a].need = @ \ {b}, ![a].auth = @ \ {b}, ![a].two = FALSE]
+    /\ X' = [X EXCEPT ![a].need = @ \ {b}, ![a].auth = @ \ {b}, ![a].nth = 0]
     /\ UNCHANGED <<asg, central, B, lw, crest, hist>>
 
 AuthLand(b, r, eh, reply) ==
@@ -581,7 +593,7 @@ RogueCall(b, c, n) ==
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ \E c \in Cells, k \in Kinds, g \in Gaps : Issue(c, k, g)
+    \/ \E c \in Cells, k \in Kinds, g \in [Backends -> Gaps] : Issue(c, k, g)
     \/ Activate \/ AdmitActivate \/ LateActivate \/ StartRevoke \/ Conclude
     \/ CentralDown \/ CentralUp \/ Backup \/ Restore \/ UnfenceLand \/ Forget \/ Commit
     \/ \E b \in Backends, r \in BOOLEAN, a \in Ids :
@@ -655,7 +667,7 @@ ReplacementAfterRevocation ==
 \* No assignment is Active while a backend that accepted it serves another one.
 ActiveAlone ==
     (C.phase = "Active" /\ Delegated(C.a) /\ Fresh(C.a)) =>
-        \A b \in C.ack : (Active(b) => B[b].rec = Now(C.a, b)) /\ \A x \in B[b].holders : x.a = Now(C.a, b)
+        \A b \in C.ack : (Active(b) => B[b].rec = Now(b)) /\ \A x \in B[b].holders : x.a = Now(b)
 
 Disjoint(a, d, b) == End(a, b) < Base(d, b) \/ End(d, b) < Base(a, b)
 \* Central never issues an epoch of a range it handed out.
@@ -697,7 +709,7 @@ LocalRecoveryCompletes ==
 InEffect(a) ==
     /\ X[a].run /\ X[a].need = Granted(a)
     /\ \A b \in X[a].need : LET r == At(a, X[a], b) IN
-         r = Now(a, b) /\ [a |-> r, epoch |-> Base(r, b) + X[a].e, h |-> X[a].h] \in B[b].holders
+         r = Last(a, b) /\ [a |-> r, epoch |-> Base(r, b) + X[a].e, h |-> X[a].h] \in B[b].holders
 RestoredCellRecovers ==
     \A a \in Ids : (crest # 0 /\ X[a].e > 0) ~> InEffect(a)
 \* A revocation, partial or interrupted, completes.
@@ -718,9 +730,12 @@ NeverRecoveredFromRestore ==
         /\ \E a \in Issued : a <= snap.c.a /\ asg[C.a].prev # a
              /\ \A b \in Backends : a \in acc[b] /\ End(a, b) < Base(C.a, b))
 NeverMovedWithVolume ==
-    ~(\E a \in Issued : X[a].e = 2 /\ X[a].run /\ X[a].auth = Backends /\ <<1, 1, "storage">> \in req[a])
+    ~(\E a \in Issued : X[a].e = 2 /\ X[a].run /\ X[a].auth = Backends /\ <<1, 1, Later>> \in req[a])
 NeverMovedWithSecondRange ==
-    ~(\E a \in Issued : X[a].e = 2 /\ X[a].run /\ X[a].two /\ X[a].auth = Backends
-        /\ <<1, 1, "storage">> \in req[a] /\ <<1, 1, "storage">> \in req[MaxA + a])
+    ~(\E a \in Issued : X[a].e = 2 /\ X[a].run /\ X[a].nth = 1 /\ X[a].auth = Backends
+        /\ <<1, 1, Later>> \in req[a] /\ <<1, 1, Later>> \in req[MaxA + a])
+
+NeverSameRangeAgain ==  \* central forgot the range, and the backend has it on record
+    ~(\E a \in Issued : Len(asg[a].again) = 2 /\ asg[a].again[1] = asg[a].again[2] /\ Range(a, 1) \in acc[Later] /\ Range(a, 2) \in asked[Later])
 
 =============================================================================

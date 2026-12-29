@@ -182,6 +182,7 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `DelegationVolume` | quick | one assignment, two hosts: subjects recorded, frozen, fenced, released and removed in separate steps, late writes | pass | 1,782,423 | 42 s |
 | `DelegationVolumeTwo` | quick | a volume comes and goes, with a revocation and a replacement, W = 1 | pass | 637,691 | 22 s |
 | `DelegationVolumeAgain` | quick | a volume is removed and comes back in the same assignment, with a second range: the moves of the cell, W = 2 | pass | 518,360 | 31 s (4 workers) |
+| `DelegationInterfaceAgain` | quick | the same for an interface, at the network | pass | 518,360 | 46 s (4 workers) |
 | `DelegationReturns` | quick | a cell returns after its Machine moved, also restored from a backup; its delegation over at one backend and not at the other | pass | 566,858 | 25 s |
 | `DelegationRogue` | quick | three assignments; both cells send any call at any epoch at any time | pass | 711,595 | 49 s |
 | `DelegationRestoreSmall` | quick | central restored from any earlier state (also in the middle of a revocation), delegated and undelegated, W = 1 | pass | 513,526 | 24 s |
@@ -236,15 +237,19 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HandoverMany` | quick | the same with four faults, central lost for good among them; safety only | pass | 2,394,351 | 38 s with other load beside it |
 | `HandoverRefused` | quick | the same with three faults, a central that errs (it gives an attempt up by an old read) and backends that keep to the contract: they do not take back a loan that is valid. Without that refusal it fails (`giveUpOldRead` in `HandoverMany`) | pass | 1,934,410 | 64 s with other load beside it |
 | `HandoverReachMoved`, `HandoverReachBack`, `HandoverReachCentralAway`, `HandoverReachAnew`, `HandoverReachSecond`, `HandoverReachLateTake`, `HandoverReachNextCell` | quick | reachability: the guest runs in the new cell; the old one starts it again after its process ended; the new cell takes over while central is away; central starts the VM anew; the second attempt moves it; and it does so while a promotion of the first may still arrive; the first new cell is Lost before the order, and the second attempt moves it | fail: the invariant of the same name without `Handover` | up to 2,362 (to the violation) | < 1 s |
-| `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all five) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
+| `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all of them) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
 | `DelegationReachRevoke` | quick | reachability: central crashes with one of two backends revoked | fails: `NeverCrashedHalfRevoked` | 235 (to the violation) | 1 s |
 | `DelegationReachReplace` | quick | reachability: a replacement runs in the other cell | fails: `NeverReplacementRuns` | 6,808 (to the violation) | 2 s |
 | `DelegationReachRestore` | quick | reachability: a restored central delegates again above a range it forgot | fails: `NeverRecoveredFromRestore` | 361,570 (to the violation) | 12 s |
 | `DelegationReachVolume` | quick | reachability: a move with an added volume | fails: `NeverMovedWithVolume` | 20,240 (to the violation) | 2 s |
 | `DelegationReachAgain` | quick | reachability: a volume that was used, removed and added again moves with its Machine | fails: `NeverMovedWithSecondRange` | 193,591 (to the violation) | 9 s (4 workers) |
-| `DelegationOffsets` | full | `Delegation`, delegated only, with the volume's counter running apart from the Machine's (`v + k`, v ≠ N) | pass | 512,081 | 15 s |
+| `DelegationReachInterfaceAgain` | quick | the same for an interface | fails: `NeverMovedWithSecondRange` | 193,241 (to the violation) | 10 s (4 workers) |
+| `DelegationReachForgotRange` | quick | reachability: a restored central gives an interface a range that its backend had accepted already | fails: `NeverSameRangeAgain` | 6,511 (to the violation) | 1 s |
+| `DelegationOffsets` | full | `Delegation`, delegated only, with the counters of the volume and of the interface running apart (`v + k`, v ≠ N) | pass | 2,043,745 | 3 min 51 s (4 workers) |
 | `DelegationLateWrite` | full | writes of deposed controllers land late: central's `Active`, a cell's epoch and binding | pass | 1,580,851 | 1 min 1 s |
 | `DelegationVolumeAgainTwo` | full | the same with a revocation and a replacement, W = 1 | pass | 4,240,390 | 4 min 28 s (6 workers) |
+| `DelegationInterfaceAgainTwo` | full | the same for an interface, at the network | pass | 4,240,390 | 5 min 46 s (6 workers) |
+| `DelegationInterfaceForgetsOne` | full | central restored to before an interface came back in the same assignment: it may give out the same epochs again, W = 1 | pass | 4,126,615 | 3 min 40 s (8 workers) |
 | `DelegationVolumeRecordOnly` | full | `DelegationVolume` without rule 8: the frozen record alone keeps one holder | pass | 1,782,423 | 40 s |
 | `DelegationCellForgetsFixed` | full | `DelegationCellForgets` with rule 8: safety | pass | 4,777,206 | 1 min 36 s |
 | `DelegationCellForgetsLiveHosts` | full | `DelegationCellForgetsLive` with two hosts | pass | 180,880 | 23 s |
@@ -413,8 +418,8 @@ name the property; the table names the one the configuration checks.
 | `addUnrecorded`: central creates a base grant that the assignment does not record | rule 6.1 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails (D5) |
 | `addAfterRevoking`: the assignment records a subject after `Revoking` began | rule 6.2 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails |
 | `unrecordBeforeCentralRelease`: a removed volume leaves the assignment's record before its base grant is released | rule 6, contracts 2.5 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails |
-| `fenceFirstRange`: central's Fence ends the range that the assignment began with, and not that of the volume that came back | 3A | `DelegationVolumeAgainTwo` | `ReplacementAfterRevocation` fails |
-| `answerOfFirstRange`: a late answer to the release of the first range takes the volume that came back off the record | contracts 2.5 | `DelegationVolumeAgainTwo` | `ReplacementAfterRevocation` fails |
+| `fenceFirstRange`: central's Fence ends the range that the assignment began with, and not that of the volume or interface that came back | 3A | `DelegationVolumeAgainTwo`, `DelegationInterfaceAgainTwo` | `ReplacementAfterRevocation` fails |
+| `answerOfFirstRange`: a late answer to the release of the first range takes the volume or interface that came back off the record | contracts 2.5 | `DelegationVolumeAgainTwo`, `DelegationInterfaceAgainTwo` | `ReplacementAfterRevocation` fails |
 | `fenceBelowEnd`: central's Fence below the end of the active delegation accepted | 3A, rule 7 | `DelegationRestoreSmall` | `HolderIsDelegate` fails |
 | rule 8 removed (a configuration, not a mutation) | rule 8 | `DelegationCellForgets` | `OneHolder` fails (D8) |
 | `inUseIgnored`: the cell does not fence an epoch whose grant is `IN_USE` | rule 8 | `DelegationCellForgetsLive` | liveness (`RestoredCellRecovers`) fails |
@@ -1014,11 +1019,12 @@ cell in any state, and which refusals prove that the call is done.
 | `RestoredCellRecovers` (liveness) | a cell whose etcd was restored gets out again by itself: an execution runs with every granted subject recorded and in effect |
 | `RecordEmpties`, `RemovalCompletes`, `OrphanGoes` (liveness, `SubjectRecord`) | an ending assignment empties its record; a removed subject leaves it; a grant that no entry stands for goes |
 
-The five `DelegationReach*` configurations show that the model gets to: a
+The `DelegationReach*` configurations show that the model gets to: a
 local move with central down; a central that crashes with one of two backends
 revoked; a replacement running in the other cell; a restored central that
 delegates again above a range it forgot; a move of an execution with an added
-volume.
+volume, and with a volume or an interface that came back; a restored central that
+gives out a range again that the network accepted.
 
 **Result.** With rules 1–14 every property holds, in every configuration that
 checks it; `IssuedDisjoint` and `ReplacementAfterRevocation` cannot survive a
@@ -1145,7 +1151,7 @@ was accepted (rule 14).
   restore.
 - A volume removed and added again under the same assignment gets a new range,
   so a refusal must go by range and base grant UID, not by the assignment UID
-  alone. `SubjectRecord` adds it again, `Delegation` adds it once.
+  alone. The same holds for an interface.
 - Records grow with the subjects ever delegated (rule 4). Only a bound on the
   age of a request would allow their collection; the protocol has none.
 
@@ -1620,15 +1626,21 @@ corrected wording.
   (21 million), `DelegationCentralForgets` with honest cells (10 million),
   `DelegationThree` with W = 2 (9 million). These are bounds, not a proof.
 - The volume's counter runs apart from the Machine's by 0 or 1 per assignment
-  (`DelegationOffsets`, `DelegationLocalLive`); everywhere else both are equal.
+  (`DelegationOffsets`, `DelegationLocalLive`), and so does the interface's; everywhere else all are equal.
   How the providers and grants encode `v + k` and `N + k` is for the
   conformance tests.
 - A removed volume comes back once in an assignment (`DelegationVolumeAgain`,
   `DelegationVolumeAgainTwo`), with a second range above the first, as in the code. Both ranges
   have grants of their own, and every message of the first one may still land. Of two assignments
-  only the first one does it. An interface that comes back is not here: in the code it takes the
-  same epochs again. No restore of central is combined with it, and no other Machine had the
-  volume in between.
+  only the first one does it. `DelegationInterfaceAgain*` have the same for an interface, at the
+  network. No other Machine had the volume in between.
+- `DelegationInterfaceForgetsOne` adds a restore of central to before the interface came back.
+  Central then gives out the same epochs a second time, in the same assignment. With a second
+  assignment too it was stopped unfinished at 14 million states, without a violation, and counts
+  for nothing.
+  The network accepts them once, and refuses the second grant. That it has to be removed and added
+  again, or the Machine recovered, until central is above the forgotten range, is not modelled as
+  liveness. `ReplacementAfterRevocation` is left out there, as with any restore that forgets (D7).
 - `RestoredCellRecovers` assumes at most one host loss before the restore and
   one after it (each costs an epoch, and a range can be used up), W = 4, and
   that nobody revokes the assignment or removes the volume meanwhile.
@@ -1886,7 +1898,7 @@ computelet; `ColdStart` central's recovery.
 |---|---|
 | `Issue`, `Activate`, `StartRevoke`, `Conclude` | an assignment with its ranges; Preparing, Active, Revoking, Revoked (contracts 2.1) |
 | `AdmitActivate`, `LateActivate` | a write of `Active` by a deposed controller |
-| `AddVolume`, `RemoveVolume` | a subject recorded on the assignment, then its base grant; its release, then the record (2.3, 2.5) |
+| `AddVolume`, `RemoveVolume`, `AddAgain` | a subject recorded on the assignment, then its base grant; its release, then the record; and once more with a range of its own (2.3, 2.5) |
 | `RaiseFence` | an operator's order after a restore, up to the end the refusal names (10) |
 | `Backup`, `Restore` | central's etcd restored to an earlier state |
 | `DelegateLand`, `PublishLand`, `FenceLand`, `ReleaseLand`, `UnfenceLand` | central's calls at a backend (1.2) |
