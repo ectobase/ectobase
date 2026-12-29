@@ -112,6 +112,8 @@ type cellConfig struct {
 	// (WithAPIServerReplicas); 0 means 1.
 	replicas int
 	opts     []CellOption
+	// etcd is another address of the etcd (WithEtcd).
+	etcd string
 }
 
 // WithArgs adds apiserver flags after the defaults: a later value of a
@@ -125,6 +127,9 @@ func WithArgs(args ...string) CellOption {
 func WithFaults(env ...string) CellOption {
 	return func(c *cellConfig) { c.faults, c.env = true, append(c.env, env...) }
 }
+
+// WithEtcd has a replica (StartReplica) reach the etcd at url: over a Proxy.
+func WithEtcd(url string) CellOption { return func(c *cellConfig) { c.etcd = url } }
 
 // NotWaitingForReady makes StartCell return once /livez answers, so a spec
 // sees /readyz before it is 200.
@@ -212,9 +217,13 @@ func (c *Cell) StartReplica(opts ...CellOption) *Cell {
 	for _, o := range opts {
 		o(&cfg)
 	}
+	base := slices.Clone(c.base)
+	if cfg.etcd != "" {
+		base[slices.Index(base, "--etcd-servers="+c.EtcdURL)] = "--etcd-servers=" + cfg.etcd
+	}
 	dir, err := os.MkdirTemp(c.dir, "replica-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	r := &Cell{CA: c.CA, dir: dir, tlsDir: c.tlsDir, trustDir: c.trustDir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
+	r := &Cell{CA: c.CA, dir: dir, tlsDir: c.tlsDir, trustDir: c.trustDir, EtcdURL: c.EtcdURL, base: base, args: append(slices.Clone(base), cfg.args...), cfg: cfg}
 	r.launch()
 	register(r)
 	return r

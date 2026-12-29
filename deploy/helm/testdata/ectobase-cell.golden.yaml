@@ -315,9 +315,10 @@ spec:
               path: /readyz
               port: https
               scheme: HTTPS
+          # Not etcd: a restart does not bring it back, and without it no server starts.
           livenessProbe:
             httpGet:
-              path: /livez
+              path: "/livez?exclude=etcd"
               port: https
               scheme: HTTPS
             initialDelaySeconds: 15

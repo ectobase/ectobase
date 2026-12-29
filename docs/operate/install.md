@@ -130,7 +130,12 @@ What applies to every component:
 - **`resources`** has requests and a memory limit. Size them for your load.
 - Every pod runs with the seccomp profile `RuntimeDefault`.
 - The controllers have probes on the port of `--health-probe-bind-address`: `/healthz` for liveness,
-  `/readyz` for readiness.
+  `/readyz` for readiness. The API servers have `/livez` and `/readyz`.
+- No liveness probe asks another server: a restart brings none back. While its API server is away, a
+  controller that led ends once, as it cannot renew its lead, and then waits for the server. An API server
+  that runs waits for its etcd. Some programs end if a server is away when they start: an API server
+  without its etcd, that of central also without the kube-apiserver, and a computelet without its cell.
+  The kubelet starts them again, at last every five minutes.
 
 ## etcd
 
