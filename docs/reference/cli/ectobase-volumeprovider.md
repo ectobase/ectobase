@@ -38,7 +38,7 @@ ectobase-volumeprovider --pool=POOL --provisioner=NAME --capacity=SIZE [flags]
 :   How often a cell rechecks a healthy active grant at the backend, plus up to 20 percent jitter.
 
 `--handover-deadline`{ #handover-deadline } duration · default `5s`
-:   How long a live migration's target waits for the source's host to let go of a volume before the source is fenced.
+:   How long the source's host of a live migration may take to let go of the next volume of the VM before the source is fenced.
 
 `--known-cells`{ #known-cells } string
 :   Directory in which the ConfigMap of `--known-cells-configmap` is mounted: the cells the provider knows when it starts.

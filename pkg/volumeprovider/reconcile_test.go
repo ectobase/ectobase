@@ -164,6 +164,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	}
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of).
+		WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.InstanceName.Name, index.InstanceName.Of).
 		WithStatusSubresource(&storagev1alpha1.Volume{}, &runtimev1alpha1.VolumeAttachment{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

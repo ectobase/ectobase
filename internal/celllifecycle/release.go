@@ -247,7 +247,7 @@ func (r *Reconciler) patience(s *state, x *runtimev1alpha1.MachineInstance, left
 	if until := r.stopsBy(s); expired(until) && x != nil && !x.DeletionTimestamp.IsZero() {
 		return until // it was told of all, and had its time for the first thing already
 	}
-	if until := s.silent(left); !until.IsZero() {
+	if until := r.silent(s, left); !until.IsZero() {
 		return until
 	}
 	return r.overdue(s, x, left)
@@ -334,12 +334,14 @@ func (r *Reconciler) stopOverdue(s *state, e *runtimev1alpha1.InstanceExecution)
 }
 
 // silent: the guest left for another cell and stands still there, and its old host was told
-// to let go of the volumes left, but did not. It has until the time returned, as a source in
-// this cell has (see lifecycle.HandoverDeadline). In any other case that is zero.
-func (s *state) silent(left []*grant) time.Time {
+// to let go of the volumes left, but did not. It has until the time returned, which counts from
+// the last one that it let go of, as for a source in this cell (see
+// lifecycle.HandoverDeadline). In any other case that is zero.
+func (r *Reconciler) silent(s *state, left []*grant) time.Time {
 	if s.hands() != runtimev1alpha1.HandoverLeft || s.record().Release == nil || len(left) == 0 {
 		return time.Time{}
 	}
+	since := r.lastLetGo(s, left)
 	for _, g := range left {
 		if _, volume := g.Object.(*runtimev1alpha1.VolumeAttachment); !volume {
 			return time.Time{}
@@ -348,7 +350,45 @@ func (s *state) silent(left []*grant) time.Time {
 	if slices.ContainsFunc(s.letGoLast(left), func(g *grant) bool { return !g.deleting() }) {
 		return time.Time{}
 	}
-	return s.record().Release.Since.Add(lifecycle.HandoverDeadline)
+	return since.Add(lifecycle.HandoverDeadline)
+}
+
+// leaving is how far the old host of a guest that left the cell is with what it held.
+type leaving struct {
+	epoch int64
+	open  int       // what is still to be said or released
+	since time.Time // when that last became less
+}
+
+// lastLetGo is when the old host of a guest that left the cell last let go of something, or a
+// provider last released it, and before the first time when the epoch ended. left are the grants
+// not released yet. Nothing on record says it, so it is when this process saw it. One that
+// starts meanwhile counts anew.
+func (r *Reconciler) lastLetGo(s *state, left []*grant) time.Time {
+	open := len(left)
+	for _, g := range left {
+		if !g.stated() {
+			open++
+		}
+	}
+	began := r.began()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, known := r.leaving[s.key]
+	switch e := s.record(); {
+	case !known || l.epoch != e.Epoch:
+		l = leaving{epoch: e.Epoch, open: open, since: e.Release.Since.Time}
+		if began.After(l.since) {
+			l.since = began
+		}
+	case open < l.open:
+		l.open, l.since = open, time.Now()
+	}
+	if r.leaving == nil {
+		r.leaving = map[types.NamespacedName]leaving{}
+	}
+	r.leaving[s.key] = l
+	return l.since
 }
 
 // overdue: the host was told to let go of all that is left, and has ReleaseTimeout for

@@ -5,6 +5,7 @@ package celllifecycle
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +117,7 @@ func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 				tt.change(a)
 			}
 			r := reconciler(objs...)
+			r.waitsSince = time.Now().Add(-time.Hour) // it runs for long
 			var got *runtimev1alpha1.MachineInstance
 			for range 4 {
 				got, _ = pass(t, r)
@@ -214,8 +216,62 @@ func TestASilentSourceHasUntilTheDeadline(t *testing.T) {
 	leftLongAgo(a)
 	nic := &grant{Object: &runtimev1alpha1.NetworkAttachment{}}
 	s := &state{asg: a}
-	if until := s.silent([]*grant{nic}); !until.IsZero() {
+	if until := r.silent(s, []*grant{nic}); !until.IsZero() {
 		t.Errorf("an interface has until %v, want no such limit", until)
+	}
+}
+
+// The time of that host counts from the last disk that it let go of, so one with many slow
+// disks is not cut off. One that then says nothing more is.
+func TestASourceThatLetsGoOfOneDiskAfterTheOtherIsNotSilent(t *testing.T) {
+	const disks = 8
+	a := moving()
+	left(a)
+	r := reconciler()
+	s := &state{asg: a, key: client.ObjectKeyFromObject(a)}
+	var grants []*grant
+	for i := range disks {
+		va := letGo("v1", "", runtimev1alpha1.ReasonReleaseRequired)
+		va.Name = fmt.Sprintf("web.e6.disk%d", i)
+		grants = append(grants, &grant{Object: va, conditions: va.Status.Conditions})
+	}
+	// passes has d pass, as if everything had been that much earlier.
+	passes := func(d time.Duration) {
+		since := &a.Status.Execution.Release.Since
+		since.Time = since.Add(-d)
+		r.waitsSince = r.waitsSince.Add(-d)
+		for key, l := range r.leaving {
+			l.since = l.since.Add(-d)
+			r.leaving[key] = l
+		}
+	}
+	const each = lifecycle.HandoverDeadline - time.Second
+	for i := range disks {
+		if until := r.silent(s, grants); until.IsZero() || expired(until) {
+			t.Fatalf("after %d disks the host has until %v, want some time left", i, until)
+		}
+		passes(each)
+		g := grants[i].Object.(*runtimev1alpha1.VolumeAttachment)
+		g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "{}"}
+		if i == disks-2 {
+			break
+		}
+	}
+	until := r.silent(s, grants)
+	if rest := time.Until(until); rest <= each || rest > lifecycle.HandoverDeadline {
+		t.Fatalf("after its last word the host has %v, want the whole time", rest)
+	}
+	passes(each)
+	if expired(r.silent(s, grants)) {
+		t.Fatal("cut off before the time was over")
+	}
+	passes(lifecycle.HandoverDeadline - each)
+	if !expired(r.silent(s, grants)) {
+		t.Fatal("a host that says nothing more is not cut off")
+	}
+	// Another process does not know what the host did last, and counts anew.
+	if fresh := reconciler(); expired(fresh.silent(s, grants)) {
+		t.Fatal("cut off by a process that has just started")
 	}
 }
 

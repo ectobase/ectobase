@@ -47,7 +47,7 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", volumeprovider.DefaultResyncInterval, "How often the endpoint is checked and the pool reported.")
 	fs.DurationVar(&c.options.GrantRefreshInterval, "grant-refresh-interval", volumeprovider.DefaultGrantRefreshInterval, "How often a cell rechecks a healthy active grant at the backend, plus up to 20 percent jitter.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", volumeprovider.DefaultCallTimeout, "How long one ERI call may take.")
-	fs.DurationVar(&c.options.HandoverDeadline, "handover-deadline", volumeprovider.DefaultHandoverDeadline, "How long a live migration's target waits for the source's host to let go of a volume before the source is fenced.")
+	fs.DurationVar(&c.options.HandoverDeadline, "handover-deadline", volumeprovider.DefaultHandoverDeadline, "How long the source's host of a live migration may take to let go of the next volume of the VM before the source is fenced.")
 	// On by default: one volumeprovider is active per pool.
 	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election, in central and in each cell, so one volumeprovider per pool is active.")
 	fs.StringVar(&c.options.LeaderElectionNamespace, "leader-election-namespace", volumeprovider.DefaultLeaderElectionNamespace, "Namespace of the leader-election Lease in central.")

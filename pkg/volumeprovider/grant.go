@@ -596,6 +596,9 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &runtimev1alpha1.VolumeAttachment{}, index.Host.Name, index.Host.Of); err != nil {
 			return fmt.Errorf("indexing the attachments by their host: %w", err)
 		}
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &runtimev1alpha1.VolumeAttachment{}, index.InstanceName.Name, index.InstanceName.Of); err != nil {
+			return fmt.Errorf("indexing the attachments by their instance: %w", err)
+		}
 		return ctrl.NewControllerManagedBy(mgr).
 			Named("volumeprovider-grant").
 			For(&runtimev1alpha1.VolumeAttachment{}).

@@ -33,46 +33,64 @@ import (
 // RELEASE_REQUIRED while the source is still a holder. The source's host lets
 // go by itself, and its statement comes with the source's grant.
 //
-// Only here does the library fence without being told to. The guest stands
-// still, so it does not wait for longer than the deadline. That bounds the
-// downtime and nothing else: what keeps the source from writing is its release
+// Only here does the library fence without being told to. The guest stands still, so a
+// source whose host is silent is cut off. The deadline counts from the last disk of the VM
+// that this host let go of: one that works through a long list is not silent. It decides when
+// a source is fenced and nothing else: what keeps the source from writing is its release
 // or the Fence. A move without a running guest waits (release).
 
-// handovers remembers when each target was first found waiting for its source.
-// A restart forgets it, and the deadline starts again: the pause may then be
-// longer than the deadline.
+// handovers remembers how far the sources are whose targets wait, by the namespace and name of
+// the source's instance. A restart forgets it, and the deadline starts again: the pause may
+// then be longer.
 //
 // A source in another cell is not this library's to end: it may still go on there.
 // The target asks again until that cell let go, or until central decides.
 type handovers struct {
-	mu    sync.Mutex
-	since map[types.UID]time.Time
-	now   func() time.Time // time.Now, but for tests
+	mu      sync.Mutex
+	sources map[client.ObjectKey]*lettingGo
+	now     func() time.Time // time.Now, but for tests
 }
 
-// left is how much of deadline target has, from the first call for it on.
-func (h *handovers) left(target types.UID, deadline time.Duration) time.Duration {
+// lettingGo is how far the host of a live migration's source is.
+type lettingGo struct {
+	since  time.Time          // when a target first waited for it, or it was last seen to have let go of a disk
+	held   int                // the disks that it has not let go of
+	behind map[types.UID]bool // the targets that wait
+}
+
+// left is how much of deadline the source has, whose host has not let go of held disks, one
+// of them target's.
+func (h *handovers) left(source client.ObjectKey, held int, target types.UID, deadline time.Duration) time.Duration {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := time.Now
 	if h.now != nil {
 		now = h.now
 	}
-	if h.since == nil {
-		h.since = map[types.UID]time.Time{}
+	s := h.sources[source]
+	if s == nil {
+		if h.sources == nil {
+			h.sources = map[client.ObjectKey]*lettingGo{}
+		}
+		s = &lettingGo{since: now(), held: held, behind: map[types.UID]bool{}}
+		h.sources[source] = s
 	}
-	first, ok := h.since[target]
-	if !ok {
-		first = now()
-		h.since[target] = first
+	if held < s.held {
+		s.since, s.held = now(), held
 	}
-	return deadline - now().Sub(first)
+	s.behind[target] = true
+	return deadline - now().Sub(s.since)
 }
 
+// forget: target waits no more. What its source did counts on for the others behind it.
 func (h *handovers) forget(target types.UID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.since, target)
+	for key, s := range h.sources {
+		if delete(s.behind, target); len(s.behind) == 0 {
+			delete(h.sources, key)
+		}
+	}
 }
 
 // waitingForRelease is the end of a pass over a target whose source did not let
@@ -108,16 +126,20 @@ func releaseUnsure(err error) bool {
 }
 
 // handOver promotes va, and ends the holders before it if the backend asks for
-// that: by their hosts' statements, or by a Fence if one says UNSURE or is
-// missing at the deadline. A holder without a grant ends only by the Fence.
+// that: by their hosts' statements, or by a Fence. That comes if one says UNSURE, or is
+// missing while the host has let go of no disk of the VM for the whole deadline. A holder
+// without a grant ends only by the Fence.
 func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, promote func() (*volumeruntimev1alpha1.PromoteResponse, error)) (*volumeruntimev1alpha1.PromoteResponse, error) {
 	resp, err := promote()
 	switch {
 	case releaseMissing(err) && otherCell(va) != "":
 		return nil, &waitingForRelease{cause: err, left: otherCellRetry}
 	case releaseMissing(err):
-		left := r.handovers.left(va.UID, r.handoverDeadline)
-		if err = r.endEarlier(ctx, va); err == nil {
+		earlier, left, lookErr := r.timeLeft(ctx, va)
+		if lookErr != nil {
+			return nil, lookErr
+		}
+		if err = r.endEarlier(ctx, earlier); err == nil {
 			resp, err = promote()
 		}
 		switch {
@@ -143,13 +165,34 @@ func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.Volu
 	return promote()
 }
 
-// endEarlier releases the holders of va's volume from before va, by their
-// grants. An error is the first refusal, an UNSURE one before others.
-func (r *grantReconciler) endEarlier(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
-	earlier, err := r.earlierGrants(ctx, va)
-	if err != nil {
-		return err
+// timeLeft is how much longer va waits for the host of its source, which counts from the last
+// disk of the VM that this host let go of. That may be a disk of another provider: this one
+// sees that only when it looks, which is later and never earlier. A holder that is no source
+// has the deadline for itself. earlier are the grants of the volume from before va.
+func (r *grantReconciler) timeLeft(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (earlier []*runtimev1alpha1.VolumeAttachment, left time.Duration, err error) {
+	if earlier, err = r.earlierGrants(ctx, va); err != nil {
+		return nil, 0, err
 	}
+	source := sourceAmong(earlier, va)
+	if source == nil {
+		return earlier, r.handovers.left(client.ObjectKeyFromObject(va), 1, va.UID, r.handoverDeadline), nil
+	}
+	disks := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, disks, client.InNamespace(va.Namespace), index.InstanceName.Is(source.Spec.InstanceName)); err != nil {
+		return nil, 0, fmt.Errorf("listing the disks of the source: %w", err)
+	}
+	held := 0
+	for i := range disks.Items {
+		if b := disks.Items[i].Status.HostBinding; b != nil && disks.Items[i].Annotations[runtimev1alpha1.ReleaseStatementKey(b.Revision)] == "" {
+			held++
+		}
+	}
+	return earlier, r.handovers.left(client.ObjectKey{Namespace: va.Namespace, Name: source.Spec.InstanceName}, held, va.UID, r.handoverDeadline), nil
+}
+
+// endEarlier releases earlier, the holders of a volume from before a target, by their
+// grants. An error is the first refusal, an UNSURE one before others.
+func (r *grantReconciler) endEarlier(ctx context.Context, earlier []*runtimev1alpha1.VolumeAttachment) error {
 	var refused error
 	for _, g := range earlier {
 		req, err := UnpublishRequest(g)
@@ -209,20 +252,30 @@ func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.Volum
 	if err != nil {
 		return nil, nil, err
 	}
-	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
-	for _, g := range earlier {
-		if g.Labels[runtimev1alpha1.LabelMachineUID] == machine && g.Spec.Mode == runtimev1alpha1.GrantModeActive &&
-			g.Status.HostBinding != nil && (source == nil || g.Spec.Epoch > source.Spec.Epoch) {
-			source = g
-		}
-	}
-	if machine == "" || source == nil {
+	if source = sourceAmong(earlier, va); source == nil {
 		return unknown, nil, nil
 	}
 	if id, _, epoch, err := grantIDs(source); prev == nil || err != nil || id != prev.GetAttachmentId() || epoch != prev.GetEpoch() {
 		return unknown, nil, nil //nolint:nilerr // a grant without its ids is no publication that the backend could name
 	}
 	return endedBy(prev), source, nil
+}
+
+// sourceAmong is the source of the live migration to va among earlier, the grants of its
+// volume from before it (see endedAs), nil if none of them is.
+func sourceAmong(earlier []*runtimev1alpha1.VolumeAttachment, va *runtimev1alpha1.VolumeAttachment) *runtimev1alpha1.VolumeAttachment {
+	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
+	if machine == "" {
+		return nil
+	}
+	var source *runtimev1alpha1.VolumeAttachment
+	for _, g := range earlier {
+		if g.Labels[runtimev1alpha1.LabelMachineUID] == machine && g.Spec.Mode == runtimev1alpha1.GrantModeActive &&
+			g.Status.HostBinding != nil && (source == nil || g.Spec.Epoch > source.Spec.Epoch) {
+			source = g
+		}
+	}
+	return source
 }
 
 // showCutOff says on source, the grant of a live migration's source that a Fence ended,

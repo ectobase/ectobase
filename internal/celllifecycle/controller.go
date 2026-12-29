@@ -105,6 +105,9 @@ type Reconciler struct {
 	// stopping are the VMs that a host was told to stop and has not yet, by the
 	// name of the assignment, which is all that is known of one that is gone (see stopsBy).
 	stopping map[types.NamespacedName]stopping
+	// leaving is how far the hosts are whose guests left the cell, by the name of the
+	// assignment too (see lastLetGo).
+	leaving map[types.NamespacedName]leaving
 	// central times the renewals of the cell agent's Lease by the local clock.
 	central liveness.Observer
 }
@@ -242,6 +245,7 @@ func (r *Reconciler) step(ctx context.Context, s *state) (outcome, error) {
 	case s.asg == nil: // only something to clear away
 		r.mu.Lock()
 		delete(r.lives, s.key)
+		delete(r.leaving, s.key)
 		r.mu.Unlock()
 	case s.ending():
 		r.asksNoMore(s)

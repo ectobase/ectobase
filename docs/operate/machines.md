@@ -401,9 +401,10 @@ Special cases:
 - **A volume that was detached from a VM that runs on** stays with that VM until its next start
   ([Volumes](volumes.md#a-volume-that-its-last-host-did-not-let-go-of)).
 - **A live migration does not wait 10 minutes for a silent host**, as its guest stands still. The
-  volume provider cuts the old host off from the volume after `--handover-deadline` (5 seconds;
-  [Release statements](certificates.md#release-statements)). In a move to another cell, the cell that
-  the Machine leaves does that after 5 seconds. For an interface the host has the 10 minutes. The old
+  volume provider cuts the old host off once it has let go of no volume of the VM for
+  `--handover-deadline` (5 seconds; [Release statements](certificates.md#release-statements)). A host
+  that lets go of many volumes one after the other is not silent. In a move to another cell, the cell
+  that the Machine leaves does the same after 5 seconds. For an interface the host has the 10 minutes. The old
   grant in the cell shows `Ready=False/ReleaseUnsure` and stays until its host lets go. Until then a
   drain of that host does not end: look at its volume plugin, or restart the host.
 - **The last epoch of a cell's range.** A cell has 1000 epochs for a Machine, and cannot cut off the

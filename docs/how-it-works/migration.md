@@ -119,8 +119,8 @@ Live, central prepares the move and the two cells carry it out, so it ends also 
    when the new host asks to write. It does so only once the old host let go or was cut off. This moment decides: from
    then on the Machine is the other cell's.
 
-The new host waits for the old one's word about the disks. If that does not come within 5 seconds, the old cell cuts the
-old run off, as the guest stands still meanwhile.
+The new host waits for the old one's word about the disks. If 5 seconds pass in which the old
+host lets go of no disk, the old cell cuts the old run off, as the guest stands still meanwhile.
 
 **If the two cells cannot settle it, central does.** That is the case if a cell or a host is lost after the guest was
 sent, or if the other cell says that it has no guest. For a lost cell an operator first has to confirm that nothing of

@@ -250,7 +250,7 @@ If that state is lost while the host runs, it serves nothing until the host rest
 ([A plugin that lost its state](volumes.md#a-plugin-that-lost-its-state)).
 
 **In a live migration** the guest is paused while the target waits, so there is a limit. If the source's host
-has not let go of a volume within `--handover-deadline` of the volume provider (5 seconds), or says that
+lets go of no volume of the VM for `--handover-deadline` of the volume provider (5 seconds), or says of one that
 writes may be missing, the provider fences the source's epochs and then connects the target. The guest's
 memory is dropped, and the VM starts from its volumes at the target. The target is never connected before
 the source is released or fenced. A provider that restarts in that time starts the deadline again, so the

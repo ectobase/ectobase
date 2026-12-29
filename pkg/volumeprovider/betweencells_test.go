@@ -64,6 +64,7 @@ func newBetweenCells(t *testing.T) *betweenCells {
 	b := &betweenCells{t: t, backend: fake.NewVolumeRuntime(), cells: map[string]*grantReconciler{},
 		Client: crfake.NewClientBuilder().WithScheme(scheme).WithObjects(vol, class, pool).
 			WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.VolumeUID.Name, index.VolumeUID.Of).
+			WithIndex(&runtimev1alpha1.VolumeAttachment{}, index.InstanceName.Name, index.InstanceName.Of).
 			WithStatusSubresource(&runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.Fence{}).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
