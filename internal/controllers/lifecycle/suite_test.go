@@ -93,6 +93,7 @@ var _ = BeforeSuite(func() {
 	for name, modes := range map[string][]computev1alpha1.MigrationMode{
 		"small":   {computev1alpha1.MigrationModeLive, computev1alpha1.MigrationModeOffline},
 		"offline": {computev1alpha1.MigrationModeOffline},
+		"live":    {computev1alpha1.MigrationModeLive},
 		"pinned":  {},
 	} {
 		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{

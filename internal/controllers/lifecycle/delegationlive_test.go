@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,9 @@ func above(m *computev1alpha1.Machine, assignment string) func() string {
 var _ = Describe("the live migration of a delegated Machine to another cell", func() {
 	const (
 		poolEnforcer = runtimev1alpha1.VolumePoolEnforcerPrefix + "dpool"
-		endpoint     = "fake://web.e1004"
+		// The class of the Machine allows no offline move.
+		liveOnly = "live-only"
+		endpoint = "fake://web.e1004"
 		// Above the assignment an instance holds the place, and the range after it is
 		// prepared for the other cell.
 		held, next = 1 + w + 1, 1 + w + 2
@@ -227,8 +230,12 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}})).To(Succeed())
 		Expect(k8sClient.Status().Apply(ctx, storageac.Volume("web-root", ns.Name).WithStatus(storageac.VolumeStatus().
 			WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
+		class := "small"
+		if slices.Contains(CurrentSpecReport().Labels(), liveOnly) {
+			class = "live"
+		}
 		m = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: computev1alpha1.LocalObjectReference{Name: "web-root"}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
 		}}
@@ -247,6 +254,9 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 	})
 	// The place that is held is in the other cell, whenever the spec gets it.
 	JustBeforeEach(func() {
+		if slices.Contains(CurrentSpecReport().Labels(), liveOnly) {
+			return // no cell has one
+		}
 		name, during, over := key(fmt.Sprintf("web.e%d", held)), make(chan struct{}), make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
@@ -301,6 +311,56 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		}).WithTimeout(time.Second).Should(Succeed(), "the word that the guest left does not say that it arrived")
 		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
 		runsInTheOtherCell()
+	})
+
+	It("goes on to look for a place if it may move live only, until a cell has one or nothing asks", Label(liveOnly), func() {
+		asks = true
+		theSource(nil)
+
+		// Nobody has a place for longer than an attempt may take.
+		var st *computev1alpha1.MachineMigrationStatus
+		target := held
+		Eventually(func(g Gomega) {
+			_, st = migrationOf(g, m)
+			g.Expect(st).NotTo(BeNil())
+			if computev1alpha1.MigrationActive(st) {
+				target = st.TargetEpoch
+				if a := (&runtimev1alpha1.MachineInstance{}); k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", target)), a) == nil && a.DeletionTimestamp.IsZero() {
+					noRoom(m, target, "full")
+				}
+			}
+			g.Expect(st.TargetTimedOut).To(BeTrue())
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).WithTimeout(4 * prepareTimeout).Should(Succeed())
+		ended := st.EndTime.Time
+
+		By("another cell getting a host that can take the guest")
+		var again *computev1alpha1.MachineMigrationStatus
+		Eventually(func(g Gomega) {
+			var c *metav1.Condition
+			c, again = migrationOf(g, m)
+			g.Expect(computev1alpha1.MigrationActive(again)).To(BeTrue(), "it looks no more: %+v", c)
+		}).WithTimeout(3 * prepareTimeout).Should(Succeed())
+		Expect(again.Mode).To(Equal(computev1alpha1.MigrationModeLive))
+		Expect(again.TargetEpoch).To(BeNumerically(">", target))
+		Expect(again.StartTime.Sub(ended)).To(BeNumerically(">=", prepareTimeout), "it looks less often from then on")
+		place(fmt.Sprintf("web.e%d", again.TargetEpoch))
+		placeOn(fmt.Sprintf("web.e%d", again.TargetEpoch), to)
+		active(again.TargetEpoch + 1)
+
+		By("the drain ending")
+		asks = false
+		theSource(nil)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+		nothingOf(again.TargetEpoch + 1)
+		atRest := func(g Gomega) {
+			_, st := migrationOf(g, m)
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+			g.Expect(st.Unplaced).To(BeNil())
+			epochIs(1)(g)
+		}
+		Eventually(atRest).Should(Succeed())
+		Consistently(atRest).WithTimeout(prepareTimeout + retryDelay).Should(Succeed())
 	})
 
 	It("rolls back if the other cell is not ready in time, and moves offline the next time", func() {

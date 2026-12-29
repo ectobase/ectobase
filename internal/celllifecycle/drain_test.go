@@ -846,3 +846,63 @@ func TestALiveMoveBeginsWithWhatTheGuestHas(t *testing.T) {
 		})
 	}
 }
+
+// TestAfterATargetThatWasNotReady: no host got ready to receive the guest in time. The Machine
+// moves offline then, if it may. Else it looks for a host that takes the guest again, and nobody
+// has to tell it to.
+func TestAfterATargetThatWasNotReady(t *testing.T) {
+	racked := func(name string) *runtimev1alpha1.Host {
+		h := hostNamed(name, false)
+		h.Labels = map[string]string{runtimev1alpha1.LabelMigrationGroup: "rack", runtimev1alpha1.LabelLiveMigration: "true"}
+		return h
+	}
+	for name, tt := range map[string]struct {
+		modes []runtimev1alpha1.MigrationMode
+		live  bool
+	}{
+		"it may move offline":   {modes: []runtimev1alpha1.MigrationMode{"Live", "Offline"}},
+		"it may move only live": {modes: []runtimev1alpha1.MigrationMode{"Live"}, live: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b, x, to := assignment(6), base(), drained(), holds("g", 0)
+			b.Status.LiveMigration = true
+			x.Spec.Class.Migration = &runtimev1alpha1.InstanceClassMigration{Modes: tt.modes}
+			to.Spec.Role, to.Spec.Migration = runtimev1alpha1.RoleMigrationTarget, &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
+			a.Status.Execution.LastEpoch = 7
+			a.Status.Execution.Migration = &runtimev1alpha1.ExecutionMigrationStatus{AttemptID: "a1",
+				StartedAt: metav1.NewTime(time.Now().Add(-lifecycle.DefaultMigrationPrepareTimeout))}
+			r := reconciler(a, b, readyGrant(6), x, to, racked("h"), racked("g"))
+			var res ctrl.Result
+			passes := func() {
+				for range 8 {
+					a, res = pass(t, r)
+				}
+			}
+			passes()
+			if tt.live {
+				if asks := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested); said(a) != runtimev1alpha1.ReasonNoPlaceInCell || asks == nil {
+					t.Errorf("central is not asked for a place: %+v", a.Status.Conditions)
+				}
+				if d := lifecycle.DefaultMigrationPrepareTimeout; res.RequeueAfter <= d-10*time.Second || res.RequeueAfter > d {
+					t.Errorf("again in %v, want about %v", res.RequeueAfter, d)
+				}
+				for uid, w := range r.asking { // that time is over
+					w.gaveUp = time.Now().Add(-lifecycle.DefaultMigrationPrepareTimeout)
+					r.asking[uid] = w
+				}
+				passes()
+			}
+			s := readStateOf(t, r)
+			if s.record().Migration != nil {
+				t.Fatalf("the attempt goes on: %+v", s.record().Migration)
+			}
+			next := s.target()
+			if next == nil || next.UID == to.UID {
+				t.Fatalf("it looks for no host: %+v, says %+v", next, s.said())
+			}
+			if receives(next) != tt.live {
+				t.Errorf("the next target %+v, want one that receives the guest: %t", next.Spec, tt.live)
+			}
+		})
+	}
+}
