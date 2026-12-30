@@ -134,9 +134,13 @@ You may not be allowed to read the cells. Then ask your operator for the labels 
 ectoctl console web
 ```
 
-This connects your terminal with the serial console of the VM. ctrl-] leaves it. Every other key goes to the
-guest, Ctrl-C too. You need the rights `get` and `create` on `machines/console`, and your operator has to
-[switch consoles on](../operate/hosts.md#consoles).
+This connects your terminal with the serial console of the VM. Press **Ctrl-]** to leave. Every other key goes
+to the guest, including Ctrl-C and Ctrl-D. You need the rights `get` and `create` on `machines/console`, and
+your operator has to [switch consoles on](../operate/hosts.md#consoles).
+
+On an empty line, **Ctrl-D** can log you out of the guest shell. The serial console can stay open. Use the
+next prompt if one appears. If the console stays quiet, press Enter, or press Ctrl-] and run `ectoctl console web`
+again. When the server closes the session normally, `ectoctl` returns you to your local shell.
 
 - **The VM moves, or its host is lost**: the session goes on at the new place, and `ectoctl` says so. While the VM
   runs nowhere, `ectoctl` waits. What you type in that time is lost.

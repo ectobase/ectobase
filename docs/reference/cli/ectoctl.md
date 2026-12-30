@@ -138,7 +138,7 @@ ectoctl move web --to cell-b --live
 
 ## `ectoctl console` { #console }
 
-Console connects your terminal with the serial console of a VM, wherever it runs. ctrl-\] leaves it. Every other key goes to the guest, &#94;C too.
+Console connects your terminal with the serial console of a VM, wherever it runs. ctrl-\] leaves it. Every other key goes to the guest, &#94;C and &#94;D too. On an empty line &#94;D can end the guest shell. If no prompt comes back, press Enter, or leave with ctrl-\] and connect again. When the server closes the session normally, ectoctl exits.
 
 The session goes on at the new place when the VM moves, and waits while the VM runs nowhere. What you type meanwhile is lost. A VM has one console: if somebody else opens it, your session ends, and is not opened again.
 

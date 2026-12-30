@@ -86,8 +86,14 @@ func TestConsole(t *testing.T) {
 	atTheCell := w.console("cell-2", "web")
 	atTheCell.shows("three")
 	c.ends(1, "the console of web is closed")
+	atTheCell.shows("\x04") // ctrl-D reaches the guest
 	atTheCell.types("\x1d")
 	atTheCell.ends(0, "left the console of web")
+
+	again := w.console("cell-2", "web")
+	again.shows("four")
+	again.types("\x1d")
+	again.ends(0, "left the console of web")
 	w.console("cell-1", "web").ends(1, "this cell has no VM web")
 	w.console("tenant", "nothing").ends(1, "there is no Machine nothing")
 }

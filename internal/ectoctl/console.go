@@ -42,7 +42,9 @@ func (a *app) consoleCommand() *cobra.Command {
 		Use:   "console VM [-- COMMAND]",
 		Short: "Open the serial console of a VM",
 		Long: `Console connects your terminal with the serial console of a VM, wherever it runs. ctrl-]
-leaves it. Every other key goes to the guest, ^C too.
+leaves it. Every other key goes to the guest, ^C and ^D too. On an empty line ^D can
+end the guest shell. If no prompt comes back, press Enter, or leave with ctrl-] and
+connect again. When the server closes the session normally, ectoctl exits.
 
 The session goes on at the new place when the VM moves, and waits while the VM runs
 nowhere. What you type meanwhile is lost. A VM has one console: if somebody else opens
@@ -265,6 +267,10 @@ func (c *consoles) interactive(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return errInterrupted
 		}
+		if err == nil {
+			c.note("the console of %s is closed", c.vm)
+			return nil
+		}
 		why, again := c.waits(err)
 		if !again {
 			c.note("the console of %s is closed", c.vm)
@@ -334,6 +340,9 @@ func (c *consoles) session(conn *console.Conn, k *keyboard, ctx context.Context)
 	close(over)
 	k.connect(nil, nil)
 	conn.Close(nil)
+	if errors.Is(err, console.ErrNormalClose) {
+		return nil
+	}
 	if errors.Is(err, io.EOF) {
 		err = console.Ended(runtimev1alpha1.ConsoleUnreachable, "the server closed the session")
 	}

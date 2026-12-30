@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gorilla/websocket"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 
@@ -308,6 +309,23 @@ func TestReadBroken(t *testing.T) {
 	a.Close(nil)
 	if _, err := d.Read(); !errors.Is(err, io.EOF) {
 		t.Errorf("the other side left, and Read said %v", err)
+	}
+}
+
+// A peer going away or leaving the status out may have interrupted a
+// session that the client should open again.
+func TestCloseStatus(t *testing.T) {
+	for _, code := range []int{websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived} {
+		d, a := pair(t)
+		frame := websocket.FormatCloseMessage(code, "")
+		if err := a.ws.WriteControl(websocket.CloseMessage, frame, time.Now().Add(lastWords)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := d.Read()
+		if !errors.Is(err, io.EOF) || errors.Is(err, ErrNormalClose) != (code == websocket.CloseNormalClosure) {
+			t.Errorf("close status %d gave %v", code, err)
+		}
+		_, _ = a.Read() // the peer's answer
 	}
 }
 

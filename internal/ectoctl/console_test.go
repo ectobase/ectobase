@@ -137,6 +137,13 @@ func start(t *testing.T, cell bool, answers []answer, args ...string) *api {
 	return a
 }
 
+func (a *api) wantOneSession() {
+	a.t.Helper()
+	if got := a.requests(); len(got) != 1 {
+		a.t.Errorf("want one console session, got requests %q", got)
+	}
+}
+
 func (a *api) keys(s string) {
 	a.t.Helper()
 	if _, err := a.in.Write([]byte(s)); err != nil {
@@ -213,6 +220,58 @@ func TestConsoleKeys(t *testing.T) {
 	}
 	if got := a.requests(); !slices.Equal(got, []string{"compute.ectobase.dev/v1alpha1/namespaces/shop/machines/web/console"}) {
 		t.Errorf("requests %q", got)
+	}
+}
+
+// A normal end from the server returns control to the local terminal,
+// whether or not the user sends ctrl-D.
+func TestConsoleClosed(t *testing.T) {
+	for name, until := range map[string]string{"after logout": "\x04", "on open": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			a := start(t, false, []answer{echo("prompt", until, nil)}, "web")
+			t.Cleanup(func() { _ = a.in.Close() })
+			want := "prompt\n"
+			if until != "\n" {
+				a.out.has(t, want)
+				a.keys(until)
+				want += until
+			}
+			a.ended(0, "the console of web is closed")
+			if got := a.out.String(); got != want {
+				t.Errorf("guest output %q, want %q", got, want)
+			}
+			a.wantOneSession()
+		})
+	}
+}
+
+// A shell can exit without closing the serial console. A new shell can
+// take input on the same connection. Even with no shell, ctrl-] works.
+func TestConsoleLogout(t *testing.T) {
+	for _, prompt := range []string{"login: ", ""} {
+		a := start(t, false, []answer{{serve: func(c *console.Conn) {
+			for {
+				b, err := c.Read()
+				if err != nil {
+					return
+				}
+				if string(b) == "\x04" {
+					_ = c.Write([]byte("logout\r\n" + prompt))
+				} else if err := c.Write(b); err != nil {
+					return
+				}
+			}
+		}}}, "web")
+		a.out.has(t, "\n")
+		a.keys("\x04")
+		a.out.has(t, "logout\r\n"+prompt)
+		if prompt != "" {
+			a.keys("root\r")
+			a.out.has(t, "login: root\r")
+		}
+		a.keys("\x1d")
+		a.ended(0, "left the console of web")
+		a.wantOneSession()
 	}
 }
 
@@ -391,6 +450,30 @@ func TestConsoleCommandIsTypedOnce(t *testing.T) {
 	a.ended(255, "the outcome of the command is unknown", "the connection broke", "half of it")
 	if len(s.typed) != 1 || len(a.requests()) != 1 {
 		t.Errorf("typed %q in %d sessions", s.typed, len(a.requests()))
+	}
+}
+
+// A normal close after the command reaches the guest says nothing about
+// the result. A status that arrives before the close still counts.
+func TestConsoleCommandClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply string
+		want  int
+	}{
+		"no result":   {"", 255},
+		"with result": {" rc=7\r\n", 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &shell{command: func(c *console.Conn, nonce string) bool {
+				if tc.reply != "" {
+					_ = c.Write([]byte("ECTOE" + nonce + tc.reply))
+				}
+				return false
+			}}
+			a := start(t, false, []answer{{serve: s.serve}}, "web", "--", "reboot")
+			a.ended(tc.want)
+			a.wantOneSession()
+		})
 	}
 }
 

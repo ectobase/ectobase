@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,11 +51,15 @@ var (
 	silence   = 30 * time.Second
 )
 
+// ErrNormalClose is the EOF from a peer that explicitly ends the session
+// normally, as opposed to going away or giving no status.
+var ErrNormalClose = fmt.Errorf("normal console close: %w", io.EOF)
+
 // Side is one side of a session: a web socket, or the machine runtime. One goroutine reads it
 // and one writes it, and Close ends both.
 type Side interface {
-	// Read returns the next bytes. The error is io.EOF once the other side left, or else an
-	// *End.
+	// Read returns the next bytes. When the other side leaves, errors.Is(err, io.EOF)
+	// is true. Other errors are of type *End.
 	Read() ([]byte, error)
 	// Write blocks while the other side does not read. Its error says no reason: Read does.
 	Write([]byte) error
@@ -162,7 +167,9 @@ func (c *Conn) Read() ([]byte, error) {
 		}
 		if closed := (*websocket.CloseError)(nil); errors.As(err, &closed) {
 			switch closed.Code {
-			case websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived:
+			case websocket.CloseNormalClosure:
+				return nil, ErrNormalClose
+			case websocket.CloseGoingAway, websocket.CloseNoStatusReceived:
 				return nil, io.EOF
 			case runtimev1alpha1.ConsoleCloseCode:
 				reason, message, _ := strings.Cut(closed.Text, ": ")
