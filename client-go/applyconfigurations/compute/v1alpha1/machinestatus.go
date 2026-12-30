@@ -48,6 +48,9 @@ type MachineStatusApplyConfiguration struct {
 	// Volumes are the disks of the VM, as its host reported them last: each of
 	// spec.volumes, and those that were removed there and that its host still has.
 	Volumes []MachineVolumeStatusApplyConfiguration `json:"volumes,omitempty"`
+	// GuestActivationPending is the host's last hint about a guest driver.
+	// An absent report says nothing about the guest.
+	GuestActivationPending *MachineGuestActivationApplyConfiguration `json:"guestActivationPending,omitempty"`
 	// Conditions say what the Machine waits for, and what central does with it.
 	// VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule.
 	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested,
@@ -152,6 +155,14 @@ func (b *MachineStatusApplyConfiguration) WithVolumes(values ...*MachineVolumeSt
 		}
 		b.Volumes = append(b.Volumes, *values[i])
 	}
+	return b
+}
+
+// WithGuestActivationPending sets the GuestActivationPending field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the GuestActivationPending field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithGuestActivationPending(value *MachineGuestActivationApplyConfiguration) *MachineStatusApplyConfiguration {
+	b.GuestActivationPending = value
 	return b
 }
 

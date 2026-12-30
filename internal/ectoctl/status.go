@@ -22,6 +22,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/guestactivation"
 )
 
 // central is the name that status.responsible has for central.
@@ -185,7 +186,36 @@ func (t *target) report(ctx context.Context, name string) (*report, error) {
 	if err := t.cell(ctx, r); err != nil {
 		return nil, err
 	}
+	r.guestDevices(m)
 	return r, nil
+}
+
+func (r *report) guestDevices(m *computev1alpha1.Machine) {
+	p := m.Status.GuestActivationPending
+	if p == nil || r.OldSince != nil || m.Status.State != computev1alpha1.MachineStateRunning ||
+		p.ObservedGeneration != m.Generation || !guestactivation.OwnsExecution(m, p.ExecutionEpoch) ||
+		!guestactivation.Fresh(p.ObservedAt.Time, time.Now()) {
+		return
+	}
+	var devices []string
+	for _, name := range p.Volumes {
+		if !slices.ContainsFunc(r.Disks, func(d disk) bool { return d.Name == name && d.Volume != "" && d.Attached }) {
+			return
+		}
+		devices = append(devices, "disk "+name)
+	}
+	for _, name := range p.Interfaces {
+		if !slices.ContainsFunc(r.Networks, func(n networkLink) bool { return n.Name == name }) {
+			return
+		}
+		devices = append(devices, "interface "+name)
+	}
+	if len(devices) == 0 {
+		return
+	}
+	r.Notes = append(r.Notes, finding{Object: machine + " " + m.Name, Reason: "GuestActivationNotObserved",
+		Means: "the host has yet to see the guest driver activate " + strings.Join(devices, ", "),
+		Do:    "check inside the guest. If a device is missing, scan for it there. If needed, plan a restart of the VM."})
 }
 
 // machine takes over what m's conditions say.

@@ -46,6 +46,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineClassList{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineClassList(ref),
 		v1alpha1.MachineClassMigration{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineClassMigration(ref),
 		v1alpha1.MachineClassSpec{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref),
+		v1alpha1.MachineGuestActivation{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineGuestActivation(ref),
 		v1alpha1.MachineInterface{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineList(ref),
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
@@ -110,6 +111,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.ForeignMachine{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_ForeignMachine(ref),
 		runtimev1alpha1.ForeignUsage{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ForeignUsage(ref),
 		runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_GrantAssignmentReference(ref),
+		runtimev1alpha1.GuestDevice{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_GuestDevice(ref),
 		runtimev1alpha1.Host{}.OpenAPIModelName():                          schema_ectobase_api_runtime_v1alpha1_Host(ref),
 		runtimev1alpha1.HostAllocation{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostAllocation(ref),
 		runtimev1alpha1.HostAllocationList{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationList(ref),
@@ -130,6 +132,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_InstanceClassMigration(ref),
 		runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_InstanceDelegationStatus(ref),
 		runtimev1alpha1.InstanceExecution{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref),
+		runtimev1alpha1.InstanceGuestActivation{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceGuestActivation(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
 		runtimev1alpha1.InstanceMigration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref),
 		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
@@ -1491,6 +1494,82 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineGuestActivation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineGuestActivation names devices plugged into a running VM for which its host has seen no guest driver activation. The guest might already use them. This is advice only. It never changes whether the VM has the disk.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the generation of the Machine.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"executionEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ExecutionEpoch is the execution the guest ran in.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"observedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedAt is when the host made the observation. It is stale after five minutes, or when the generation or the execution changes.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"volumes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Volumes are the names of disks in spec.volumes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Interfaces are the names of cards in spec.interfaces.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"observedGeneration", "executionEpoch", "observedAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1984,6 +2063,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 					},
+					"guestActivationPending": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GuestActivationPending is the host's last hint about a guest driver. An absent report says nothing about the guest.",
+							Ref:         ref(v1alpha1.MachineGuestActivation{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2009,7 +2094,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineReschedule{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), v1alpha1.MachineVolumeStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineGuestActivation{}.OpenAPIModelName(), v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineReschedule{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), v1alpha1.MachineVolumeStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -4536,6 +4621,44 @@ func schema_ectobase_api_runtime_v1alpha1_GrantAssignmentReference(ref common.Re
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_GuestDevice(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GuestDevice names a single attachment in an execution. The same device name can come back with a different grant, or at a later epoch.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the name of the disk or interface in the Machine.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"grantUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GrantUID is the UID of the assignment's grant in central.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the epoch of the execution's grant.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"name", "grantUID", "epoch"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_Host(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5727,6 +5850,80 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_InstanceGuestActivation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceGuestActivation names hot-plugged devices for which the runtime has seen no activation. The host writes it on an execution. The cell reports it on the assignment. Neither waits for the guest.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the generation of this instance.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"executionEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ExecutionEpoch is the execution that has the devices.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"observedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedAt is when the host made the observation. It is stale after five minutes, or when the generation or the execution changes.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"volumes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Volumes are the disk attachments.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.GuestDevice{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Interfaces are the network attachments.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.GuestDevice{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"observedGeneration", "executionEpoch", "observedAt"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.GuestDevice{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -6465,6 +6662,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 					},
+					"guestActivationPending": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GuestActivationPending reports a guest driver that may have missed a device. It says nothing about readiness or the right to remove it.",
+							Ref:         ref(runtimev1alpha1.InstanceGuestActivation{}.OpenAPIModelName()),
+						},
+					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Migration is what the host reports of a live migration.",
@@ -6572,7 +6775,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolumeStatus{}.OpenAPIModelName(), runtimev1alpha1.Responsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceGuestActivation{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolumeStatus{}.OpenAPIModelName(), runtimev1alpha1.Responsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

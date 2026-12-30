@@ -121,6 +121,34 @@ type InstanceVolumeStatus struct {
 	Message string
 }
 
+// InstanceGuestActivation names hot-plugged devices for which the runtime
+// has seen no activation. The host writes it on an execution. The cell
+// reports it on the assignment. Neither waits for the guest.
+type InstanceGuestActivation struct {
+	// ObservedGeneration is the generation of this instance.
+	ObservedGeneration int64
+	// ExecutionEpoch is the execution that has the devices.
+	ExecutionEpoch int64
+	// ObservedAt is when the host made the observation. It is stale after
+	// five minutes, or when the generation or the execution changes.
+	ObservedAt metav1.Time
+	// Volumes are the disk attachments.
+	Volumes []GuestDevice
+	// Interfaces are the network attachments.
+	Interfaces []GuestDevice
+}
+
+// GuestDevice names a single attachment in an execution. The same device
+// name can come back with a different grant, or at a later epoch.
+type GuestDevice struct {
+	// Name is the name of the disk or interface in the Machine.
+	Name string
+	// GrantUID is the UID of the assignment's grant in central.
+	GrantUID types.UID
+	// Epoch is the epoch of the execution's grant.
+	Epoch int64
+}
+
 // MachineInstanceStatus is how far the instance is. In the cell the computelet, the host
 // scheduler and the cell controller manager write it. In central most of it is what the
 // agent of the cell reports.
@@ -133,6 +161,9 @@ type MachineInstanceStatus struct {
 	// Volumes are the disks of the VM as its host knows them: those of spec.volumes, and
 	// those that are not there any more and that the host still has. The computelet writes it.
 	Volumes []InstanceVolumeStatus
+	// GuestActivationPending reports a guest driver that may have missed a
+	// device. It says nothing about readiness or the right to remove it.
+	GuestActivationPending *InstanceGuestActivation
 	// Migration is what the host reports of a live migration.
 	Migration *InstanceMigrationStatus
 	// HostCapabilities are, in central, what the host of the instance is capable of:

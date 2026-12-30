@@ -320,6 +320,8 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	var paths []fieldpath.Path
 	if old.Spec.Role == runtimeapi.RoleAssignment {
 		conditions = assignmentConditions
+		want.Status.GuestActivationPending = s.GuestActivationPending
+		paths = append(paths, fieldallow.Path("status", "guestActivationPending"))
 		if c := meta.FindStatusCondition(s.Conditions, runtimev1alpha1.ConditionMigrationRequested); c != nil && c.Reason != runtimev1alpha1.ReasonNoPlaceInCell {
 			return fmt.Errorf("a cell asks for the move of an assignment only with the reason %s", runtimev1alpha1.ReasonNoPlaceInCell)
 		}

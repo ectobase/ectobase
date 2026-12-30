@@ -36,6 +36,7 @@ import (
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/backoff"
+	"github.com/ectobase/ectobase/internal/guestactivation"
 	"github.com/ectobase/ectobase/internal/redact"
 	"github.com/ectobase/ectobase/internal/startqueue"
 )
@@ -369,7 +370,11 @@ func (r *instanceReconciler) reconcileRest(ctx context.Context, inst *runtimev1a
 	if state == runtimev1alpha1.InstanceStateRunning && ready.Status == metav1.ConditionTrue {
 		disks.say(&ready, lacking(machine, volumes))
 	}
-	return ctrl.Result{RequeueAfter: again}, r.setStatusAndVolumes(ctx, inst, state, ready, disks.volumeStatus(inst, vols, machine))
+	var observed *runtimev1alpha1.InstanceGuestActivation
+	if differ == "" && disks.String() == "" {
+		observed = guestActivation(inst, machine, vols, nets, r.clock())
+	}
+	return ctrl.Result{RequeueAfter: again}, r.setStatusAndVolumes(ctx, inst, state, ready, disks.volumeStatus(inst, vols, machine), observed)
 }
 
 // watchTerminated asks central to recover inst once its machine has stayed
@@ -1847,10 +1852,10 @@ func (r *instanceReconciler) setFinalizer(ctx context.Context, obj client.Object
 // (see secrets): it often carries a host's error. The volumes stay as they were
 // reported last, for a pass that ends before it knows them.
 func (r *instanceReconciler) setStatus(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
-	return r.setStatusAndVolumes(ctx, inst, state, ready, inst.Status.Volumes)
+	return r.setStatusAndVolumes(ctx, inst, state, ready, inst.Status.Volumes, nil)
 }
 
-func (r *instanceReconciler) setStatusAndVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition, volumes []runtimev1alpha1.InstanceVolumeStatus) error {
+func (r *instanceReconciler) setStatusAndVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition, volumes []runtimev1alpha1.InstanceVolumeStatus, observed *runtimev1alpha1.InstanceGuestActivation) error {
 	secrets, err := r.secrets(ctx, inst.Namespace, inst.Name)
 	if err != nil {
 		return err
@@ -1860,12 +1865,11 @@ func (r *instanceReconciler) setStatusAndVolumes(ctx context.Context, inst *runt
 		volumes[i].Message = secrets.String(volumes[i].Message)
 	}
 	obj := InstanceStatus(inst, r.host, state, volumes, ready, metav1.Now())
-	if obj == nil {
-		return nil
-	}
-	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+	rv, err := applyutil.InstanceStatus(ctx, r.Status(), FieldManager, inst, obj)
+	if err != nil {
 		return ignoreGone(fmt.Errorf("writing instance status: %w", err))
 	}
+	guestactivation.Publish(ctx, r.Status(), inst, rv, observed)
 	return nil
 }
 

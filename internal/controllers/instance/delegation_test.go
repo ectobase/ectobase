@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -377,6 +378,110 @@ var _ = Describe("a delegated Machine", func() {
 			g.Expect(c.Message).To(ContainSubstring("ended for good"))
 		}).Should(Succeed())
 		shows(m, computev1alpha1.ReasonDelegated, "")
+	})
+
+	It("reports a guest driver separately from whether the VM has the disk", func() {
+		root := newVolume("web-root", f.pool)
+		m := machine()
+		active()
+		cell := f.newCell("working")
+		f.inCell(1, cell)
+		a := active()
+		vol := &runtimev1alpha1.VolumeAttachment{}
+		card := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.root"), vol)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), card)).To(Succeed())
+		owner := func(name string) {
+			Expect(k8sClient.Status().Apply(ctx, computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).
+				WithStatus(computeac.MachineStatus().WithExecutionEpoch(2).
+					WithResponsible(computeac.MachineResponsibility().WithName(name).WithSinceEpoch(2))), client.FieldOwner("test-lifecycle"))).To(Succeed())
+		}
+		owner(cell.Name)
+		now := metav1.Now().Rfc3339Copy()
+		hostGeneration, ready, delivered := "g", metav1.ConditionTrue, metav1.ConditionTrue
+		say := func(p *runtimeac.InstanceGuestActivationApplyConfiguration) {
+			status := runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning).WithHost("host").
+				WithHostRef(runtimeac.HostReference().WithName("host").WithUID("host-uid").WithGeneration(hostGeneration)).
+				WithExecution(runtimeac.InstanceExecution().WithEpoch(2).WithHostRef(runtimeac.HostReference().WithName("host").WithUID("host-uid").WithGeneration("g"))).
+				WithVolumes(runtimeac.InstanceVolumeStatus().WithName("root").WithVolumeUID(root.UID).WithAttached(true).WithEpoch(vol.Spec.Epoch+1)).
+				WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(ready).
+					WithReason(runtimev1alpha1.ReasonReady).WithObservedGeneration(a.Generation).WithLastTransitionTime(now),
+					metav1ac.Condition().WithType(runtimev1alpha1.ConditionDelivered).WithStatus(delivered).
+						WithReason(runtimev1alpha1.ReasonDelivered).WithObservedGeneration(a.Generation).WithLastTransitionTime(now))
+			if p != nil {
+				status.WithGuestActivationPending(p)
+			}
+			Expect(k8sClient.Status().Apply(ctx, runtimeac.MachineInstance(a.Name, a.Namespace).WithUID(a.UID).WithStatus(status),
+				client.FieldOwner("test-cell-agent"), client.ForceOwnership)).To(Succeed())
+		}
+		report := runtimeac.InstanceGuestActivation().WithObservedGeneration(a.Generation).WithExecutionEpoch(2).WithObservedAt(now).
+			WithVolumes(runtimeac.GuestDevice().WithName("root").WithGrantUID(vol.UID).WithEpoch(vol.Spec.Epoch + 1)).
+			WithInterfaces(runtimeac.GuestDevice().WithName("eth0").WithGrantUID(card.UID).WithEpoch(card.Spec.Epoch + 1))
+		want := func(p *computev1alpha1.MachineGuestActivation) {
+			Eventually(func(g Gomega) {
+				got := &computev1alpha1.Machine{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+				g.Expect(got.Status.Volumes).To(HaveLen(1))
+				g.Expect(got.Status.Volumes[0].Attached).To(BeTrue())
+				g.Expect(apiequality.Semantic.DeepEqual(got.Status.GuestActivationPending, p)).To(BeTrue(),
+					"guest activation = %#v, want %#v", got.Status.GuestActivationPending, p)
+			}).Should(Succeed())
+		}
+		pending := &computev1alpha1.MachineGuestActivation{ObservedGeneration: m.Generation, ExecutionEpoch: 2, ObservedAt: now, Volumes: []string{"root"}, Interfaces: []string{"eth0"}}
+		say(report)
+		want(pending)
+		By("the Machine reporting a different responsible cell")
+		owner("another")
+		want(nil)
+		owner(cell.Name)
+		want(pending)
+		By("the same disk name but the grant it used to have")
+		report.Volumes[0].WithGrantUID("old")
+		say(report)
+		want(nil)
+		report.Volumes[0].WithGrantUID(vol.UID)
+		say(report)
+		want(pending)
+		By("the card at the epoch of another execution")
+		report.Interfaces[0].WithEpoch(card.Spec.Epoch + 2)
+		say(report)
+		want(nil)
+		report.Interfaces[0].WithEpoch(card.Spec.Epoch + 1)
+		say(report)
+		want(pending)
+		By("a replacement host with the old name")
+		hostGeneration = "new"
+		say(report)
+		want(nil)
+		hostGeneration = "g"
+		say(report)
+		want(pending)
+		By("a previous report while a grant is missing")
+		delivered = metav1.ConditionFalse
+		say(report)
+		want(nil)
+		delivered = metav1.ConditionTrue
+		say(report)
+		want(pending)
+		By("the host no longer confirming the execution is ready")
+		ready = metav1.ConditionFalse
+		say(report)
+		want(nil)
+		ready = metav1.ConditionTrue
+		say(report)
+		want(pending)
+		By("a guest that has activated the devices")
+		say(nil)
+		want(nil)
+		By("a report just before the network provider ends the delegation")
+		say(report)
+		want(pending)
+		Expect(k8sClient.Status().Apply(ctx, runtimeac.NetworkAttachment(card.Name, card.Namespace).WithStatus(runtimeac.NetworkAttachmentStatus().
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionDelegated).WithStatus(metav1.ConditionFalse).
+				WithReason(runtimev1alpha1.ReasonDelegationEnded).WithMessage("ended for good").WithLastTransitionTime(metav1.Now()))),
+			client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
+		want(nil)
 	})
 
 	It("reflects LocalEpochsAvailable from its assignment", func() {

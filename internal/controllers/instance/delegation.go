@@ -47,7 +47,7 @@ func (r *Reconciler) start(ctx context.Context, m *computev1alpha1.Machine) (ctr
 		return ctrl.Result{}, false, err
 	}
 	if refused != nil {
-		res, err := r.applyStatus(ctx, projectStatus(m, nil, nil, nil, nil, nil, metav1.Now(), refused))
+		res, err := r.applyStatus(ctx, m, projection{delegationReady: refused})
 		return sooner(res, ineligibleRetry), false, err
 	}
 	if held, err := r.hold(ctx, m); err != nil || !held {
@@ -179,7 +179,10 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 		}
 	}
 	volumesReady, networkReady := p.conditions()
-	res, err := r.applyStatus(ctx, projectStatus(m, a, p.grants, &volumesReady, networkReady, refusedVolumes(a), metav1.Now(), ready, localEpochs(a), r.liveMigratable(m, a, p.grants), networkChangePending(m, p.grants)))
+	res, err := r.applyStatus(ctx, m, projection{
+		assignment: a, grants: p.grants,
+		volumesReady: &volumesReady, networkReady: networkReady, delegationReady: ready,
+	})
 	if len(p.refused) > 0 || p.noClass != nil {
 		res = sooner(res, ineligibleRetry)
 	}
@@ -253,7 +256,9 @@ func (r *Reconciler) delegationEnding(ctx context.Context, m *computev1alpha1.Ma
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	res, err := r.applyStatus(ctx, projectStatus(m, a, grants, nil, network, refusedVolumes(a), metav1.Now(), ready, localEpochs(a), r.liveMigratable(m, a, grants), networkChangePending(m, grants)))
+	res, err := r.applyStatus(ctx, m, projection{
+		assignment: a, grants: grants, networkReady: network, delegationReady: ready,
+	})
 	if refused {
 		res = sooner(res, ineligibleRetry)
 	}

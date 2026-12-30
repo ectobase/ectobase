@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/ectobase/ectobase/api/internal/delegation"
+	"github.com/ectobase/ectobase/api/internal/guest"
 )
 
 // MaxMachineInterfaces is the most interfaces a Machine has: its instance
@@ -48,6 +49,11 @@ func (o *Machine) Validate(_ context.Context) field.ErrorList {
 func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateMachine(o)
 	if prev, ok := old.(*Machine); ok {
+		// Once written, an observation can go stale. It must not hold up
+		// a change of spec or execution.
+		if p := o.Status.GuestActivationPending; p != nil && !apiequality.Semantic.DeepEqual(p, prev.Status.GuestActivationPending) {
+			errs = append(errs, o.validateGuestActivation(p)...)
+		}
 		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
 		errs = append(errs, validateEpochUpdate(o, prev)...)
 		errs = append(errs, validateDelegatedUpdate(o, prev)...)
@@ -69,6 +75,20 @@ func validateEpochUpdate(m, old *Machine) field.ErrorList {
 			fmt.Sprintf("may not decrease below %d", old.Status.Epoch))}
 	}
 	return nil
+}
+
+func (o *Machine) validateGuestActivation(p *MachineGuestActivation) field.ErrorList {
+	e := guest.Execution{Generation: o.Generation, Volumes: sets.New[string](), Interfaces: sets.New[string]()}
+	for _, v := range o.Spec.Volumes {
+		e.Volumes.Insert(v.Name)
+	}
+	for _, i := range o.Spec.Interfaces {
+		e.Interfaces.Insert(i.Name)
+	}
+	if o.Status.ExecutionEpoch > o.Status.Epoch && o.Status.ExecutionEpoch <= o.Status.DelegatedUpToEpoch {
+		e.Epoch = o.Status.ExecutionEpoch
+	}
+	return guest.Report[string](*p).Validate(e, func(name string) string { return name })
 }
 
 // validateDelegated checks the epochs the Machine's status names of a

@@ -134,6 +134,37 @@ moves live again once it has the interface, or offline at any time. The message 
 An interface that the user removes again holds nothing any more. A VM that is off does not start without an
 interface that it names.
 
+### A disk or interface that the guest does not see
+
+The VM has the new device, yet the guest might have missed it. On a runtime that can observe a guest driver,
+`ectoctl status` can say under **Also** that the host has yet to see that driver activate the device.
+Look for `GuestActivationNotObserved` in the JSON report and for `status.guestActivationPending`
+on the Machine. A VM with a new disk and a new card could show the following.
+
+```yaml
+guestActivationPending:
+  observedGeneration: 3
+  executionEpoch: 2
+  observedAt: "2026-07-14T09:32:10Z"
+  volumes: [data]
+  interfaces: [eth1]
+```
+
+The runtime waits at least 30 seconds after plugging a device into a running VM before reporting that it
+has yet to see the driver activate it. The guest might already use the device. Check inside the guest first.
+For a [disk](volumes.md), look for its serial number. For a card, check its MAC address. If a device is missing,
+check the driver and ask the guest to scan for devices. If needed, plan a restart. **Do not remove and add a disk
+again to make it appear.** The guest could be writing to it.
+
+This hint changes neither readiness nor whether a disk is attached. It holds up no move, drain or removal.
+It goes away once the runtime sees activation or loses track of the device. A runtime that cannot tell
+gives no hint. Silence gives no assurance that the guest can use the device.
+
+A host refreshes a standing observation on its usual checks, at most once a minute. Readers of the API
+should ignore it after five minutes, if its generation or execution epoch no longer matches the Machine,
+if the cell has given the Machine back, or while the cell is out of touch. A move can change the execution
+without changing the generation.
+
 ### A drain that does not go on
 
 How many Machines leave drained hosts at the same time is limited, for the cell and not for each

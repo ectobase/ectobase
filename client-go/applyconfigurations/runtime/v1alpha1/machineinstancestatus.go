@@ -25,6 +25,9 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// Volumes are the disks of the VM as its host knows them: those of spec.volumes, and
 	// those that are not there any more and that the host still has. The computelet writes it.
 	Volumes []InstanceVolumeStatusApplyConfiguration `json:"volumes,omitempty"`
+	// GuestActivationPending reports a guest driver that may have missed a
+	// device. It says nothing about readiness or the right to remove it.
+	GuestActivationPending *InstanceGuestActivationApplyConfiguration `json:"guestActivationPending,omitempty"`
 	// Migration is what the host reports of a live migration.
 	Migration *InstanceMigrationStatusApplyConfiguration `json:"migration,omitempty"`
 	// HostCapabilities are, in central, what the host of the instance is capable of:
@@ -93,6 +96,14 @@ func (b *MachineInstanceStatusApplyConfiguration) WithVolumes(values ...*Instanc
 		}
 		b.Volumes = append(b.Volumes, *values[i])
 	}
+	return b
+}
+
+// WithGuestActivationPending sets the GuestActivationPending field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the GuestActivationPending field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithGuestActivationPending(value *InstanceGuestActivationApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.GuestActivationPending = value
 	return b
 }
 

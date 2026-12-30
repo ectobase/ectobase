@@ -93,6 +93,10 @@ message, which can still ask for deletion after a change.
 `-o json` gives the same to scripts. Look in `waitsFor` for current requests and
 `notes` for unconfirmed ones.
 
+For a disk or interface added to a running VM, look under **Also**. A note that the host has yet to
+see the guest driver activate it has reason `GuestActivationNotObserved` in JSON. Check [inside the guest](../operate/machines.md#a-disk-or-interface-that-the-guest-does-not-see).
+The note is optional. It can disappear on a move even if the guest still needs attention.
+
 ### Switch it on and off
 
 ```sh

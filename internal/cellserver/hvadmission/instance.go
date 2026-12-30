@@ -97,13 +97,18 @@ func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstanc
 	want.Status.State = cur.Status.State
 	want.Status.Volumes = cur.Status.Volumes
 	want.Status.Migration = cur.Status.Migration
+	paths := append(fieldallow.ConditionPaths(hostConditions...),
+		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "volumes"), fieldallow.Path("status", "migration"))
+	if old.Spec.Role == runtimeapi.RoleExecution {
+		want.Status.GuestActivationPending = cur.Status.GuestActivationPending
+		paths = append(paths, fieldallow.Path("status", "guestActivationPending"))
+	}
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
 		hostConditions...)
 	if !fieldallow.SameAfter(want, cur) {
-		return errors.New("a host reports only status.host, state, volumes and migration, and the conditions Ready, NetworkPluginsReady, InterfacesPlugged, Promoted, MigrationTargetReady and its own RecoveryRequested")
+		return errors.New("a host reports only status.host, state, volumes and migration, guestActivationPending on executions, and the conditions Ready, NetworkPluginsReady, InterfacesPlugged, Promoted, MigrationTargetReady and its own RecoveryRequested")
 	}
-	return ownership(old, cur, append(fieldallow.ConditionPaths(hostConditions...),
-		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "volumes"), fieldallow.Path("status", "migration")))
+	return ownership(old, cur, paths)
 }
 
 // recoveryRequest: a host sets RecoveryRequested only with its own reasons,

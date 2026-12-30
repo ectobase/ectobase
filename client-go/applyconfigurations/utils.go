@@ -63,6 +63,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineClassMigrationApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineClassSpec"):
 		return &computev1alpha1.MachineClassSpecApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineGuestActivation"):
+		return &computev1alpha1.MachineGuestActivationApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineInterface"):
 		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineMigrationStatus"):
@@ -183,6 +185,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.ForeignUsageApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("GrantAssignmentReference"):
 		return &applyconfigurationsruntimev1alpha1.GrantAssignmentReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("GuestDevice"):
+		return &applyconfigurationsruntimev1alpha1.GuestDeviceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
 		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocation"):
@@ -217,6 +221,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceDelegationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceExecution"):
 		return &applyconfigurationsruntimev1alpha1.InstanceExecutionApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceGuestActivation"):
+		return &applyconfigurationsruntimev1alpha1.InstanceGuestActivationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
 		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceMigration"):

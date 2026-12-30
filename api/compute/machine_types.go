@@ -289,12 +289,32 @@ type MachineStatus struct {
 	// Volumes are the disks of the VM, as its host reported them last: each of
 	// spec.volumes, and those that were removed there and that its host still has.
 	Volumes []MachineVolumeStatus
+	// GuestActivationPending is the host's last hint about a guest driver.
+	// An absent report says nothing about the guest.
+	GuestActivationPending *MachineGuestActivation
 	// Conditions say what the Machine waits for, and what central does with it.
 	// VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule.
 	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized and EvictionRequested
 	// are there only while something needs attention, and Migration and Recovery once
 	// there was one.
 	Conditions []metav1.Condition
+}
+
+// MachineGuestActivation names devices plugged into a running VM for which
+// its host has seen no guest driver activation. The guest might already use
+// them. This is advice only. It never changes whether the VM has the disk.
+type MachineGuestActivation struct {
+	// ObservedGeneration is the generation of the Machine.
+	ObservedGeneration int64
+	// ExecutionEpoch is the execution the guest ran in.
+	ExecutionEpoch int64
+	// ObservedAt is when the host made the observation. It is stale after
+	// five minutes, or when the generation or the execution changes.
+	ObservedAt metav1.Time
+	// Volumes are the names of disks in spec.volumes.
+	Volumes []string
+	// Interfaces are the names of cards in spec.interfaces.
+	Interfaces []string
 }
 
 // MachineVolumeStatus is one disk of a Machine, and whether the VM has it.

@@ -30,6 +30,8 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/guestactivation"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/index"
 	"github.com/ectobase/ectobase/internal/startqueue"
 )
@@ -656,7 +658,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alp
 			return err
 		}
 	}
-	facts, err := r.hostFacts(ctx, inst, runs)
+	facts, currentHost, err := r.hostFacts(ctx, inst, runs)
 	if err != nil {
 		return err
 	}
@@ -671,10 +673,18 @@ func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alp
 	} else {
 		obj = PlaceStatus(inst, copied, facts, metav1.Now())
 	}
-	if obj == nil {
-		return nil
+	rv, err := applyutil.InstanceStatus(ctx, r.Central.Status(), FieldManager, inst, obj)
+	if err != nil {
+		return err
 	}
-	return r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership)
+	if isAssignment(inst) {
+		var report *runtimev1alpha1.InstanceGuestActivation
+		if currentHost && waiting == "" {
+			report = guestReport(inst, copied, runs)
+		}
+		guestactivation.Publish(ctx, r.Central.Status(), inst, rv, report)
+	}
+	return nil
 }
 
 // newHost is the host that an assignment's status names from now on and central does not show
@@ -710,9 +720,11 @@ func newHost(inst, copied *runtimev1alpha1.MachineInstance, facts *HostFacts) st
 // that is gone drains nothing; its instances are a matter for recovery, not
 // for a drain's migration, which needs the source host, so central must not
 // count them as a drain still to do.
-func (r *Reconciler) hostFacts(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) (*HostFacts, error) {
+// The second result says whether the bound host can still report
+// observations. A lost host retains its addresses for fencing alone.
+func (r *Reconciler) hostFacts(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) (*HostFacts, bool, error) {
 	if copied == nil || copied.Spec.HostRef == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	h := &runtimev1alpha1.Host{}
 	if err := r.Pool.Get(ctx, client.ObjectKey{Name: copied.Spec.HostRef.Name}, h); err != nil {
@@ -720,13 +732,13 @@ func (r *Reconciler) hostFacts(ctx context.Context, inst, copied *runtimev1alpha
 			return &HostFacts{
 				Capabilities: inst.Status.HostCapabilities, MigrationGroup: inst.Status.HostMigrationGroup,
 				Addresses: inst.Status.HostAddresses, Ref: inst.Status.HostRef,
-			}, nil
+			}, false, nil
 		}
-		return nil, fmt.Errorf("reading host %s: %w", copied.Spec.HostRef.Name, err)
+		return nil, false, fmt.Errorf("reading host %s: %w", copied.Spec.HostRef.Name, err)
 	}
 	facts := FactsOf(h)
 	facts.Ref = copied.Spec.HostRef
-	return facts, nil
+	return facts, h.DeletionTimestamp.IsZero() && !hosteligibility.Over(h, *facts.Ref) && !hosteligibility.Lost(h), nil
 }
 
 // optimisticLockMsg is the apiserver's message for a write guarded by a

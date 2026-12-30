@@ -114,6 +114,11 @@ func (in MachineClassSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineGuestActivation) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineGuestActivation"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineInterface) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineInterface"
 }

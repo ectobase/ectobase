@@ -240,6 +240,9 @@ kubectl -n <namespace> get machine <name> -o json | jq '.status.volumes'
 On Linux the guest finds a disk as `/dev/disk/by-id/virtio-<serial>`. `attached` says that the VM has the disk, not
 that the guest uses it. While central does not hear from the cell, the list is as old as the rest of the status.
 
+If a disk added to a running VM says `attached: true` and the guest still cannot find it,
+check [whether the host saw the guest driver activate it](machines.md#a-disk-or-interface-that-the-guest-does-not-see).
+
 The Machine shows what its instance waits for in `InstanceReady=False`, with the epoch at the start of the
 message. The condition is absent while the instance is Ready, so look at `status.volumes` or at the instance for the two
 cases with `Ready=True`.

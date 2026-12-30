@@ -240,6 +240,9 @@ func TestMachineInstance(t *testing.T) {
 		{"host", "status", func(i *runtimeapi.MachineInstance) { i.Status.Host = "h1" }, true},
 		{"state", "status", func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }, true},
 		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, false},
+		{"guest observations on a reservation", "status", func(i *runtimeapi.MachineInstance) {
+			i.Status.GuestActivationPending = &runtimeapi.InstanceGuestActivation{ExecutionEpoch: 7}
+		}, false},
 		{"host facts", "status", func(i *runtimeapi.MachineInstance) {
 			i.Status.HostCapabilities, i.Status.HostMigrationGroup, i.Status.HostDraining, i.Status.HostAddresses = []string{"x"}, "g", true, []string{"10.0.0.1"}
 			i.Status.HostRef = &runtimeapi.HostReference{Name: "h", UID: "h-uid", Generation: "x"}
@@ -342,6 +345,10 @@ func TestAssignment(t *testing.T) {
 		}, true},
 		{"who has the Machine", running, func(i *runtimeapi.MachineInstance) {
 			i.Status.Responsible = &runtimeapi.Responsibility{Name: "a", SinceEpoch: 6}
+		}, true},
+		{"guest driver observation", running, func(i *runtimeapi.MachineInstance) {
+			i.Status.GuestActivationPending = &runtimeapi.InstanceGuestActivation{ExecutionEpoch: 7,
+				Interfaces: []runtimeapi.GuestDevice{{Name: "eth0", GrantUID: "g", Epoch: 9}}}
 		}, true},
 		{"no execution any more", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }, false},
 		{"LocalEpochsAvailable", assignment, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), true},

@@ -362,6 +362,10 @@ type MachineStatus struct {
 	// +optional
 	// +listType=atomic
 	Volumes []MachineVolumeStatus `json:"volumes,omitempty"`
+	// GuestActivationPending is the host's last hint about a guest driver.
+	// An absent report says nothing about the guest.
+	// +optional
+	GuestActivationPending *MachineGuestActivation `json:"guestActivationPending,omitempty"`
 	// Conditions say what the Machine waits for, and what central does with it.
 	// VolumesReady, DelegationReady and LocalEpochsAvailable are there as a rule.
 	// NetworkReady, HostScheduled, InstanceReady, VolumesAuthorized, EvictionRequested,
@@ -371,6 +375,27 @@ type MachineStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MachineGuestActivation names devices plugged into a running VM for which
+// its host has seen no guest driver activation. The guest might already use
+// them. This is advice only. It never changes whether the VM has the disk.
+type MachineGuestActivation struct {
+	// ObservedGeneration is the generation of the Machine.
+	ObservedGeneration int64 `json:"observedGeneration"`
+	// ExecutionEpoch is the execution the guest ran in.
+	ExecutionEpoch int64 `json:"executionEpoch"`
+	// ObservedAt is when the host made the observation. It is stale after
+	// five minutes, or when the generation or the execution changes.
+	ObservedAt metav1.Time `json:"observedAt"`
+	// Volumes are the names of disks in spec.volumes.
+	// +optional
+	// +listType=atomic
+	Volumes []string `json:"volumes,omitempty"`
+	// Interfaces are the names of cards in spec.interfaces.
+	// +optional
+	// +listType=atomic
+	Interfaces []string `json:"interfaces,omitempty"`
 }
 
 // MachineVolumeStatus is one disk of a Machine, and whether the VM has it.

@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -125,19 +126,40 @@ func classNotFound(ctx context.Context, err error) *ClassNotFoundError {
 	return noClass
 }
 
+// projection is what the assignment and its grants tell the Machine.
+// Before the first assignment only delegationReady is set.
+type projection struct {
+	assignment      *runtimev1alpha1.MachineInstance
+	grants          []client.Object
+	volumesReady    *metav1.Condition
+	networkReady    *metav1.Condition
+	delegationReady *metav1.Condition
+}
+
 // applyStatus applies the Machine status the instance controller projected,
 // if any. A stale read of the Machine is retried quietly once the cache
 // catches up.
-func (r *Reconciler) applyStatus(ctx context.Context, status *computeac.MachineApplyConfiguration) (ctrl.Result, error) {
-	if status == nil {
-		return ctrl.Result{}, nil
+func (r *Reconciler) applyStatus(ctx context.Context, m *computev1alpha1.Machine, p projection) (ctrl.Result, error) {
+	now := metav1.Now()
+	a, grants := p.assignment, p.grants
+	var authorized *metav1.Condition
+	more := []*metav1.Condition{p.delegationReady}
+	if a != nil {
+		authorized = refusedVolumes(a)
+		more = append(more, localEpochs(a), r.liveMigratable(m, a, grants), networkChangePending(m, grants))
 	}
-	if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		if apierrors.IsConflict(err) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
+	status := projectStatus(m, a, grants, p.volumesReady, p.networkReady, authorized, now, more...)
+	rv := m.ResourceVersion
+	if status != nil {
+		if err := r.Status().Apply(ctx, status, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
 		}
-		return ctrl.Result{}, fmt.Errorf("applying machine status: %w", err)
+		rv = ptr.Deref(status.ResourceVersion, "")
 	}
+	r.showGuestActivation(ctx, m, rv, guestActivation(m, a, grants, now.Time))
 	return ctrl.Result{}, nil
 }
 

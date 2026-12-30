@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/api/internal/guest"
 )
 
 // Validate implements apiserver-kit's Validater (create).
@@ -30,6 +32,11 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 	prev, ok := old.(*MachineInstance)
 	if !ok {
 		return errs
+	}
+	// A power change or a detach can outlive an observation. Check only
+	// the write of the report itself, never a later change to the VM.
+	if p := o.Status.GuestActivationPending; p != nil && !apiequality.Semantic.DeepEqual(p, prev.Status.GuestActivationPending) {
+		errs = append(errs, o.validateGuestActivation(p)...)
 	}
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, field.NewPath("spec", "cellRef"))...)
 	if !apiequality.Semantic.DeepEqual(o.Spec.Reservation, prev.Spec.Reservation) && o.Spec.Reservation != nil {
@@ -278,4 +285,35 @@ func receiveAttempt(o *MachineInstance) string {
 		return ""
 	}
 	return o.Spec.Migration.ReceiveAttemptID
+}
+
+func (o *MachineInstance) validateGuestActivation(p *InstanceGuestActivation) field.ErrorList {
+	e := guest.Execution{Generation: o.Generation, Volumes: sets.New[string](), Interfaces: sets.New[string]()}
+	for _, v := range o.Spec.Volumes {
+		e.Volumes.Insert(v.Name)
+	}
+	for _, i := range o.Spec.Interfaces {
+		e.Interfaces.Insert(i.Name)
+	}
+	switch o.Spec.Role {
+	case RoleExecution:
+		e.Epoch = o.Spec.Epoch
+	case RoleAssignment:
+		if x := o.Status.Execution; x != nil {
+			e.Epoch = x.Epoch
+		}
+	}
+	if errs := guest.Report[GuestDevice](*p).Validate(e, func(d GuestDevice) string { return d.Name }); len(errs) != 0 {
+		return errs
+	}
+	path := field.NewPath("status", "guestActivationPending")
+	check := func(kind string, devices []GuestDevice) field.ErrorList {
+		for i, d := range devices {
+			if d.GrantUID == "" || len(d.GrantUID) > validation.LabelValueMaxLength || d.Epoch < 1 {
+				return field.ErrorList{field.Forbidden(path.Child(kind).Index(i), "must give the central grant UID and a positive grant epoch")}
+			}
+		}
+		return nil
+	}
+	return append(check("volumes", p.Volumes), check("interfaces", p.Interfaces)...)
 }

@@ -105,6 +105,14 @@ func TestInstanceMain(t *testing.T) {
 
 func TestInstanceStatus(t *testing.T) {
 	p := testPlugin()
+	execution := boundInstance("a")
+	execution.Spec.Role = runtimeapi.RoleExecution
+	waiting := func(i *runtimeapi.MachineInstance) {
+		i.Status.GuestActivationPending = &runtimeapi.InstanceGuestActivation{ExecutionEpoch: 1,
+			Volumes: []runtimeapi.GuestDevice{{Name: "data", GrantUID: "g", Epoch: 3}}}
+	}
+	reported := execution.DeepCopy()
+	waiting(reported)
 	recovery := func(reason string) metav1.Condition {
 		return condition(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, reason)
 	}
@@ -148,6 +156,9 @@ func TestInstanceStatus(t *testing.T) {
 		{"what the VM has of its volumes", hypervisor("a"), boundInstance("a"), func(i *runtimeapi.MachineInstance) {
 			i.Status.Volumes = []runtimeapi.InstanceVolumeStatus{{Name: "data", VolumeUID: "v", Epoch: 3, Attached: true}}
 		}, true},
+		{"guest driver observation", hypervisor("a"), execution, waiting, true},
+		{"guest driver picked up the disk", hypervisor("a"), reported, func(i *runtimeapi.MachineInstance) { i.Status.GuestActivationPending = nil }, true},
+		{"not an execution", hypervisor("a"), boundInstance("a"), waiting, false},
 		{"status.host names another host", hypervisor("a"), boundInstance("a"), func(i *runtimeapi.MachineInstance) { i.Status.Host = "b" }, false},
 		{"InterfacesPlugged", hypervisor("a"), boundInstance("a"),
 			setCondition(condition(runtimev1alpha1.ConditionInterfacesPlugged, metav1.ConditionFalse, runtimev1alpha1.ReasonInterfaceStillPlugged)), true},

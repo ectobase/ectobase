@@ -209,6 +209,11 @@ func (in GrantAssignmentReference) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GuestDevice) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.GuestDevice"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Host) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.Host"
 }
@@ -306,6 +311,11 @@ func (in InstanceDelegationStatus) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceExecution) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceExecution"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceGuestActivation) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceGuestActivation"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

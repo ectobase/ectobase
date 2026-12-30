@@ -428,6 +428,9 @@ The status is how far the instance is. In the cell the computelet, the host sche
 `volumes`{ #machineinstancestatus-volumes } list of [InstanceVolumeStatus](#instancevolumestatus)
 :   `volumes` are the disks of the VM as its host knows them: those of `spec.volumes`, and those that are not there any more and that the host still has. The computelet writes it.
 
+`guestActivationPending`{ #machineinstancestatus-guestactivationpending } [InstanceGuestActivation](#instanceguestactivation)
+:   `guestActivationPending` reports a guest driver that may have missed a device. It says nothing about readiness or the right to remove it.
+
 `migration`{ #machineinstancestatus-migration } [InstanceMigrationStatus](#instancemigrationstatus)
 :   `migration` is what the host reports of a live migration.
 
@@ -501,6 +504,27 @@ InstanceVolumeStatus is one disk of the VM. `volumeUID` and epoch say which atta
 
 `message`{ #instancevolumestatus-message } string
 :   `message` says what the disk waits for: to come to the VM, or to leave it.
+
+### InstanceGuestActivation { #instanceguestactivation }
+
+*In [`MachineInstance.status.guestActivationPending`](#machineinstancestatus-guestactivationpending)*
+
+InstanceGuestActivation names hot-plugged devices for which the runtime has seen no activation. The host writes it on an execution. The cell reports it on the assignment. Neither waits for the guest.
+
+`observedGeneration`{ #instanceguestactivation-observedgeneration } integer · **required**
+:   `observedGeneration` is the generation of this instance.
+
+`executionEpoch`{ #instanceguestactivation-executionepoch } integer · **required**
+:   `executionEpoch` is the execution that has the devices.
+
+`observedAt`{ #instanceguestactivation-observedat } [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta) · **required**
+:   `observedAt` is when the host made the observation. It is stale after five minutes, or when the generation or the execution changes.
+
+`volumes`{ #instanceguestactivation-volumes } list of [GuestDevice](#guestdevice)
+:   `volumes` are the disk attachments.
+
+`interfaces`{ #instanceguestactivation-interfaces } list of [GuestDevice](#guestdevice)
+:   `interfaces` are the network attachments.
 
 ### InstanceMigrationStatus { #instancemigrationstatus }
 
@@ -609,6 +633,21 @@ Responsibility says who has a Machine: who may start it, and who recovers it.
 
 `since`{ #responsibility-since } [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta)
 :   `since` is when that began.
+
+### GuestDevice { #guestdevice }
+
+*In [`InstanceGuestActivation.volumes`](#instanceguestactivation-volumes), [`InstanceGuestActivation.interfaces`](#instanceguestactivation-interfaces)*
+
+GuestDevice names a single attachment in an execution. The same device name can come back with a different grant, or at a later epoch.
+
+`name`{ #guestdevice-name } string · **required**
+:   `name` is the name of the disk or interface in the Machine.
+
+`grantUID`{ #guestdevice-grantuid } string, a UID · **required**
+:   `grantUID` is the UID of the assignment's grant in central.
+
+`epoch`{ #guestdevice-epoch } integer · **required**
+:   `epoch` is the epoch of the execution's grant.
 
 ### InstanceMigrationPhase { #instancemigrationphase }
 

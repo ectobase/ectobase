@@ -246,6 +246,28 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 			return runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).WithStatus(s)
 		}
 
+		It("lets the bound host report and clear a guest driver observation without touching Ready", func(ctx SpecContext) {
+			Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+			inst.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: na.Name}}
+			Expect(admin.Update(ctx, inst)).To(Succeed())
+			ready, err := instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus().WithHost("a").WithState(runtimev1alpha1.InstanceStateRunning).
+				WithConditions(cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, runtimev1alpha1.ReasonReady))), computeletApply)
+			Expect(err).NotTo(HaveOccurred())
+			report := runtimeac.InstanceGuestActivation().WithExecutionEpoch(inst.Spec.Epoch).WithObservedGeneration(ready.Generation).WithObservedAt(metav1.Now()).
+				WithInterfaces(runtimeac.GuestDevice().WithName("eth0").WithGrantUID(na.Spec.AssignmentRef.GrantUID).WithEpoch(na.Spec.Epoch))
+			opts := metav1.ApplyOptions{FieldManager: "ectobase-guest-activation"}
+			add := status(runtimeac.MachineInstanceStatus().WithGuestActivationPending(report)).WithResourceVersion(ready.ResourceVersion)
+			_, err = hostClient("b").RuntimeV1alpha1().MachineInstances(ns).ApplyStatus(ctx, add, opts)
+			Expect(apierrors.IsNotFound(err) || apierrors.IsForbidden(err)).To(BeTrue(), "another host's observation was refused: %v", err)
+			got, err := instances().ApplyStatus(ctx, add, opts)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.GuestActivationPending).NotTo(BeNil())
+			got, err = instances().ApplyStatus(ctx, status(runtimeac.MachineInstanceStatus()).WithResourceVersion(got.ResourceVersion), opts)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.GuestActivationPending).To(BeNil())
+			Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		})
+
 		It("allows a finalizer-only update, and refuses a host label change on an instance (§8.2)", func(ctx SpecContext) {
 			_, err := instances().Apply(ctx, finalizer(), computeletApply)
 			Expect(err).NotTo(HaveOccurred())

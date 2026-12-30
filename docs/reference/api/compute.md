@@ -197,6 +197,9 @@ The status is what became of the request.
 `volumes`{ #machinestatus-volumes } list of [MachineVolumeStatus](#machinevolumestatus)
 :   `volumes` are the disks of the VM, as its host reported them last: each of `spec.volumes`, and those that were removed there and that its host still has.
 
+`guestActivationPending`{ #machinestatus-guestactivationpending } [MachineGuestActivation](#machineguestactivation)
+:   `guestActivationPending` is the host's last hint about a guest driver. An absent report says nothing about the guest.
+
 `conditions`{ #machinestatus-conditions } list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#condition-v1-meta) · one per `type`
 :   `conditions` say what the Machine waits for, and what central does with it. `VolumesReady`, `DelegationReady` and `LocalEpochsAvailable` are there as a rule. `NetworkReady`, `HostScheduled`, `InstanceReady`, `VolumesAuthorized`, `EvictionRequested`, `NetworkChangePending` and `LiveMigratable` are there only while there is something to say, and Migration and Recovery once there was one.
 
@@ -349,6 +352,27 @@ It is about the present attachment: a disk that was removed and comes back start
 
 `message`{ #machinevolumestatus-message } string
 :   `message` says what the disk waits for: to come to the VM, or to leave it.
+
+### MachineGuestActivation { #machineguestactivation }
+
+*In [`Machine.status.guestActivationPending`](#machinestatus-guestactivationpending)*
+
+MachineGuestActivation names devices plugged into a running VM for which its host has seen no guest driver activation. The guest might already use them. This is advice only. It never changes whether the VM has the disk.
+
+`observedGeneration`{ #machineguestactivation-observedgeneration } integer · **required**
+:   `observedGeneration` is the generation of the Machine.
+
+`executionEpoch`{ #machineguestactivation-executionepoch } integer · **required**
+:   `executionEpoch` is the execution the guest ran in.
+
+`observedAt`{ #machineguestactivation-observedat } [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.33/#time-v1-meta) · **required**
+:   `observedAt` is when the host made the observation. It is stale after five minutes, or when the generation or the execution changes.
+
+`volumes`{ #machineguestactivation-volumes } list of string
+:   `volumes` are the names of disks in `spec.volumes`.
+
+`interfaces`{ #machineguestactivation-interfaces } list of string
+:   `interfaces` are the names of cards in `spec.interfaces`.
 
 ### MigrationPhase { #migrationphase }
 
