@@ -93,6 +93,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	var (
 		cc       *testenv.Cell
 		admin    client.WithWatch
+		plain    client.WithWatch
 		vms      *machines
 		rt       *fake.MachineRuntime
 		np       *fake.NetworkPlugin
@@ -100,6 +101,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		sched    *testenv.Process
 		schedLog *writeRecorder
 		answers  *answerRecorder
+		writes   *interposer
 		hostIP   = net.ParseIP("10.252.0.1")
 		plugins  []computelet.PluginEndpoint
 		rtConn   grpc.ClientConnInterface
@@ -127,7 +129,15 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		cc = testenv.StartCell(testenv.WithAPIServerReplicas(2), testenv.WithFaults())
 		cc.Identify(context.Background()) // no cell agent does it
 		var err error
-		admin, err = client.NewWithWatch(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+		plain, err = client.NewWithWatch(cc.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		writes = &interposer{}
+		config := cc.AdminConfig()
+		config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+			writes.next = next
+			return writes
+		})
+		admin, err = client.NewWithWatch(config, client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
 		vms = runMachines(cc.AdminConfig())
 		spec := testenv.DefaultCellConfiguration()
@@ -253,29 +263,32 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		return *l.Spec.HolderIdentity
 	}
 	// reserve adds inst's Reserved entry to record name as it is, as a cell
-	// admin (every writer is held to the same rows).
+	// admin (every writer is held to the same rows). A conflicting writer
+	// changes the answer, so read both objects again before asking admission.
 	reserve := func(ctx context.Context, name string, inst *runtimev1alpha1.MachineInstance) error {
-		cur := &runtimev1alpha1.MachineInstance{}
-		if err := admin.Get(ctx, client.ObjectKeyFromObject(inst), cur); err != nil {
-			return err
-		}
-		rec := &runtimev1alpha1.HostAllocation{}
-		if err := admin.Get(ctx, client.ObjectKey{Name: name}, rec); err != nil {
-			return err
-		}
-		e := runtimev1alpha1.AllocationEntry{
-			InstanceUID: cur.UID, Epoch: cur.Spec.Epoch, Instance: runtimev1alpha1.AllocationInstance{Namespace: cur.Namespace, Name: cur.Name},
-			MachineUID: cur.Spec.MachineRef.UID, Resources: cur.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved,
-			InstanceResourceVersion: cur.ResourceVersion, ReservedAt: new(metav1.Now())}
-		for _, f := range cur.Spec.Interfaces {
-			na := &runtimev1alpha1.NetworkAttachment{}
-			if err := admin.Get(ctx, client.ObjectKey{Namespace: cur.Namespace, Name: f.AttachmentName}, na); err != nil {
+		return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			cur := &runtimev1alpha1.MachineInstance{}
+			if err := admin.Get(ctx, client.ObjectKeyFromObject(inst), cur); err != nil {
 				return err
 			}
-			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.PluginName()})
-		}
-		rec.Spec.Entries = append(rec.Spec.Entries, e)
-		return admin.Update(ctx, rec)
+			rec := &runtimev1alpha1.HostAllocation{}
+			if err := admin.Get(ctx, client.ObjectKey{Name: name}, rec); err != nil {
+				return err
+			}
+			e := runtimev1alpha1.AllocationEntry{
+				InstanceUID: cur.UID, Epoch: cur.Spec.Epoch, Instance: runtimev1alpha1.AllocationInstance{Namespace: cur.Namespace, Name: cur.Name},
+				MachineUID: cur.Spec.MachineRef.UID, Resources: cur.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved,
+				InstanceResourceVersion: cur.ResourceVersion, ReservedAt: new(metav1.Now())}
+			for _, f := range cur.Spec.Interfaces {
+				na := &runtimev1alpha1.NetworkAttachment{}
+				if err := admin.Get(ctx, client.ObjectKey{Namespace: cur.Namespace, Name: f.AttachmentName}, na); err != nil {
+					return err
+				}
+				e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.PluginName()})
+			}
+			rec.Spec.Entries = append(rec.Spec.Entries, e)
+			return admin.Update(ctx, rec)
+		})
 	}
 	entryOf := func(rec *runtimev1alpha1.HostAllocation, name string) *runtimev1alpha1.AllocationEntry {
 		for i := range rec.Spec.Entries {
@@ -450,8 +463,26 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 
 		By("no reservation on H is admitted, and the cell agent reports nothing allocatable, and the true allocated")
 		x := newCopy(ctx, "x15", "1Gi", runtimev1alpha1.PowerOn)
+		var conflict sync.Once
+		writes.before("/hostallocations/"+host, x.UID, func() {
+			conflict.Do(func() {
+				Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+					rec := &runtimev1alpha1.HostAllocation{}
+					if err := plain.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
+						return err
+					}
+					if rec.Annotations == nil {
+						rec.Annotations = map[string]string{}
+					}
+					rec.Annotations["test.ectobase.dev/conflict"] = "before-reservation"
+					return plain.Update(ctx, rec)
+				})).To(Succeed())
+			})
+		})
+		DeferCleanup(func() { writes.before("", "", nil) })
 		err = reserve(ctx, host, x)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(writes.seen()).To(BeNumerically(">=", 2), "the stale reservation is retried")
 		Eventually(func(g Gomega) {
 			allocatable, allocated := reported(ctx, g, "one-1gi")
 			g.Expect(allocatable).To(BeZero())
@@ -536,8 +567,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 		By("the same exclusions: no reservation, nothing allocatable, no gated call for x")
 		y := newCopy(ctx, "y15b", "1Gi", runtimev1alpha1.PowerOn)
-		// The scheduler writes the record too: a Conflict says nothing of the reservation.
-		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error { return reserve(ctx, host, y) })
+		err = reserve(ctx, host, y)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 		Eventually(func(g Gomega) {
 			allocatable, _ := reported(ctx, g, "one-1gi")
