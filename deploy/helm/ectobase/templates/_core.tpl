@@ -64,7 +64,7 @@ current-context: in-cluster
 {{- end -}}
 
 {{/* The Secret (ca.crt, tls.crt, tls.key) of the apiserver's etcd client
-certificate; empty: the apiserver dials etcd without TLS. */}}
+certificate; defaults to the chart-generated Secret for internal etcd. */}}
 {{- define "ectobase.etcdClientSecret" -}}
 {{- if .Values.apiserver.etcdTLS.existingSecret -}}
 {{ .Values.apiserver.etcdTLS.existingSecret }}

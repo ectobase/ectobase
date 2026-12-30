@@ -159,7 +159,7 @@ Every API server has an etcd of its own. By default the chart runs it: one membe
     With `etcd.persistence.enabled: false` a new pod starts with an empty database.
 
 **An etcd of your own.** Turn the chart's off (`etcd.enabled: false`), set `apiserver.etcdServers` to its
-addresses, and `apiserver.etcdTLS.existingSecret` to the Secret with the client certificate. Without that
-Secret the API server uses no TLS for etcd.
+HTTPS addresses, and `apiserver.etcdTLS.existingSecret` to the Secret with the client certificate and
+the CA of etcd's serving certificate. The chart rejects HTTP addresses and a missing client Secret.
 
 Back up every etcd. [Restore a database](restore.md) says what to do after a loss.

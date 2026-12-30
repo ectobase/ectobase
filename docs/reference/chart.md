@@ -63,13 +63,13 @@ The ectobase apiserver.
 `apiserver.securePort`{ #apiserver-secureport } default `8443`
 
 `apiserver.etcdServers`{ #apiserver-etcdservers } default `[]`
-:   The URLs of your own etcd. Empty uses the chart's.
+:   The HTTPS URLs of your own etcd. Each requires [`etcdTLS.existingSecret`](#apiserver-etcdtls-existingsecret). Empty uses the chart's etcd and its generated or supplied certificates.
 
 `apiserver.etcdTLS`{ #apiserver-etcdtls } object
 :   The client certificate for etcd.
 
 `apiserver.etcdTLS.existingSecret`{ #apiserver-etcdtls-existingsecret } default `""`
-:   A Secret with `tls.crt`, `tls.key` and in `ca.crt` the CA of etcd's serving certificate. Empty: with the chart's etcd the certificate that the chart generated, with `etcdServers` no TLS.
+:   A Secret with `tls.crt`, `tls.key` and in `ca.crt` the CA of etcd's serving certificate. Required with `etcdServers`; otherwise empty uses the certificate generated for the chart's etcd.
 
 `apiserver.tls`{ #apiserver-tls } object
 :   The serving certificate of central. If `existingSecret` is empty and [`certManager.enabled`](#certmanager-enabled) is false, the chart generates a CA and a certificate once and keeps them. The certificate of a cell is in [`cell.tlsSecret`](#cell-tlssecret).
@@ -84,7 +84,7 @@ The ectobase apiserver.
 `apiserver.resources.limits`{ #apiserver-resources-limits } default `{memory: 1Gi}`
 
 `apiserver.extraArgs`{ #apiserver-extraargs } default `[]`
-:   More flags of ectobase-apiserver.
+:   More flags of ectobase-apiserver. Set etcd connection flags through [`apiserver.etcdServers`](#apiserver-etcdservers) and [`apiserver.etcdTLS`](#apiserver-etcdtls) instead.
 
 ## `certManager` { #certmanager }
 

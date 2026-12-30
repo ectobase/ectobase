@@ -49,13 +49,14 @@ apiserver:
   # (cell).
   mode: central
   securePort: 8443
-  # The URLs of your own etcd. Empty uses the chart's.
+  # The HTTPS URLs of your own etcd. Each requires etcdTLS.existingSecret.
+  # Empty uses the chart's etcd and its generated or supplied certificates.
   etcdServers: []
   # The client certificate for etcd.
   etcdTLS:
     # A Secret with tls.crt, tls.key and in ca.crt the CA of etcd's serving
-    # certificate. Empty: with the chart's etcd the certificate that the chart
-    # generated, with etcdServers no TLS.
+    # certificate. Required with etcdServers; otherwise empty uses the
+    # certificate generated for the chart's etcd.
     existingSecret: ""
   # The serving certificate of central. If existingSecret is empty and
   # certManager.enabled is false, the chart generates a CA and a certificate
@@ -68,7 +69,8 @@ apiserver:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 1Gi}
-  # More flags of ectobase-apiserver.
+  # More flags of ectobase-apiserver. Set etcd connection flags through
+  # apiserver.etcdServers and apiserver.etcdTLS instead.
   extraArgs: []
 
 # Whether cert-manager issues the certificates.
