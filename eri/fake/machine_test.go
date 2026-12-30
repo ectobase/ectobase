@@ -43,17 +43,21 @@ func TestMachineRuntimeConformance(t *testing.T) {
 	// two separate servers, linked so that the target receives paused.
 	source, target := linked()
 	var sequence atomic.Int64
-	conformance.MachineRuntime(t, pausedFixture(t, source, target, conformance.MachineFixture{
+	fixture := pausedFixture(t, source, target, conformance.MachineFixture{
 		NewSpec: func(*testing.T) *machinev1alpha1.MachineSpec {
 			// A target has its own spec but must get its source's seed.
 			n := sequence.Add(1)
 			return &machinev1alpha1.MachineSpec{
-				Resources: &machinev1alpha1.Resources{CpuMillis: 1000, MemoryBytes: 256 << 20},
-				UserData:  fmt.Appendf(nil, "#cloud-config\n# eri-migration-user-data-%d\n", n),
-				Hostname:  fmt.Sprintf("guest-%d", n),
+				Resources:  &machinev1alpha1.Resources{CpuMillis: 1000, MemoryBytes: 256 << 20},
+				UserData:   fmt.Appendf(nil, "#cloud-config\n# eri-migration-user-data-%d\n", n),
+				Hostname:   fmt.Sprintf("guest-%d", n),
+				Volumes:    []*machinev1alpha1.Volume{{Name: "root", AttachmentId: fmt.Sprintf("disk-%d", n)}},
+				Interfaces: []*machinev1alpha1.Interface{{Name: "eth0", AttachmentId: fmt.Sprintf("card-%d", n)}},
 			}
 		},
-	}))
+	})
+	source.VolumeSlots++ // Four free slots beside the disk in the spec.
+	conformance.MachineRuntime(t, fixture)
 	expectClean(t, source, target)
 }
 

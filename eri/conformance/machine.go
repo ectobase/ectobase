@@ -47,7 +47,9 @@ type MachineFixture struct {
 	// supply their own bytes with power off. The suite supplies a hostname
 	// when both hosts advertise it and leaves it out otherwise, except in
 	// the rows that check each host separately. Default: 1000 CPU millis,
-	// 256 MiB and no devices.
+	// 256 MiB and no devices. A device in the spec with a nonempty
+	// attachment ID also checks that a boot and a live move never report
+	// GUEST_ACTIVATION_NOT_OBSERVED for it.
 	NewSpec func(t *testing.T) *machinev1alpha1.MachineSpec
 	// ConsoleSpec returns a spec as NewSpec does, of a machine whose guest sends
 	// back each byte that it gets on its serial console, as it is, within
@@ -835,7 +837,7 @@ func (c machineConn) Invoke(ctx context.Context, method string, args, reply any,
 	if err != nil {
 		return err
 	}
-	if invalid := checkActivations(reply); invalid != nil {
+	if invalid := c.s.checkActivations(reply); invalid != nil {
 		c.t.Errorf("%s: %v", method, invalid)
 		return invalid
 	}
@@ -857,15 +859,15 @@ func (c machineConn) checkSecrets(method string, reply any, err error) error {
 
 // Judge each observation against the devices in the same reply. Even
 // consecutive replies can be of different attachments of the same name.
-func checkActivations(reply any) error {
+func (s *machineSuite) checkActivations(reply any) error {
 	switch r := reply.(type) {
 	case interface {
 		GetMachine() *machinev1alpha1.Machine
 	}:
-		return checkActivation(r.GetMachine())
+		return s.checkActivation(r.GetMachine())
 	case *machinev1alpha1.ListMachinesResponse:
 		for _, m := range r.GetMachines() {
-			if err := checkActivation(m); err != nil {
+			if err := s.checkActivation(m); err != nil {
 				return err
 			}
 		}
@@ -873,14 +875,19 @@ func checkActivations(reply any) error {
 	return nil
 }
 
-func checkActivation(m *machinev1alpha1.Machine) error {
-	if err := checkDevices("volume", m.GetVolumes(), m.GetVolumeActivation(), m); err != nil {
+func (s *machineSuite) checkActivation(m *machinev1alpha1.Machine) error {
+	// The spec is immutable. It names this holder's original devices.
+	// A migration target can have different attachment IDs from its source.
+	s.mu.Lock()
+	initial := s.specs[m.GetRef().GetId()]
+	s.mu.Unlock()
+	if err := checkDevices("volume", m.GetVolumes(), initial.GetVolumes(), m.GetVolumeActivation(), m); err != nil {
 		return err
 	}
-	return checkDevices("interface", m.GetInterfaces(), m.GetInterfaceActivation(), m)
+	return checkDevices("interface", m.GetInterfaces(), initial.GetInterfaces(), m.GetInterfaceActivation(), m)
 }
 
-func checkDevices[T interface{ GetAttachmentId() string }](kind string, devices []T, seen map[string]machinev1alpha1.GuestActivation, m *machinev1alpha1.Machine) error {
+func checkDevices[T interface{ GetAttachmentId() string }](kind string, devices, initial []T, seen map[string]machinev1alpha1.GuestActivation, m *machinev1alpha1.Machine) error {
 	if len(seen) == 0 {
 		return nil
 	}
@@ -892,7 +899,13 @@ func checkDevices[T interface{ GetAttachmentId() string }](kind string, devices 
 		if id == "" || count[id] != 1 {
 			return fmt.Errorf("%s activation must name exactly one attachment by its nonempty ID", kind)
 		}
-		if activation == machinev1alpha1.GuestActivation_GUEST_ACTIVATION_NOT_OBSERVED && !guestRunsHere(m) {
+		if activation != machinev1alpha1.GuestActivation_GUEST_ACTIVATION_NOT_OBSERVED {
+			continue
+		}
+		if slices.ContainsFunc(initial, func(d T) bool { return d.GetAttachmentId() == id }) {
+			return fmt.Errorf("%s activation reported as not observed for a boot or inherited device", kind)
+		}
+		if !guestRunsHere(m) {
 			return fmt.Errorf("%s activation not observed when the guest may no longer run here", kind)
 		}
 	}

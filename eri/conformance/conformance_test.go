@@ -85,7 +85,7 @@ func TestGuestActivationNamesAnAttachedDevice(t *testing.T) {
 				VolumeActivation:    map[string]machinev1alpha1.GuestActivation{tc.disk: observed},
 				InterfaceActivation: map[string]machinev1alpha1.GuestActivation{tc.card: observed},
 			}
-			if err := checkActivation(m); (err == nil) != tc.valid {
+			if err := new(machineSuite).checkActivation(m); (err == nil) != tc.valid {
 				t.Fatalf("checking the activations: %v, want valid=%t", err, tc.valid)
 			}
 		})
@@ -102,13 +102,13 @@ func TestGuestActivationBelongsToTheMachineInTheReply(t *testing.T) {
 		&machinev1alpha1.ListMachinesResponse{Machines: []*machinev1alpha1.Machine{first, second}},
 	}
 	for _, reply := range replies {
-		if err := checkActivations(reply); err != nil {
+		if err := new(machineSuite).checkActivations(reply); err != nil {
 			t.Errorf("%T from a runtime that cannot tell: %v", reply, err)
 		}
 	}
 	second.VolumeActivation = map[string]machinev1alpha1.GuestActivation{"first": machinev1alpha1.GuestActivation_GUEST_ACTIVATION_OBSERVED}
 	for _, reply := range replies {
-		if err := checkActivations(reply); err == nil {
+		if err := new(machineSuite).checkActivations(reply); err == nil {
 			t.Errorf("%T accepted an activation from another machine", reply)
 		}
 	}
@@ -151,8 +151,60 @@ func TestGuestActivationOnlyWarnsAboutARunningGuest(t *testing.T) {
 				InterfaceActivation: map[string]machinev1alpha1.GuestActivation{"card": notSeen},
 			}
 			tc.change(m)
-			if err := checkActivation(m); (err == nil) != tc.valid {
+			if err := new(machineSuite).checkActivation(m); (err == nil) != tc.valid {
 				t.Fatalf("checking the activations: %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestGuestActivationAfterPromotion(t *testing.T) {
+	const pending = machinev1alpha1.GuestActivation_GUEST_ACTIVATION_NOT_OBSERVED
+	const observed = machinev1alpha1.GuestActivation_GUEST_ACTIVATION_OBSERVED
+	s := &machineSuite{specs: map[string]*machinev1alpha1.MachineSpec{
+		"src": {
+			Volumes:    []*machinev1alpha1.Volume{{Name: "root", AttachmentId: "source-disk"}},
+			Interfaces: []*machinev1alpha1.Interface{{Name: "eth0", AttachmentId: "source-card"}},
+		},
+		"dst": {
+			Volumes:    []*machinev1alpha1.Volume{{Name: "root", AttachmentId: "disk"}},
+			Interfaces: []*machinev1alpha1.Interface{{Name: "eth0", AttachmentId: "card"}},
+		},
+	}}
+	for _, tc := range []struct {
+		name       string
+		disk, card machinev1alpha1.GuestActivation
+		wantError  string
+		later      bool
+	}{
+		{"inherited disk", pending, observed, "volume", false},
+		{"inherited card", observed, pending, "interface", false},
+		{"activated", observed, observed, "", false},
+		{"unknown", 0, 99, "", false},
+		{"later disk with the old name", pending, observed, "", true},
+		{"later card with the old name", observed, pending, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diskID, cardID := "disk", "card"
+			if tc.later {
+				diskID, cardID = "later-disk", "later-card"
+			}
+			m := &machinev1alpha1.Machine{
+				Ref: machineRef("dst", "vm", 2), Mode: active, State: machinev1alpha1.MachineState_MACHINE_STATE_RUNNING,
+				Volumes:             []*machinev1alpha1.Volume{{Name: "root", AttachmentId: diskID}},
+				Interfaces:          []*machinev1alpha1.Interface{{Name: "eth0", AttachmentId: cardID}},
+				VolumeActivation:    map[string]machinev1alpha1.GuestActivation{diskID: tc.disk},
+				InterfaceActivation: map[string]machinev1alpha1.GuestActivation{cardID: tc.card},
+			}
+			for _, reply := range []any{
+				&machinev1alpha1.PromoteResponse{Machine: m},
+				&machinev1alpha1.GetMachineResponse{Machine: m},
+				&machinev1alpha1.ListMachinesResponse{Machines: []*machinev1alpha1.Machine{m}},
+			} {
+				err := s.checkActivations(reply)
+				if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+					t.Errorf("%T: got %v, want error about %q", reply, err, tc.wantError)
+				}
 			}
 		})
 	}
