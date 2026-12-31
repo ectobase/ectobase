@@ -18,7 +18,8 @@ type VolumePluginApplyConfiguration struct {
 	// volume is attached with them. What is already attached stays with the plugin that
 	// did it.
 	AmbiguousDrivers []string `json:"ambiguousDrivers,omitempty"`
-	// Ready: the plugin passed its last check. While it does not, its entry stays.
+	// Ready: the plugin passes its check, as in networkPlugins. While it does not, its
+	// entry stays.
 	Ready *bool `json:"ready,omitempty"`
 	// InstanceID names the running process of the plugin. It changes when the plugin
 	// restarts, which affects no volume.

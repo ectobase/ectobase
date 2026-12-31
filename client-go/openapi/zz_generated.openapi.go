@@ -7279,7 +7279,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCall
 					},
 					"ready": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ready: the plugin passed its last check. While it does not, its entry stays, and nothing new is placed or attached with it.",
+							Description: "Ready: the plugin passes its check. One that fails it a few times in a row (--probe-failure-threshold of the computelet) is not ready until it passes again. Its entry stays, and nothing new is placed with it.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
@@ -8333,7 +8333,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumePlugin(ref common.ReferenceCallb
 					},
 					"ready": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ready: the plugin passed its last check. While it does not, its entry stays.",
+							Description: "Ready: the plugin passes its check, as in networkPlugins. While it does not, its entry stays.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",

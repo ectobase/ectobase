@@ -435,6 +435,12 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 			return nil, fmt.Errorf("no plugin %q", r.Method)
 		}
 		return func() { plugin.SetUnready(r.On) }, nil
+	case wire.HostKeepsRestarting:
+		plugin, ok := map[string]*restarts{wire.NetworkSocket: &h.networkRestarts, wire.VolumeSocket: &h.volumeRestarts}[r.Method]
+		if !ok {
+			return nil, fmt.Errorf("no plugin %q", r.Method)
+		}
+		return func() { plugin.set(r.On) }, nil
 	case wire.HostLacksDriver:
 		return func() {
 			drivers := "fake" // as it is made (fake.NewVolumePlugin)

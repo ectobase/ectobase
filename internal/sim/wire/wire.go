@@ -264,11 +264,11 @@ type Request struct {
 	// Name is the host, cell or provider.
 	Name string `json:",omitempty"`
 
-	Method string `json:",omitempty"` // HostLoseAnswers, HostDelaysCalls, HostFailsCheck
+	Method string `json:",omitempty"` // HostLoseAnswers, HostDelaysCalls, HostFailsCheck, HostKeepsRestarting
 	Count  int    `json:",omitempty"` // HostLoseAnswers, HostTakesInterfaces
 	Point  string `json:",omitempty"` // HostCrashAt, HostTransfers
 	Group  string `json:",omitempty"` // HostMigrationGroup
-	On     bool   `json:",omitempty"` // HostDelaysCalls, HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes, ProviderLosesBackend, ProviderReleases
+	On     bool   `json:",omitempty"` // HostDelaysCalls, HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostKeepsRestarting, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes, ProviderLosesBackend, ProviderReleases
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -313,6 +313,8 @@ const (
 	HostKeepsDisks  = "host keeps-disks"
 	// HostFailsCheck is Host.FailsCheck; the plugin is in Method.
 	HostFailsCheck = "host fails-check"
+	// HostKeepsRestarting is Host.KeepsRestarting of pkg/sim; the plugin is in Method.
+	HostKeepsRestarting = "host keeps-restarting"
 	// HostLacksDriver is Host.LacksDriver of pkg/sim.
 	HostLacksDriver = "host lacks-driver"
 	// HostKeepsADisk is Host.KeepsADisk of pkg/sim.

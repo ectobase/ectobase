@@ -1437,7 +1437,7 @@ NetworkPlugin is a network plugin on a host, as the computelet found it.
 :   The plugin takes any number of interfaces. Capacity is not set then.
 
 `ready`{ #networkplugin-ready } boolean · **required**
-:   The plugin passed its last check. While it does not, its entry stays, and nothing new is placed or attached with it.
+:   The plugin passes its check. One that fails it a few times in a row (`--probe-failure-threshold` of the computelet) is not ready until it passes again. Its entry stays, and nothing new is placed with it.
 
 ### VolumePlugin { #volumeplugin }
 
@@ -1455,7 +1455,7 @@ VolumePlugin is a volume plugin on a host, as the computelet found it.
 :   `ambiguousDrivers` are those drivers that another plugin of the host supports too. No volume is attached with them. What is already attached stays with the plugin that did it.
 
 `ready`{ #volumeplugin-ready } boolean · **required**
-:   The plugin passed its last check. While it does not, its entry stays.
+:   The plugin passes its check, as in `networkPlugins`. While it does not, its entry stays.
 
 `instanceID`{ #volumeplugin-instanceid } string
 :   `instanceID` names the running process of the plugin. It changes when the plugin restarts, which affects no volume.

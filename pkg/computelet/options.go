@@ -35,6 +35,9 @@ const (
 	// DefaultMigrationPollInterval is how often a source's machine is
 	// observed while its live migration runs.
 	DefaultMigrationPollInterval = 500 * time.Millisecond
+	// DefaultProbeFailureThreshold is how many probes in a row must fail before an
+	// endpoint counts as not ready.
+	DefaultProbeFailureThreshold = 3
 	// DefaultRuntimeStallThreshold is how many ListMachines calls must time out in a
 	// row before the host is not Ready.
 	DefaultRuntimeStallThreshold = 3
@@ -95,6 +98,10 @@ type Options struct {
 	// renewed at the latest ProbePeriod and twice ProbeTimeout after the last
 	// time: together they must be shorter than LeaseDuration. Default ProbePeriod.
 	ProbeTimeout time.Duration
+	// ProbeFailureThreshold is how many probes of an endpoint must fail in a row before
+	// the Host says that it is not ready (see probed). The Lease does not wait for it.
+	// Default DefaultProbeFailureThreshold.
+	ProbeFailureThreshold int
 	// RuntimeStallThreshold is how many ListMachines calls must time out in a row
 	// before the host is not Ready although the MachineRuntime passes its probe
 	// (see endpoints.stalled). Default DefaultRuntimeStallThreshold.
@@ -213,8 +220,8 @@ func (o *Options) complete() error {
 	if o.LeaseDuration < time.Second {
 		return errors.New("computelet options: LeaseDuration must be at least a second")
 	}
-	if o.ProbePeriod < 0 || o.ProbeTimeout < 0 || o.RuntimeStallThreshold < 0 {
-		return errors.New("computelet options: ProbePeriod, ProbeTimeout and RuntimeStallThreshold must not be negative")
+	if o.ProbePeriod < 0 || o.ProbeTimeout < 0 || o.ProbeFailureThreshold < 0 || o.RuntimeStallThreshold < 0 {
+		return errors.New("computelet options: ProbePeriod, ProbeTimeout, ProbeFailureThreshold and RuntimeStallThreshold must not be negative")
 	}
 	if o.ProbePeriod == 0 {
 		o.ProbePeriod = o.LeaseDuration / 4
@@ -224,6 +231,9 @@ func (o *Options) complete() error {
 	}
 	if o.ProbePeriod+2*o.ProbeTimeout >= o.LeaseDuration {
 		return fmt.Errorf("computelet options: ProbePeriod (%s) and twice ProbeTimeout (%s) must together be shorter than LeaseDuration (%s): the Lease could run out between two renewals", o.ProbePeriod, o.ProbeTimeout, o.LeaseDuration)
+	}
+	if o.ProbeFailureThreshold == 0 {
+		o.ProbeFailureThreshold = DefaultProbeFailureThreshold
 	}
 	if o.RuntimeStallThreshold == 0 {
 		o.RuntimeStallThreshold = DefaultRuntimeStallThreshold

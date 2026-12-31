@@ -679,6 +679,86 @@ var cellFullPluginsOut = scenario("cell-full-plugins-out",
 		return w.fencedNothing(ctx)
 	}, TwoCells, TwoHosts)
 
+// pluginsRestart: a probe that meets a plugin as it starts closes no host.
+var pluginsRestart = scenario("plugins-restart",
+	"On every host of a cell the network plugin and the volume plugin restart again and again, and every other probe meets them as they start. New VMs look for a place there meanwhile. No host says that a plugin is not ready, the cell gives no VM back, and each starts at its first epoch.",
+	func(ctx context.Context, w *world) error {
+		here := w.cells[0]
+		class, err := w.class(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
+		if err != nil {
+			return err
+		}
+		plugins := []sim.Plugin{sim.NetworkPlugin, sim.VolumePlugin}
+		for _, h := range here.Hosts() {
+			for _, plugin := range plugins {
+				if err := w.pluginReady(ctx, here, h, plugin, true); err != nil {
+					return err
+				}
+			}
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		hosts, err := here.api.Watch(ctx, &runtimev1alpha1.HostList{})
+		if err != nil {
+			return err
+		}
+		defer hosts.Stop()
+		closed := make(chan error, 1)
+		go func() {
+			for e := range hosts.ResultChan() {
+				h, ok := e.Object.(*runtimev1alpha1.Host)
+				if !ok {
+					continue
+				}
+				for _, t := range []string{runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady} {
+					if !meta.IsStatusConditionTrue(h.Status.Conditions, t) {
+						select {
+						case closed <- fmt.Errorf("%s: %s", h.Name, condition(h.Status.Conditions, t)):
+						default:
+						}
+					}
+				}
+			}
+		}()
+		for _, h := range here.Hosts() {
+			for _, plugin := range plugins {
+				w.atTheEnd(func(ctx context.Context) error { return h.KeepsRestarting(ctx, plugin, false) })
+				if err := h.KeepsRestarting(ctx, plugin, true); err != nil {
+					return err
+				}
+			}
+		}
+		// One a second, so that they come at every moment between two probes.
+		var all []*computev1alpha1.Machine
+		for i := range 6 {
+			name := fmt.Sprintf("vm-%d", i)
+			if err := w.volume(ctx, name); err != nil {
+				return err
+			}
+			m := w.machine(name, []*cell{here}, withVolume(name), ofClass(class))
+			if err := w.central.Create(ctx, m); err != nil {
+				return err
+			}
+			all = append(all, m)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		for _, m := range all {
+			if err := w.startsIn(ctx, m, here, 1); err != nil {
+				return fmt.Errorf("%s gives no VM back for a plugin that restarts:\n%w", here.Name(), err)
+			}
+		}
+		select {
+		case why := <-closed:
+			return w.unexpected("no host of "+here.Name()+" says that a plugin is not ready", why, 0, w.in(here, "get hosts -o yaml"))
+		default:
+		}
+		return w.fencedNothing(ctx)
+	}, TwoHosts)
+
 // providerOutBriefly counts what a short outage costs: a VM that is about to start may go to
 // another cell for it, and nothing that runs is touched.
 var providerOutBriefly = scenario("provider-out-briefly",

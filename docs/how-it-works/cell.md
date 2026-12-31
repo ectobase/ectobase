@@ -136,8 +136,9 @@ one that
 - has no usable allocation record, or still lets go of something after a loss
 - has a failing volume plugin, network plugin or provider that this Machine needs
 
-So a short outage of a plugin can send a VM that is about to start to another cell. It touches none that
-runs. After a start of the cell scheduler, the cell gives nothing back until each host had the time of
+So an outage of a plugin can send a VM that is about to start to another cell. It touches none that
+runs. A plugin that only restarts does not count as failing: that takes
+[three failed probes in a row](../operate/hosts.md#when-the-machine-runtime-counts-as-down). After a start of the cell scheduler, the cell gives nothing back until each host had the time of
 one Lease to renew it. After a [restore of the cell's etcd](../operate/restore.md#restoring-a-cells-etcd)
 it waits until that procedure is over, as it cannot know before that the Machine never ran there.
 

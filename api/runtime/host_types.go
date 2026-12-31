@@ -107,8 +107,9 @@ type NetworkPlugin struct {
 	Capacity int64
 	// Unlimited: the plugin takes any number of interfaces. Capacity is not set then.
 	Unlimited bool
-	// Ready: the plugin passed its last check. While it does not, its entry stays, and
-	// nothing new is placed or attached with it.
+	// Ready: the plugin passes its check. One that fails it a few times in a row
+	// (--probe-failure-threshold of the computelet) is not ready until it passes again.
+	// Its entry stays, and nothing new is placed with it.
 	Ready bool
 }
 
@@ -122,7 +123,8 @@ type VolumePlugin struct {
 	// volume is attached with them. What is already attached stays with the plugin that
 	// did it.
 	AmbiguousDrivers []string
-	// Ready: the plugin passed its last check. While it does not, its entry stays.
+	// Ready: the plugin passes its check, as in networkPlugins. While it does not, its
+	// entry stays.
 	Ready bool
 	// InstanceID names the running process of the plugin. It changes when the plugin
 	// restarts, which affects no volume.

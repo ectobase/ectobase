@@ -62,7 +62,8 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", computelet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", computelet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every --probe-period.")
 	fs.DurationVar(&c.options.ProbePeriod, "probe-period", 0, "How often the machine runtime and the plugins are probed, and the Host's Lease is renewed. 0: a quarter of --lease-duration.")
-	fs.DurationVar(&c.options.ProbeTimeout, "probe-timeout", 0, "How long an endpoint may take to pass its probe. A machine runtime that fails one makes the host not Ready, a plugin only itself. 0: --probe-period. The period and twice the timeout must be shorter than --lease-duration.")
+	fs.DurationVar(&c.options.ProbeTimeout, "probe-timeout", 0, "How long an endpoint may take to pass its probe. 0: --probe-period. The period and twice the timeout must be shorter than --lease-duration.")
+	fs.IntVar(&c.options.ProbeFailureThreshold, "probe-failure-threshold", computelet.DefaultProbeFailureThreshold, "How many probes in a row must fail before the machine runtime counts as not ready, which makes the host not Ready, or a plugin, which makes only itself not ready. One that passes makes it ready at once. The Host's Lease is renewed only after a probe that the machine runtime passed, whatever this is.")
 	fs.IntVar(&c.options.RuntimeStallThreshold, "runtime-stall-threshold", computelet.DefaultRuntimeStallThreshold, "How many ListMachines calls in a row must run into --call-timeout before the host is not Ready although its machine runtime passes the probe; any call that the runtime answers in between starts the count anew. A call about one VM never counts.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", computelet.DefaultCallTimeout, "How long one ERI call about a VM, or ListMachines, may take.")
 	fs.DurationVar(&c.options.TerminatedGrace, "terminated-grace", computelet.DefaultTerminatedGrace, "How long a machine must stay TERMINATED while it should run before the computelet asks the cell to recover it.")
@@ -83,6 +84,9 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 		}
 		if !filepath.IsAbs(c.options.PluginDir) {
 			return nil, errors.New("--plugin-dir must be an absolute path")
+		}
+		if c.options.ProbeFailureThreshold < 1 {
+			return nil, errors.New("--probe-failure-threshold must be at least 1")
 		}
 		if c.options.RuntimeStallThreshold < 1 {
 			return nil, errors.New("--runtime-stall-threshold must be at least 1")

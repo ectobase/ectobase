@@ -340,6 +340,7 @@ The computelets of a cell: a Deployment for each of [`cell.hosts`](#cell-hosts).
     | [`metrics-bind-address`](cli/ectobase-computelet.md#metrics-bind-address) | `"0"` |  |
     | [`migration-poll-interval`](cli/ectobase-computelet.md#migration-poll-interval) | `500ms` |  |
     | [`plugin-dir`](cli/ectobase-computelet.md#plugin-dir) | `/run/ectobase/plugins` | under /run/ectobase, which the pod mounts; every socket in it is one plugin of the host |
+    | [`probe-failure-threshold`](cli/ectobase-computelet.md#probe-failure-threshold) | `3` |  |
     | [`probe-period`](cli/ectobase-computelet.md#probe-period) | `0s` | 0s: a quarter of lease-duration |
     | [`probe-timeout`](cli/ectobase-computelet.md#probe-timeout) | `0s` | 0s: probe-period. probe-period and twice probe-timeout must be shorter than lease-duration |
     | [`restage-interval`](cli/ectobase-computelet.md#restage-interval) | `1m0s` |  |
