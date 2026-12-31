@@ -143,19 +143,33 @@ What a machine runtime keeps of the output, and how much input it takes, is in i
 
 ## When the machine runtime counts as down
 
-The computelet probes the machine runtime and the plugins, much as a kubelet probes a container. While the
-runtime fails, the host is not `Ready` and its Lease is not renewed. Once the Lease has run out and the
-grace period is over, the host is [lost](cell.md#when-a-host-is-lost-and-when-it-is-back).
+The computelet probes the machine runtime and the plugins, much as a kubelet probes a container. After a few
+failed probes in a row the host is not `Ready`, or the plugin not `ready`, and the first one that passes makes
+it ready again. So a plugin can restart without closing its host.
+
+**The Lease does not wait for that.** It is renewed only after a probe that the runtime passed. Once it has run
+out and the grace period is over, the host is [lost](cell.md#when-a-host-is-lost-and-when-it-is-back), whatever
+the threshold is.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--probe-period` | `0s`: a quarter of `--lease-duration`, so 10s | how often it probes, and renews the Lease if the runtime passes |
-| `--probe-timeout` | `0s`: `--probe-period`, so 10s | how long an endpoint may take to pass. The first failure makes the host not `Ready`, or the plugin not `ready` |
+| `--probe-timeout` | `0s`: `--probe-period`, so 10s | how long an endpoint may take to pass |
+| `--probe-failure-threshold` | `3` | how many probes in a row have to fail before the host is not `Ready`, or the plugin not `ready`. With `1` the first failure counts |
 | `--runtime-stall-threshold` | `3` | how many `ListMachines` calls in a row must run into `--call-timeout` before the host is not `Ready` although the runtime passes the probe |
 
 `--probe-period` and twice `--probe-timeout` together have to be shorter than `--lease-duration`. Otherwise
 the computelet does not start: it probes the runtime first and then the plugins, and the Lease could run
 out between two renewals.
+
+**A broken plugin shows after the threshold**, by default within 30 seconds. A VM that is placed there before
+waits: the computelet calls nothing that failed its last probe, and looks again until it passes. To have it show
+earlier, lower the threshold or the period.
+
+**Some failures count at once:** another plugin or runtime at the same socket, and one that ectobase cannot use, as
+its contract version or its services are not the right ones. After its own start, the computelet counts nothing as
+ready before it has passed once. What a provider's controller reports about a host is no probe, and counts at
+once too.
 
 **One VM does not make a host fail.** Only calls about the whole runtime count. A call about one VM that hangs
 holds that VM, and closes the host for new VMs only if it may bring something that the host's record does
@@ -178,8 +192,9 @@ runtime, drain the host first.
 computelet looks there at every heartbeat, and each socket says which plugin it is and what it serves. So you
 add or remove a plugin without a change to the computelet. Put nothing else into that directory.
 
-The Host lists the plugins in `status.networkPlugins` and `status.volumePlugins`. One that fails its probe
-stays there with `ready: false`. One that never answered is not listed. The conditions `NetworkPluginsReady`
+The Host lists the plugins in `status.networkPlugins` and `status.volumePlugins`. One that
+[fails its probes](#when-the-machine-runtime-counts-as-down) stays there with `ready: false`. One that never
+answered is not listed, and one whose socket is gone goes after as many probes. The conditions `NetworkPluginsReady`
 and `VolumePluginsReady` say what is wrong. They do not change the Host's `Ready`:
 
 | Reason | Meaning |

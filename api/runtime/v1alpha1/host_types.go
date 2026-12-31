@@ -132,8 +132,9 @@ type NetworkPlugin struct {
 	// Unlimited: the plugin takes any number of interfaces. Capacity is not set then.
 	// +optional
 	Unlimited bool `json:"unlimited,omitempty"`
-	// Ready: the plugin passed its last check. While it does not, its entry stays, and
-	// nothing new is placed or attached with it.
+	// Ready: the plugin passes its check. One that fails it a few times in a row
+	// (--probe-failure-threshold of the computelet) is not ready until it passes again.
+	// Its entry stays, and nothing new is placed with it.
 	Ready bool `json:"ready"`
 }
 
@@ -150,7 +151,8 @@ type VolumePlugin struct {
 	// +optional
 	// +listType=set
 	AmbiguousDrivers []string `json:"ambiguousDrivers,omitempty"`
-	// Ready: the plugin passed its last check. While it does not, its entry stays.
+	// Ready: the plugin passes its check, as in networkPlugins. While it does not, its
+	// entry stays.
 	Ready bool `json:"ready"`
 	// InstanceID names the running process of the plugin. It changes when the plugin
 	// restarts, which affects no volume.

@@ -26,6 +26,7 @@ func TestParseFlags(t *testing.T) {
 		"--call-timeout=5s",
 		"--probe-period=4s",
 		"--probe-timeout=3s",
+		"--probe-failure-threshold=2",
 		"--runtime-stall-threshold=5",
 		"--terminated-grace=45s",
 		"--migration-poll-interval=250ms",
@@ -57,8 +58,8 @@ func TestParseFlags(t *testing.T) {
 	if o.RestageInterval != 10*time.Second {
 		t.Errorf("restage interval %v, want 10s", o.RestageInterval)
 	}
-	if o.ProbePeriod != 4*time.Second || o.ProbeTimeout != 3*time.Second || o.RuntimeStallThreshold != 5 {
-		t.Errorf("probe period %v, timeout %v, stall threshold %d", o.ProbePeriod, o.ProbeTimeout, o.RuntimeStallThreshold)
+	if o.ProbePeriod != 4*time.Second || o.ProbeTimeout != 3*time.Second || o.ProbeFailureThreshold != 2 || o.RuntimeStallThreshold != 5 {
+		t.Errorf("probe period %v, timeout %v, failure threshold %d, stall threshold %d", o.ProbePeriod, o.ProbeTimeout, o.ProbeFailureThreshold, o.RuntimeStallThreshold)
 	}
 	if o.TerminatedGrace != 45*time.Second {
 		t.Errorf("terminated grace %v", o.TerminatedGrace)
@@ -95,6 +96,7 @@ func TestParseFlagsRejects(t *testing.T) {
 		"bad host label":      append(base, "--host-labels=zone"),
 		"unknown flag":        append(base, "--bogus"),
 		"relative plugin dir": append(base, "--plugin-dir=plugins"),
+		"no threshold":        append(base, "--probe-failure-threshold=0"),
 		"no stall threshold":  append(base, "--runtime-stall-threshold=0"),
 		"no plugin dir":       append(base, "--plugin-dir="),
 	}

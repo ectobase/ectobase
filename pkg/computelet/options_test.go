@@ -45,7 +45,7 @@ func TestOptionsDefaults(t *testing.T) {
 		o.MigrationPollInterval != DefaultMigrationPollInterval || DefaultMigrationPollInterval != 500*time.Millisecond {
 		t.Fatalf("defaults not applied: %+v", o)
 	}
-	if o.ProbePeriod != 10*time.Second || o.ProbeTimeout != 10*time.Second || o.RuntimeStallThreshold != 3 {
+	if o.ProbePeriod != 10*time.Second || o.ProbeTimeout != 10*time.Second || o.ProbeFailureThreshold != 3 || o.RuntimeStallThreshold != 3 {
 		t.Fatalf("the probe's defaults are not applied: %+v", o)
 	}
 	labels := o.hostLabels()
@@ -65,6 +65,7 @@ func TestOptionsValidation(t *testing.T) {
 		"negative probe period":  func(o *Options) { o.ProbePeriod = -time.Second },
 		"negative probe timeout": func(o *Options) { o.ProbeTimeout = -time.Second },
 		"negative threshold":     func(o *Options) { o.RuntimeStallThreshold = -1 },
+		"negative failures":      func(o *Options) { o.ProbeFailureThreshold = -1 },
 		"a period as long as the lease": func(o *Options) {
 			o.ProbePeriod, o.ProbeTimeout = 40*time.Second, time.Second
 		},

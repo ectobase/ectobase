@@ -22,7 +22,7 @@ import (
 
 // PluginProbe is what one beat learned of one plugin socket: what its
 // Identity last answered (nil: it never did), and why it fails its check
-// now, if it does.
+// now, if it does and that counts (see probed).
 type PluginProbe struct {
 	Endpoint string
 	Info     *identityv1alpha1.GetInfoResponse
@@ -33,7 +33,7 @@ type PluginProbe struct {
 type HostPlugin struct {
 	Endpoint string
 	capability.Plugin
-	// Ready: it passed its last check.
+	// Ready: it passes its check, or has not failed it often enough (see probed).
 	Ready bool
 }
 
@@ -44,7 +44,7 @@ type HostVolumePlugin struct {
 	// Drivers are the volume connection drivers it supports, sorted, and
 	// Ambiguous those another plugin of the host claims too.
 	Drivers, Ambiguous []string
-	// Ready: it passed its last check.
+	// Ready: it passes its check, or has not failed it often enough (see probed).
 	Ready bool
 	// InstanceID is its process, for diagnosis only.
 	InstanceID string

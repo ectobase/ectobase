@@ -29,6 +29,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
@@ -309,6 +310,9 @@ func (e *endpoints) VolumePluginFor(driver string) (volumeConn, error) {
 // everything that does not need it, and keeps its running machines. Nothing
 // is called through it meanwhile, so a wedged socket does not hold the
 // instance reconciler's single worker either.
+//
+// The Host shows a failure only once Options.ProbeFailureThreshold probes in a row failed
+// (see probed). The Lease and the instance reconciler go by each probe.
 type heartbeat struct {
 	client client.Client
 	// reader reads the CellIdentity past the cache: a host may only get it.
@@ -378,6 +382,10 @@ type heartbeat struct {
 	// whose MachineRuntime check passed found of them (see checkPlugins).
 	sockets *pluginSockets
 	plugins hostPlugins
+	// probedRuntime is what the probes of the MachineRuntime came to, and probedPlugins
+	// those of each plugin socket, by endpoint.
+	probedRuntime probed
+	probedPlugins map[string]*probed
 	// networkReady and volumesReady are when the plugin conditions took
 	// their status.
 	networkReady, volumesReady since
@@ -391,6 +399,38 @@ type hostPlugins struct {
 	volumesReady metav1.Condition
 	// sockets are the plugins' sockets, by endpoint.
 	sockets map[string]*pluginSocket
+	// missed are the endpoints that failed this beat's probe, and are listed as if they
+	// had passed (see probed): nothing is called through them.
+	missed map[string]bool
+}
+
+// probed is what the probes of one endpoint came to. The Host goes on to say of it what it
+// said when it last passed, until Options.ProbeFailureThreshold probes in a row failed: a
+// probe that meets a plugin as it starts must not close the host for a whole period. Before
+// it passed once, it is not ready.
+type probed struct {
+	// info is what it said of itself when it last passed; nil: it is not ready.
+	info *identityv1alpha1.GetInfoResponse
+	// failed counts the probes that failed since.
+	failed int
+	// socket is a plugin's, as it was last there.
+	socket *pluginSocket
+}
+
+func (p *probed) ready() bool { return p.info != nil }
+
+// take takes the outcome of one more probe: err, and what the endpoint says of itself (nil:
+// nothing). A failure that does not pass by itself counts at once (see passes), and so does
+// another provider at the endpoint.
+func (p *probed) take(info *identityv1alpha1.GetInfoResponse, err error, threshold int) {
+	if err == nil {
+		p.info, p.failed = info, 0
+		return
+	}
+	p.failed++
+	if p.failed >= threshold || !passes(err) || info != nil && info.GetProvider() != p.info.GetProvider() {
+		p.info = nil
+	}
 }
 
 // since is when a condition took its status.
@@ -444,10 +484,19 @@ func (h *heartbeat) NeedLeaderElection() bool { return false }
 func (h *heartbeat) beat(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 	caps, checkErr := h.check(ctx)
-	usableErr := checkErr
-	if usableErr == nil {
-		if err := h.eps.stalled(h.opts.RuntimeStallThreshold); err != nil {
-			usableErr = fmt.Errorf("MachineRuntime endpoint: %w", err)
+	// What the Host says waits for the threshold of failed probes; the Lease and the
+	// instance reconciler go by this one.
+	usableErr, shownErr := checkErr, checkErr
+	if h.probedRuntime.ready() {
+		shownErr = nil
+	}
+	if err := h.eps.stalled(h.opts.RuntimeStallThreshold); err != nil {
+		err = fmt.Errorf("MachineRuntime endpoint: %w", err)
+		if usableErr == nil {
+			usableErr = err
+		}
+		if shownErr == nil {
+			shownErr = err
 		}
 	}
 	migration, err := h.migrationLabels(ctx, caps, checkErr)
@@ -462,10 +511,10 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		log.Error(err, "comparing the host's CAs with the cell's")
 		return nil
 	}
-	ready := HostReady(usableErr)
+	ready := HostReady(shownErr)
 	if behind != "" {
 		delete(migration, runtimev1alpha1.LabelLiveMigration)
-		if usableErr == nil {
+		if shownErr == nil {
 			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonTrustBehind, behind
 		}
 	}
@@ -490,7 +539,7 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		log.Error(err, "registering the host")
 		return nil
 	}
-	if err := h.applyRuntimeReport(ctx, HostReady(usableErr), caps); err != nil {
+	if err := h.applyRuntimeReport(ctx, HostReady(shownErr), h.probedRuntime.info.GetCapabilities()); err != nil {
 		log.Error(err, "reporting the machine runtime's readiness")
 	}
 	// Only the check gates the instance reconciler: a stall does not, so
@@ -623,6 +672,7 @@ func (h *heartbeat) checkPlugins(ctx context.Context, caps map[string]string, ch
 			})
 		}
 		wg.Wait()
+		probes = h.judge(ctx, probes, &found)
 		if scanErr != nil {
 			probes = append(probes, PluginProbe{Endpoint: h.opts.PluginDir, Err: scanErr})
 		}
@@ -647,6 +697,49 @@ func (h *heartbeat) checkPlugins(ctx context.Context, caps map[string]string, ch
 	return h.plugins
 }
 
+// judge is probes as the Host shows them (see probed): one that failed, though its endpoint
+// still counts as ready, shows what that said last. So does a plugin whose socket is not in
+// the directory, as while its pod restarts, unless the same plugin is at another socket now.
+func (h *heartbeat) judge(ctx context.Context, probes []PluginProbe, found *hostPlugins) []PluginProbe {
+	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
+	if h.probedPlugins == nil {
+		h.probedPlugins = map[string]*probed{}
+	}
+	found.missed = map[string]bool{}
+	missed := func(endpoint string, p *probed, err error) PluginProbe {
+		log.Info("a plugin failed its probe", "endpoint", endpoint, "plugin", p.info.GetProvider(), "failed", p.failed, "threshold", h.opts.ProbeFailureThreshold, "reason", err.Error())
+		found.missed[endpoint] = true
+		return PluginProbe{Endpoint: endpoint, Info: p.info}
+	}
+	for i, probe := range probes {
+		p := h.probedPlugins[probe.Endpoint]
+		if p == nil {
+			p = &probed{}
+			h.probedPlugins[probe.Endpoint] = p
+		}
+		p.socket = found.sockets[probe.Endpoint]
+		if p.take(probe.Info, probe.Err, h.opts.ProbeFailureThreshold); probe.Err != nil && p.ready() {
+			probes[i] = missed(probe.Endpoint, p, probe.Err)
+		}
+	}
+	for _, endpoint := range slices.Sorted(maps.Keys(h.probedPlugins)) {
+		if found.sockets[endpoint] != nil {
+			continue
+		}
+		p := h.probedPlugins[endpoint]
+		p.take(nil, errSocketGone, h.opts.ProbeFailureThreshold)
+		if !p.ready() || slices.ContainsFunc(probes, func(o PluginProbe) bool { return o.Info.GetProvider() == p.info.GetProvider() }) {
+			delete(h.probedPlugins, endpoint)
+			continue
+		}
+		found.sockets[endpoint] = p.socket
+		probes = append(probes, missed(endpoint, p, errSocketGone))
+	}
+	return probes
+}
+
+var errSocketGone = errors.New("its socket is gone")
+
 // forgot adds to a Host's plugins condition that the plugin of e no longer knows it.
 func forgot(c *metav1.Condition, e *JournalEntry) {
 	why := fmt.Sprintf("%s: %v (plugin %s). %s", e.Key.describe(), errPluginForgot, e.Key.Plugin, forgottenWayOut)
@@ -658,15 +751,18 @@ func forgot(c *metav1.Condition, e *JournalEntry) {
 }
 
 // pluginConns are the clients of plugins, by name, each of the session and
-// bound to its plugin: nothing is called once the socket is another's.
+// bound to its plugin: nothing is called once the socket is another's. One that failed this
+// beat's probe is not ready here, whatever the Host says: a call to it might get no answer,
+// which holds its VM until somebody knows what it did, and the worker for as long.
 func (h *heartbeat) pluginConns(plugins hostPlugins) (map[string]pluginConn, map[string]volumeConn) {
 	network := make(map[string]pluginConn, len(plugins.network))
 	for _, p := range plugins.network {
-		network[p.Name] = pluginConn{name: p.Name, endpoint: p.Endpoint, kinds: slices.Clone(p.DeviceKinds), ready: p.Ready,
+		network[p.Name] = pluginConn{name: p.Name, endpoint: p.Endpoint, kinds: slices.Clone(p.DeviceKinds), ready: p.Ready && !plugins.missed[p.Endpoint],
 			client: networkpluginv1alpha1.NewNetworkPluginClient(h.eri.pluginConn(plugins.sockets[p.Endpoint], p.Name))}
 	}
 	volumes := make(map[string]volumeConn, len(plugins.volume))
 	for _, p := range plugins.volume {
+		p.Ready = p.Ready && !plugins.missed[p.Endpoint]
 		volumes[p.Name] = volumeConn{HostVolumePlugin: p,
 			client: volumepluginv1alpha1.NewVolumePluginClient(h.eri.pluginConn(plugins.sockets[p.Endpoint], p.Name))}
 	}
@@ -678,18 +774,22 @@ func (h *heartbeat) pluginConns(plugins hostPlugins) (map[string]pluginConn, map
 // has the machines on record, if there are any. It returns its
 // capabilities: the device kinds it consumes, and its live migration
 // capability and group, which label the Host.
-func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
+func (h *heartbeat) check(ctx context.Context) (caps map[string]string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.ProbeTimeout)
 	defer cancel()
+	var info *identityv1alpha1.GetInfoResponse
+	defer func() { h.probedRuntime.take(info, err, h.opts.ProbeFailureThreshold) }()
 	info, probe, err := CheckEndpointInfo(ctx, h.runtime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
-	if err == nil {
-		err = checkRuntimeInfo(info)
+	if info != nil {
+		// What it is comes before whether it is ready.
+		if other := checkRuntimeInfo(info); other != nil {
+			err = other
+		} else if has := h.journal.Runtime(); has != "" && has != info.GetProvider() {
+			err = notTheOne{otherRuntime(has, info.GetProvider())}
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("MachineRuntime endpoint: %w", err)
-	}
-	if has := h.journal.Runtime(); has != "" && has != info.GetProvider() {
-		return nil, fmt.Errorf("MachineRuntime endpoint: %w", otherRuntime(has, info.GetProvider()))
 	}
 	h.trust = probe.GetTrustNumber()
 	return info.GetCapabilities(), nil

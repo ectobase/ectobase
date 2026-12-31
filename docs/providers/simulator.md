@@ -108,6 +108,7 @@ environment that another process started. Some things can only be done from Go:
 | `Host.EndMachine` | ends a running machine, as the death of its VM's process does |
 | `Host.PowerOff` | ends a host as the loss of its power does, until `Start` or `Reboot` |
 | `Host.FailsCheck` | one of the host's plugins fails its check for a while |
+| `Host.KeepsRestarting` | one of the host's plugins restarts again and again, and fails every other probe |
 | `Host.LacksDriver` | the host has no plugin for the simulated storage |
 | `Host.TakesInterfaces` | limits how many interfaces the simulated network takes on the host |
 | `Host.LoseAnswers` | the machine runtime does what it is asked for, and the answer is lost |

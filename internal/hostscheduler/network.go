@@ -65,7 +65,7 @@ type HostMisfit struct {
 
 // NetworkFit returns the hosts among hosts that can realize every NIC
 // (network-plugins spec §4.2): rules 1–3 by netclass.Fit on a plugin that
-// passed its last check, and rule 4, the plugin is unlimited, or the NICs on
+// is ready, and rule 4, the plugin is unlimited, or the NICs on
 // it of the instances bound to the host (used) plus the instance's own stay
 // within its capacity. When none fits, it also returns why each host does
 // not, sorted by host. A reason names the NICs and the plugin but not how

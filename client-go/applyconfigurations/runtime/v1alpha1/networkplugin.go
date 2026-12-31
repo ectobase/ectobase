@@ -26,8 +26,9 @@ type NetworkPluginApplyConfiguration struct {
 	Capacity *int64 `json:"capacity,omitempty"`
 	// Unlimited: the plugin takes any number of interfaces. Capacity is not set then.
 	Unlimited *bool `json:"unlimited,omitempty"`
-	// Ready: the plugin passed its last check. While it does not, its entry stays, and
-	// nothing new is placed or attached with it.
+	// Ready: the plugin passes its check. One that fails it a few times in a row
+	// (--probe-failure-threshold of the computelet) is not ready until it passes again.
+	// Its entry stays, and nothing new is placed with it.
 	Ready *bool `json:"ready,omitempty"`
 }
 

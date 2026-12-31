@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase/eri/fake"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
@@ -57,6 +58,8 @@ type host struct {
 	ephemeral *fake.VolumePlugin
 	runs      *runs
 	delayed   delayedCalls
+	// networkRestarts and volumeRestarts are those of network and volumes.
+	networkRestarts, volumeRestarts restarts
 	// late is how long the volume plugin takes to begin to let go of a volume.
 	late atomic.Int64
 	// transfers is how the live migrations that begin here go (wire.TransfersGoOn), a
@@ -142,8 +145,8 @@ func (h *host) boot() {
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.ChainUnaryInterceptor(h.delayed.see, h.runs.see, h.trust.handshake, h.unanswered)),
-		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
-		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.UnaryInterceptor(h.letsGoLate)),
+		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register, grpc.UnaryInterceptor(h.networkRestarts.see(h.network.Restart))),
+		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.ChainUnaryInterceptor(h.volumeRestarts.see(h.volumes.Restart), h.letsGoLate)),
 		serve(filepath.Join(plugins, wire.EphemeralSocket), h.ephemeral.Register),
 	}
 	for i, n := range h.more {
@@ -212,6 +215,39 @@ func (h *host) end(id string) {
 	m, err := h.machines.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: id})
 	if a := m.GetMachine().GetMigration(); err == nil && a.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING && h.transfers.Load() == wire.TransfersGoOn {
 		_, _ = h.machines.CancelMigration(context.Background(), &machinev1alpha1.CancelMigrationRequest{Ref: m.GetMachine().GetRef(), AttemptId: a.GetAttemptId(), TargetEndpoint: a.GetTargetEndpoint()})
+	}
+}
+
+// restarts has a plugin restart after each probe that it passes, while on. The next probe
+// finds it not ready yet.
+type restarts struct {
+	mu           sync.Mutex
+	on, starting bool
+}
+
+func (r *restarts) set(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.on, r.starting = on, false
+}
+
+func (r *restarts) see(restart func()) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		answer, err := next(ctx, req)
+		probe, ok := answer.(*identityv1alpha1.ProbeResponse)
+		if !ok || err != nil {
+			return answer, err
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		switch {
+		case r.starting:
+			r.starting, probe.Ready = false, false
+		case r.on && probe.GetReady():
+			restart()
+			r.starting = true
+		}
+		return probe, nil
 	}
 }
 

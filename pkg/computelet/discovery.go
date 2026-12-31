@@ -398,7 +398,7 @@ func checkNamed(info *identityv1alpha1.GetInfoResponse, service string) error {
 		return err
 	}
 	if info.GetProvider() == "" {
-		return errors.New("its Identity names no provider")
+		return notTheOne{errors.New("its Identity names no provider")}
 	}
 	return nil
 }
@@ -422,7 +422,7 @@ func (s *pluginSocket) check(ctx context.Context) PluginProbe {
 		}
 		s.mu.Unlock()
 		if _, err = s.identify(ctx, probe.GetInstanceId()); err == nil && !probe.GetReady() {
-			err = errors.New("the endpoint reports it is not ready")
+			err = errNotReady
 		}
 	}
 	p.Err = err

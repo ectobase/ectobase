@@ -43,8 +43,8 @@ func VolumeNeeds(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtime
 }
 
 // VolumeFit returns the hosts among hosts that serve the driver of every
-// need: exactly one volume plugin of the host lists it, that plugin passed
-// its last check, and the driver is not ambiguous there. When none does, it
+// need: exactly one volume plugin of the host lists it, that plugin is
+// ready, and the driver is not ambiguous there. When none does, it
 // also returns why, sorted by host.
 func VolumeFit(hosts []HostInfo, needs []VolumeNeed) ([]HostInfo, []HostMisfit) {
 	if len(needs) == 0 {

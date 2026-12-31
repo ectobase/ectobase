@@ -152,7 +152,7 @@ func (h *Host) KeepsADisk(ctx context.Context, keeps bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsADisk, Name: h.name, On: keeps})
 }
 
-// Plugin is one of a host's plugins (Host.FailsCheck).
+// Plugin is one of a host's plugins (Host.FailsCheck, Host.KeepsRestarting).
 type Plugin string
 
 const (
@@ -164,9 +164,16 @@ const (
 
 // FailsCheck says whether the host's plugin fails its check from now on, as one does whose
 // backend it cannot reach: it answers, and what it has stays, but the host takes nothing new
-// that needs it.
+// that needs it. That begins after a few probes (--probe-failure-threshold of the computelet).
 func (h *Host) FailsCheck(ctx context.Context, plugin Plugin, fails bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostFailsCheck, Name: h.name, Method: string(plugin), On: fails})
+}
+
+// KeepsRestarting says whether the host's plugin restarts again and again from now on: each
+// time that it has passed a probe it restarts, and the next probe meets it as it starts. So
+// it never fails two in a row.
+func (h *Host) KeepsRestarting(ctx context.Context, plugin Plugin, restarts bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsRestarting, Name: h.name, Method: string(plugin), On: restarts})
 }
 
 // TakesInterfaces has the host's plugin of the simulated network take n interfaces from now
