@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -201,21 +202,82 @@ func TestEtcdSuppliedCertificates(t *testing.T) {
 	}
 }
 
-// An external etcd: the apiserver uses a supplied client certificate, or
-// none.
+// Every external etcd endpoint uses verified TLS and a supplied client
+// certificate; an insecure or incomplete configuration does not render.
 func TestExternalEtcd(t *testing.T) {
-	objs := charttest.Render(t, chart, "--set", "etcd.enabled=false", "--set", "apiserver.etcdServers={https://etcd.example:2379}",
+	objs := charttest.Render(t, chart, "--set", "etcd.enabled=false", "--set-json", `apiserver.etcdServers=["https://etcd-a.example:2379","https://etcd-b.example:2379"]`,
 		"--set", "apiserver.etcdTLS.existingSecret=etcd-client")
 	api := charttest.Find(t, objs, "Deployment", charttest.Release+"-apiserver")
 	args := charttest.ContainerArgs(t, api, "apiserver")
+	if got, ok := flagValue(args, "etcd-servers"); !ok || got != "https://etcd-a.example:2379,https://etcd-b.example:2379" {
+		t.Errorf("etcd servers = %q, want both HTTPS endpoints", got)
+	}
 	for _, f := range []string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"} {
 		if _, ok := flagValue(args, f); !ok {
 			t.Errorf("args %v lack --%s", args, f)
 		}
 	}
-	objs = charttest.Render(t, chart, "--set", "etcd.enabled=false", "--set", "apiserver.etcdServers={http://etcd.example:2379}")
-	args = charttest.ContainerArgs(t, charttest.Find(t, objs, "Deployment", charttest.Release+"-apiserver"), "apiserver")
-	if _, ok := flagValue(args, "etcd-cafile"); ok {
-		t.Errorf("args %v have --etcd-cafile without a client certificate", args)
+	if secret, key := mountedFile(t, api, "apiserver", "/etc/ectobase/etcd/ca.crt"); secret != "etcd-client" || key != "ca.crt" {
+		t.Errorf("external etcd CA is %s/%s, want etcd-client/ca.crt", secret, key)
+	}
+	for _, tt := range []struct {
+		name, servers, secret, want string
+	}{
+		{"missing client Secret", `["https://etcd.example:2379"]`, "", "apiserver.etcdTLS.existingSecret is required"},
+		{"HTTP", `["http://etcd.example:2379"]`, "etcd-client", "must be an https:// URL"},
+		{"mixed protocols", `["https://etcd-a.example:2379","http://etcd-b.example:2379"]`, "etcd-client", "must be an https:// URL"},
+		{"URL userinfo", `["https://user@etcd.example:2379"]`, "etcd-client", "must be an https:// URL"},
+		{"URL path", `["https://etcd.example:2379/v3"]`, "etcd-client", "must be an https:// URL"},
+		{"missing host", `["https://"]`, "etcd-client", "must be an https:// URL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"--set", "etcd.enabled=false", "--set-json", "apiserver.etcdServers=" + tt.servers}
+			if tt.secret != "" {
+				args = append(args, "--set", "apiserver.etcdTLS.existingSecret="+tt.secret)
+			}
+			if out := charttest.RenderError(t, chart, args...); !strings.Contains(out, tt.want) {
+				t.Errorf("render error %q does not contain %q", out, tt.want)
+			}
+		})
+	}
+}
+
+// extraArgs cannot replace validated etcd endpoints or disable the mounted
+// client certificate and CA, including through per-resource overrides.
+func TestEtcdConnectionFlagsCannotBeOverridden(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"servers equals", []string{"--etcd-servers=http://other.example:2379"}},
+		{"servers split", []string{"--etcd-servers", "http://other.example:2379"}},
+		{"servers single dash", []string{"-etcd-servers=http://other.example:2379"}},
+		{"servers underscore alias", []string{"--etcd_servers=http://other.example:2379"}},
+		{"resource override equals", []string{"--etcd-servers-overrides=/pods#http://other.example:2379"}},
+		{"resource override split", []string{"--etcd-servers-overrides", "/pods#http://other.example:2379"}},
+		{"CA equals", []string{"--etcd-cafile="}},
+		{"CA split", []string{"--etcd-cafile", ""}},
+		{"certificate equals", []string{"--etcd-certfile="}},
+		{"certificate split", []string{"--etcd-certfile", ""}},
+		{"key equals", []string{"--etcd-keyfile="}},
+		{"key split", []string{"--etcd-keyfile", ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			value, err := json.Marshal(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := charttest.RenderError(t, chart, "--set-json", "apiserver.extraArgs="+string(value))
+			if !strings.Contains(out, "apiserver.extraArgs:") || !strings.Contains(out, tt.args[0]) {
+				t.Errorf("unexpected render error for %v: %s", tt.args, out)
+			}
+		})
+	}
+
+	// Other etcd tuning flags remain available through extraArgs.
+	objs := charttest.Render(t, chart, "--set-json", `apiserver.extraArgs=["--etcd-prefix=/ectobase"]`)
+	api := charttest.Find(t, objs, "Deployment", charttest.Release+"-apiserver")
+	if args := charttest.ContainerArgs(t, api, "apiserver"); !slices.Contains(args, "--etcd-prefix=/ectobase") {
+		t.Errorf("apiserver args %v lack the extra etcd-prefix flag", args)
 	}
 }

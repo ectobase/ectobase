@@ -1,4 +1,10 @@
 {{- if .Values.apiserver.enabled }}
+{{- range $arg := .Values.apiserver.extraArgs }}
+{{- $flag := regexReplaceAll "^-+" (toString $arg) "" | replace "_" "-" | splitList "=" | first }}
+{{- if has $flag (list "etcd-servers" "etcd-servers-overrides" "etcd-cafile" "etcd-certfile" "etcd-keyfile") }}
+{{- fail (printf "apiserver.extraArgs: %q is an etcd connection flag; use apiserver.etcdServers and apiserver.etcdTLS" (toString $arg)) }}
+{{- end }}
+{{- end }}
 {{- $cell := eq (include "ectobase.mode" .) "cell" }}
 {{- if and .Values.certManager.enabled .Values.apiserver.tls.existingSecret (not $cell) }}
 {{- fail "certManager.enabled and apiserver.tls.existingSecret exclude each other: cert-manager issues the serving certificate into <release>-apiserver-tls" }}
@@ -10,9 +16,14 @@
 {{- end }}
 {{- $etcd := .Values.apiserver.etcdServers }}
 {{- $etcdClient := include "ectobase.etcdClientSecret" . }}
-{{- if not $etcd }}
+{{- if $etcd }}
+{{- if not .Values.apiserver.etcdTLS.existingSecret }}{{ fail "apiserver.etcdTLS.existingSecret is required with apiserver.etcdServers" }}{{ end }}
+{{- else }}
 {{- if not .Values.etcd.enabled }}{{ fail "apiserver.etcdServers is required when etcd.enabled is false" }}{{ end }}
 {{- $etcd = list (include "ectobase.etcdURL" .) }}
+{{- end }}
+{{- range $server := $etcd }}
+{{- if not (regexMatch "^https://[^/?#@[:space:]]+/?$" (toString $server)) }}{{ fail (printf "apiserver.etcdServers: %q must be an https:// URL with a host and no userinfo, path or query" (toString $server)) }}{{ end }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
