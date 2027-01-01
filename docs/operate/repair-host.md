@@ -213,7 +213,7 @@ That holds for a runtime that lists the call in `eri.ectobase.dev/safe-retry`. I
     | `PrepareMigration` | the target reports that it receives the attempt |
     | `AttachVolume`, `AttachInterface` | the runtime lists the device on that machine; only with safe retry of the call |
     | `UpdatePower` that turns a machine on | the machine is listed as on, if this is its only open one, or a later power-off was answered; only with safe retry of the call |
-    | `Attach`, `Stage` | the same attachment was released |
+    | `Attach`, `Stage` | the same attachment was released; only with safe retry of the call, or once the host was restarted |
     | every migration call of a machine | its `DeleteMachine` succeeded |
 
     A `Promote` of a committed migration that is left open is never unresolved: it is repeated until it
