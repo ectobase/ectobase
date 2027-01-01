@@ -156,7 +156,7 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 			// The answer is in: what it settles is not up to the call's time. If it
 			// cannot be recorded, the power-off is made again (instanceReconciler.observe).
 			_ = c.s.journal.PoweredOff(off.GetRef(), off.GetGeneration(), func() string {
-				return c.safeRetry(context.WithoutCancel(ctx), JournalUpdatePower)
+				return c.promises(context.WithoutCancel(ctx), JournalUpdatePower)
 			})
 		}
 		return err
@@ -168,12 +168,15 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// is part of its intent: a promise gained later resolves nothing.
 	promised := ""
 	if retriable(op, key) {
-		promised = c.safeRetry(ctx, op)
-		if err := ctx.Err(); err != nil {
-			// The endpoint did not say within the call's time: an intent
-			// without its promise could never be resolved, so none is
-			// recorded and nothing is called.
-			return status.FromContextError(err).Err()
+		var err error
+		promised, err = c.safeRetry(ctx, op)
+		// The endpoint did not say: an intent without its promise could never
+		// be resolved, so none is recorded and nothing is called.
+		if over := ctx.Err(); over != nil {
+			return status.FromContextError(over).Err()
+		}
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "%s of %s is not made: %v", op, key.describe(), err)
 		}
 	}
 	if promised == "" && ctx.Value(onlyPromisedKey{}) != nil {
@@ -212,16 +215,22 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// An OK answer resolves an earlier uncertain call it repeats, or one of
 	// the attachment it releases, only at an endpoint that promises safe
 	// retry of the operation (EndSafe); it is asked only then.
-	provider := ""
+	provider, unsaid := "", error(nil)
 	if callErr == nil && c.s.journal.Resolvable(id, op, key) {
 		// The answer is in: what it settles is not up to the call's time.
-		provider = c.safeRetry(context.WithoutCancel(ctx), op)
+		provider, unsaid = c.safeRetry(context.WithoutCancel(ctx), op)
 	}
 	// An outcome that cannot be recorded leaves the intent, read back
 	// Uncertain by the next session.
 	_ = c.s.journal.EndSafe(id, state, message, provider)
 	if lost != nil {
 		return lost
+	}
+	if unsaid != nil && releases(op) {
+		// It was let go, but the uncertain attach stays. Nobody releases it again
+		// once its VM is gone, so the caller does not hear that it is done. A
+		// repeated release is OK.
+		return status.Errorf(codes.Unavailable, "%s of %s has to be made again: %v", op, key.describe(), unsaid)
 	}
 	return callErr
 }
@@ -373,7 +382,10 @@ func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKe
 		return nil
 	}
 	if op == of.op {
-		provider := c.safeRetry(ctx, op)
+		provider, err := c.safeRetry(ctx, op)
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "%s of %s is not made: %v", op, key.describe(), err)
+		}
 		if c.s.journal.UnresolvedRetry(op, key, provider) || c.s.journal.HeldRetry(op, key, provider, of.vm) {
 			return nil
 		}
@@ -395,23 +407,32 @@ var errNotPromised = errors.New("the endpoint does not promise that the call may
 
 // safeRetry is the provider (its Identity's) whose endpoint promises safe
 // retry of op, or (a release) of the attach op releases: it lists it in
-// eri.ectobase.dev/safe-retry now; "" when it does not. An endpoint that
-// does not answer promises nothing. It is always asked, never answered from
-// the socket's cached GetInfo: the plugin may have been replaced since.
-func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) string {
+// eri.ectobase.dev/safe-retry now; "" when it does not. err: the endpoint did
+// not say, as one that is killed just then. That is not the answer that it
+// promises nothing, which only an endpoint without GetInfo gives by an error.
+// It is always asked, never answered from the socket's cached GetInfo: the
+// plugin may have been replaced since.
+func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) (string, error) {
 	if attach, ok := opens[op]; ok {
 		op = attach
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	info := &identityv1alpha1.GetInfoResponse{}
-	if err := c.inner.Invoke(ctx, identityv1alpha1.Identity_GetInfo_FullMethodName, &identityv1alpha1.GetInfoRequest{}, info); err != nil {
-		return ""
+	if err := c.inner.Invoke(ctx, identityv1alpha1.Identity_GetInfo_FullMethodName, &identityv1alpha1.GetInfoRequest{}, info); err != nil && status.Code(err) != codes.Unimplemented {
+		return "", fmt.Errorf("the endpoint did not say whether it may be repeated: %w", err)
 	}
-	if !capability.SafeRetries(info.GetCapabilities(), string(op)) || info.GetProvider() == "" {
-		return ""
+	if !capability.SafeRetries(info.GetCapabilities(), string(op)) {
+		return "", nil
 	}
-	return info.GetProvider()
+	return info.GetProvider(), nil
+}
+
+// promises is safeRetry for who asks again by itself until something is resolved: if
+// the endpoint does not say, nothing is resolved now.
+func (c *sessionConn) promises(ctx context.Context, op JournalOp) string {
+	provider, _ := c.safeRetry(ctx, op)
+	return provider
 }
 
 func (c *sessionConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {

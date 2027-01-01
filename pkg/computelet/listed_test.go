@@ -75,7 +75,7 @@ func TestAListResolvesWhatTookEffect(t *testing.T) {
 			}
 			h.promise(cmpOr(tc.now, "evpn"), cmpOr(tc.nowOps, plugSteps))
 			conn := h.s.Conn(h.runtime, "").(*sessionConn)
-			if err := h.j.ResolveListed(tc.listed, given, func(op JournalOp) string { return conn.safeRetry(t.Context(), op) }); err != nil {
+			if err := h.j.ResolveListed(tc.listed, given, func(op JournalOp) string { return conn.promises(t.Context(), op) }); err != nil {
 				t.Fatal(err)
 			}
 			var want []JournalOp
@@ -189,7 +189,7 @@ func (h *harness) reporting(t *testing.T, inst *runtimev1alpha1.MachineInstance,
 // reported is the inventory that the host reports through conn, with objs in its cache.
 func (h *harness) reported(t *testing.T, conn *sessionConn, objs ...client.Object) (told *runtimeac.HostInventoryApplyConfiguration) {
 	t.Helper()
-	beat := &heartbeat{journal: h.r.journal, eps: h.r.eps, hostUID: testHostUID, session: "s1", machines: machinev1alpha1.NewMachineRuntimeClient(conn), promises: conn.safeRetry,
+	beat := &heartbeat{journal: h.r.journal, eps: h.r.eps, hostUID: testHostUID, session: "s1", machines: machinev1alpha1.NewMachineRuntimeClient(conn), promises: conn.promises,
 		opts: Options{HostName: testHost, CallTimeout: DefaultCallTimeout},
 		client: crfake.NewClientBuilder().WithScheme(h.r.Scheme()).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
 			Get: h.allocationView,

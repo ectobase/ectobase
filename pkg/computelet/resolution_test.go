@@ -627,3 +627,78 @@ func TestPromisePinnedAtTheOriginalCall(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEndpointThatDoesNotSayWhatItPromises: an agent is killed just as the computelet
+// asks it whether a call may be repeated. That is not the answer that it may not: nothing
+// may come of it that no later call resolves.
+func TestAnEndpointThatDoesNotSayWhatItPromises(t *testing.T) {
+	const mGetInfo = identityv1alpha1.Identity_GetInfo_FullMethodName
+	gone := status.Error(codes.Unavailable, "the connection is gone")
+	detach := func(t *testing.T, h *eriHost) error {
+		_, err := h.nicClient().Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: "g-i1",
+			Subject: &corev1alpha1.NetworkSubject{MachineId: "m-i1", Interface: "eth0"}, Epoch: 1})
+		return err
+	}
+	t.Run("as it attaches", func(t *testing.T) {
+		h := newERIHost(t, initDir(t))
+		h.nconn.refuse[mGetInfo] = gone
+		h.nconn.hold[mAttach] = true // the call is lost too
+		if err := attachCall.make(t, h, nil); status.Code(err) != codes.Unavailable {
+			t.Errorf("the attach: %v", err)
+		}
+		if got := h.j.Entries(); len(got) != 0 || !h.nconn.hold[mAttach] {
+			t.Errorf("the attach was made, and is on record: %+v", got)
+		}
+		// The VM leaves before the attach is made again.
+		if err := detach(t, h); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.j.Unresolved(); len(got) != 0 {
+			t.Errorf("nothing resolves these any more: %+v", got)
+		}
+	})
+	t.Run("as it lets go", func(t *testing.T) {
+		h := newERIHost(t, initDir(t))
+		h.nconn.hold[mAttach] = true
+		_ = attachCall.make(t, h, nil)
+		h.nconn.refuse[mGetInfo] = gone
+		if err := detach(t, h); status.Code(err) != codes.Unavailable {
+			t.Errorf("the release settled nothing, and nobody makes it again: %v", err)
+		}
+		if got := unresolvedOps(h.j); !slices.Equal(got, []JournalOp{JournalAttach}) {
+			t.Errorf("unresolved %v without a promise", got)
+		}
+		if err := detach(t, h); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.j.Unresolved(); len(got) != 0 {
+			t.Errorf("unresolved %+v after the second release", got)
+		}
+	})
+	t.Run("as it repeats under a quarantine", func(t *testing.T) {
+		h := newERIHost(t, initDir(t))
+		h.nconn.hold[mAttach] = true
+		_ = attachCall.make(t, h, nil)
+		h.nconn.refuse[mGetInfo] = gone
+		_, err := h.nicClient().Attach(repeats(JournalAttach, "i1"), attachReq("i1"))
+		if refusal := (*gateRefusal)(nil); errors.As(err, &refusal) || status.Code(err) != codes.Unavailable {
+			t.Errorf("the repeat: %v", err)
+		}
+	})
+	// An endpoint that does not have GetInfo at all has answered: it promises nothing, and no
+	// call waits for it.
+	t.Run("it does not know the question", func(t *testing.T) {
+		h := newERIHost(t, initDir(t))
+		no := status.Error(codes.Unimplemented, "unknown method GetInfo")
+		h.nconn.refuse[mGetInfo] = no
+		h.nconn.hold[mAttach] = true
+		_ = attachCall.make(t, h, nil)
+		h.nconn.refuse[mGetInfo] = no
+		if err := detach(t, h); err != nil {
+			t.Error(err)
+		}
+		if got := unresolvedOps(h.j); !slices.Equal(got, []JournalOp{JournalAttach}) {
+			t.Errorf("unresolved %v without a promise", got)
+		}
+	})
+}
