@@ -117,6 +117,7 @@ nav = [
     { "Releasing" = "contribute/releasing.md" },
     { "Read objects in a controller" = "contribute/controllers.md" },
     { "Roadmap" = "contribute/roadmap.md" },
+    { "Host devices" = "contribute/host-devices.md" },
   ] },
 ]
 

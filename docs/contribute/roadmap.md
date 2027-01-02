@@ -49,7 +49,8 @@ qualified. Missing for that:
 - **Availability:** which classes there are, how much room is kept free for recoveries and moves, how long a recovery
   or a move may take, and how much data it may lose.
 - **Where to draw a cell:** by rack, zone, network fabric or storage.
-- **Devices:** how GPUs are offered, whole or in parts, and whether VMs have fixed sizes or free ones.
+- **[Host devices](host-devices.md)** — how GPUs are offered, whole or in parts, and whether VMs have
+  fixed sizes or free ones.
 - **Live migration:** which combination of providers is qualified first.
 - **A cell's etcd in production:** how many members it has, and who backs it up and restores it.
 - **More than one etcd under central:** what LIST and WATCH have to promise then.
